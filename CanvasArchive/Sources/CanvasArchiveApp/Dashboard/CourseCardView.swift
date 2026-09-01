@@ -235,9 +235,9 @@ struct CourseCardView: View {
             Button {
                 env.sync?.quickSync(courseCanvasIDs: [course.canvasID])
             } label: {
-                Label("Sync Now (this course)", systemImage: "arrow.triangle.2.circlepath")
+                Label("Sync This Course", systemImage: "arrow.triangle.2.circlepath")
             }
-            .disabled(env.sync?.isRunning == true)
+            .disabled(env.sync == nil || env.sync?.isRunning == true)
 
             Button {
                 showMediaOverride = true
