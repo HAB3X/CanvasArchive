@@ -1616,6 +1616,7 @@ extension IncrementalSyncEngine {
                                      courseID: Int,
                                      courseDir: URL,
                                      prior: EntityPrior?,
+                                     fileIndex: [Int: FileNameHint] = [:],
                                      ledger: FailureLedger)
     async -> (HTMLSectionDraft, [DiscoveredAssetRef], [MediaRewriteOutcome]) {
 
@@ -1651,7 +1652,8 @@ extension IncrementalSyncEngine {
 
         guard let result = await guarded(kind, canvasKey, .localizingHTML, ledger, {
             try await pipeline.localize(html: body, baseCourseID: courseID,
-                                        destinationHTMLDir: htmlDir, media: media)
+                                        destinationHTMLDir: htmlDir, media: media,
+                                        fileIndex: fileIndex)
         }) else {
             return (draft(hash: hash, localPath: prior?.localPath, wrote: false,
                           plain: HTMLStripper.plainText(from: body)), [], [])
@@ -1694,6 +1696,17 @@ extension IncrementalSyncEngine {
         var seen: [String: Set<String>] = [:]
         func mark(_ k: String, _ v: String) { seen[k, default: []].insert(v) }
 
+        // Real name + Canvas folder for every file id seen this run, so a
+        // `/files/:id` link inside any body is repointed at
+        // `files/<folder>/<name.ext>` (which the viewer can open) instead of an
+        // extension-less `files/by-id/<id>`.
+        let fileIndex: [Int: FileNameHint] = Dictionary(
+            graph.files.map { f in
+                (f.canvasID, FileNameHint(displayName: f.name,
+                                          folderPath: graph.folderFullNames[f.folderId ?? -1]))
+            },
+            uniquingKeysWith: { a, _ in a })
+
         // --- course banner image ---
         // Not routed through the generic ref/asset-outcome pipeline: it's a
         // course-level attribute (one small image, no incremental-diff
@@ -1724,7 +1737,7 @@ extension IncrementalSyncEngine {
                 rawBody: body, section: .syllabus, stem: "syllabus",
                 updatedAt: graph.courseUpdatedAt, lockedForUser: false, unlockAt: nil, lockAt: nil,
                 lockExplanation: nil, authorName: nil, postedAt: nil,
-                courseID: courseID, courseDir: courseDir, prior: prior.syllabus, ledger: ledger)
+                courseID: courseID, courseDir: courseDir, prior: prior.syllabus, fileIndex: fileIndex, ledger: ledger)
             syllabus = sec; refs += r; mediaOutcomes += mo
             courseContentHash = sec.rawBodyHash
         }
@@ -1739,7 +1752,7 @@ extension IncrementalSyncEngine {
                 rawBody: p.body, section: .pages, stem: p.slug,
                 updatedAt: p.updatedAt, lockedForUser: p.lockedForUser, unlockAt: p.unlockAt, lockAt: p.lockAt,
                 lockExplanation: p.lockExplanation, authorName: nil, postedAt: nil,
-                courseID: courseID, courseDir: courseDir, prior: prior.pages[p.slug], ledger: ledger)
+                courseID: courseID, courseDir: courseDir, prior: prior.pages[p.slug], fileIndex: fileIndex, ledger: ledger)
             refs += r; mediaOutcomes += mo
             pageDrafts.append(PageDraft(slug: p.slug, canvasID: p.canvasID,
                                         isFrontPage: p.frontPage, editedAt: p.updatedAt, section: sec))
@@ -1755,7 +1768,7 @@ extension IncrementalSyncEngine {
                 rawBody: a.description, section: .assignments, stem: "\(a.canvasID)-\(a.name)",
                 updatedAt: a.updatedAt, lockedForUser: a.lockedForUser, unlockAt: a.unlockAt, lockAt: a.lockAt,
                 lockExplanation: a.lockExplanation, authorName: nil, postedAt: nil,
-                courseID: courseID, courseDir: courseDir, prior: prior.assignments[a.canvasID], ledger: ledger)
+                courseID: courseID, courseDir: courseDir, prior: prior.assignments[a.canvasID], fileIndex: fileIndex, ledger: ledger)
             refs += r; mediaOutcomes += mo
             if let sub = a.submission { refs += sub.attachmentRefs }
             assignmentDrafts.append(AssignmentDraft(
@@ -1777,7 +1790,7 @@ extension IncrementalSyncEngine {
                     rawBody: t.message, section: .announcements, stem: String(t.canvasID),
                     updatedAt: t.updatedAt, lockedForUser: t.lockedForUser, unlockAt: t.unlockAt, lockAt: t.lockAt,
                     lockExplanation: nil, authorName: t.authorName, postedAt: t.postedAt,
-                    courseID: courseID, courseDir: courseDir, prior: prior.announcements[t.canvasID], ledger: ledger)
+                    courseID: courseID, courseDir: courseDir, prior: prior.announcements[t.canvasID], fileIndex: fileIndex, ledger: ledger)
                 refs += r; mediaOutcomes += mo
                 announcementDrafts.append(AnnouncementDraft(canvasID: t.canvasID, section: sec))
             } else {
@@ -1802,7 +1815,7 @@ extension IncrementalSyncEngine {
                     rawBody: doc.isEmpty ? nil : doc, section: .discussions, stem: String(t.canvasID),
                     updatedAt: t.updatedAt, lockedForUser: t.lockedForUser, unlockAt: t.unlockAt, lockAt: t.lockAt,
                     lockExplanation: nil, authorName: t.authorName, postedAt: t.postedAt,
-                    courseID: courseID, courseDir: courseDir, prior: prior.discussions[t.canvasID], ledger: ledger)
+                    courseID: courseID, courseDir: courseDir, prior: prior.discussions[t.canvasID], fileIndex: fileIndex, ledger: ledger)
                 refs += r; mediaOutcomes += mo
                 discussionDrafts.append(DiscussionDraft(canvasID: t.canvasID,
                                                         lockedForUser: t.lockedForUser,
@@ -1855,10 +1868,12 @@ extension IncrementalSyncEngine {
                         supersededByPlanned[planned] = sp
                     }
                 }
-                if let u = f.url, !u.isEmpty {
-                    refs.append(DiscoveredAssetRef(kind: .file, originalURL: u,
-                                                   canvasFileID: f.canvasID, plannedRelativePath: planned))
-                }
+                // `f.url` is often empty for locked / restricted files; the
+                // downloader synthesises `/files/:id/download?download_frd=1`
+                // from `canvasFileID` anyway, so a missing URL must not drop
+                // the file silently.
+                refs.append(DiscoveredAssetRef(kind: .file, originalURL: f.url ?? "",
+                                               canvasFileID: f.canvasID, plannedRelativePath: planned))
             case .unchanged, .relock, .orphan:
                 break
             }
@@ -1899,7 +1914,13 @@ extension IncrementalSyncEngine {
                         supersedesRelativePath: supersededByPlanned[planned]))
                 case .failure(let err):
                     let ref = byOriginal[key] ?? byPlanned[key]
-                    let planned = ref?.plannedRelativePath ?? key
+                    // `plannedRelativePath` is course-dir-relative; every other
+                    // `AssetOutcome.relativePath` (and `LocalAsset.relativePath`)
+                    // is archive-root-relative. Remap so a failed row points
+                    // where a later `verifyOnDisk` / retry will actually look.
+                    let planned = ref.map {
+                        layout.relativePath(for: courseDir.appendingPathComponent($0.plannedRelativePath))
+                    } ?? key
                     let msg = FailureLedger.redact("\(err)")
                     batchFailures.append(FailureEntry(kind: "asset", canvasKey: key,
                                                       phase: SyncProgress.Phase.downloadingAssets.rawValue,

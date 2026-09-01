@@ -207,10 +207,14 @@ public struct DiscoveredAssetRef: Sendable, Hashable {
 
 public protocol AssetPipelining: Sendable {
     /// Localize one HTML fragment/body. `baseCourseID` resolves relative links.
+    /// `fileIndex` maps Canvas file ids to their real name/folder so a
+    /// `/files/:id` link in the body is repointed at `files/<folder>/<name.ext>`
+    /// (routable by the viewer) rather than an extension-less `files/by-id/<id>`.
     func localize(html: String,
                   baseCourseID: Int,
                   destinationHTMLDir: URL,
-                  media: MediaPreferences) async throws -> HTMLLocalizationResult
+                  media: MediaPreferences,
+                  fileIndex: [Int: FileNameHint]) async throws -> HTMLLocalizationResult
 
     /// Download a batch of discovered file references concurrently (bounded).
     func fetchAssets(_ refs: [DiscoveredAssetRef],

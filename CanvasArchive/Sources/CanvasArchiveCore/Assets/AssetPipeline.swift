@@ -68,12 +68,14 @@ public actor AssetPipeline: AssetPipelining {
     public func localize(html: String,
                          baseCourseID: Int,
                          destinationHTMLDir: URL,
-                         media: MediaPreferences) async throws -> HTMLLocalizationResult {
+                         media: MediaPreferences,
+                         fileIndex: [Int: FileNameHint] = [:]) async throws -> HTMLLocalizationResult {
 
         let ctx = courseContext(for: destinationHTMLDir)
         let host = api.environment.baseURL.host
         let resolver = CanvasReferenceResolver(canvasHost: host, baseCourseID: baseCourseID,
-                                               remoteAssetPolicy: media.images)
+                                               remoteAssetPolicy: media.images,
+                                               fileIndex: fileIndex)
         let prefix = ctx.depthWithinCourse > 0
             ? String(repeating: "../", count: ctx.depthWithinCourse)
             : ""

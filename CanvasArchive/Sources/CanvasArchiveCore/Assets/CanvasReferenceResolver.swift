@@ -200,6 +200,21 @@ public enum PathSanitizer: Sendable {
     }
 }
 
+// MARK: - FileNameHint
+
+/// Display name (with extension) + Canvas folder `full_name` for a file id,
+/// so a `/files/:id` link discovered in a body can be pointed at the same
+/// `files/<folder>/<name.ext>` path the file listing produces — instead of a
+/// blind, extension-less `files/by-id/<id>` the viewer can't route.
+public struct FileNameHint: Sendable, Equatable {
+    public var displayName: String
+    public var folderPath: String?
+    public init(displayName: String, folderPath: String? = nil) {
+        self.displayName = displayName
+        self.folderPath = folderPath
+    }
+}
+
 // MARK: - CanvasReferenceResolver
 
 public struct CanvasReferenceResolver: Sendable {
@@ -212,15 +227,26 @@ public struct CanvasReferenceResolver: Sendable {
     public let planner: any PathPlanning
     /// Policy for `<img>` / `<source>` assets on a non-Canvas host.
     public let remoteAssetPolicy: ImageStrategy
+    /// Canvas file id → real name/folder, so body `/files/:id` links resolve
+    /// to `files/<folder>/<name.ext>` instead of `files/by-id/<id>`.
+    public let fileIndex: [Int: FileNameHint]
 
     public init(canvasHost: String?,
                 baseCourseID: Int,
                 planner: any PathPlanning = DefaultPathPlanner(),
-                remoteAssetPolicy: ImageStrategy = .localizeCanvasAndKnownCDNs) {
+                remoteAssetPolicy: ImageStrategy = .localizeCanvasAndKnownCDNs,
+                fileIndex: [Int: FileNameHint] = [:]) {
         self.canvasHost = canvasHost?.lowercased()
         self.baseCourseID = baseCourseID
         self.planner = planner
         self.remoteAssetPolicy = remoteAssetPolicy
+        self.fileIndex = fileIndex
+    }
+
+    /// Planned archive path for a file id, using its name/folder when known.
+    func plannedFile(id: Int) -> String {
+        let hint = fileIndex[id]
+        return planner.file(id: id, displayName: hint?.displayName, folderPath: hint?.folderPath)
     }
 
     /// The outcome of resolving one reference.
@@ -373,7 +399,7 @@ public struct CanvasReferenceResolver: Sendable {
         case "$CANVAS_OBJECT_REFERENCE$":
             // Generic. Recognize the file-ish shapes; otherwise emit a marker.
             if let id = trailingID(afterAnyOf: ["files/", "attachments/", "media_attachments_iframe/"], in: restPath) {
-                let planned = planner.file(id: id, displayName: nil, folderPath: nil)
+                let planned = plannedFile(id: id)
                 return Resolution(isInternal: true,
                                   ref: DiscoveredAssetRef(kind: .file, originalURL: value,
                                                           canvasFileID: id, plannedRelativePath: planned),
@@ -401,7 +427,7 @@ public struct CanvasReferenceResolver: Sendable {
 
         // /files/:id[/download|/preview]
         if let idx = segs.firstIndex(of: "files"), idx + 1 < segs.count, let id = Int(segs[idx + 1]) {
-            let planned = planner.file(id: id, displayName: nil, folderPath: nil)
+            let planned = plannedFile(id: id)
             let kind: DiscoveredAssetRef.Kind = isImageContext(tag: tag, attr: attr) ? .image : .file
             return Resolution(
                 isInternal: true,
@@ -439,7 +465,7 @@ public struct CanvasReferenceResolver: Sendable {
                 }
             case "files":
                 if let id = tail.first.flatMap(Int.init) {
-                    let planned = planner.file(id: id, displayName: nil, folderPath: nil)
+                    let planned = plannedFile(id: id)
                     let kind: DiscoveredAssetRef.Kind = isImageContext(tag: tag, attr: attr) ? .image : .file
                     return Resolution(
                         isInternal: true,

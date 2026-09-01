@@ -380,6 +380,13 @@ private struct WebView: HTMLPlatformViewRepresentable {
             "mp4", "mov", "m4v", "txt", "md"
         ]
 
+        /// A real, non-directory file on disk — an extension-less link target is
+        /// almost always a downloaded `files/by-id/<id>` document.
+        static func looksLikeDownloadedFile(_ url: URL) -> Bool {
+            var isDir: ObjCBool = false
+            return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && !isDir.boolValue
+        }
+
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             guard !readerStyleJS.isEmpty else { return }
             appliedReaderStyleJS = readerStyleJS
@@ -395,8 +402,15 @@ private struct WebView: HTMLPlatformViewRepresentable {
             switch url.scheme?.lowercased() {
             case "file":
                 let ext = url.pathExtension.lowercased()
-                if navigationAction.navigationType == .linkActivated,
-                   !ext.isEmpty, !Self.inlineRenderableExtensions.contains(ext) {
+                let isLink = navigationAction.navigationType == .linkActivated
+                // Hand off to the OS when a clicked link points at a file
+                // WKWebView can't render in place: a known non-renderable
+                // extension (.docx/.xlsx/.pptx/.zip …) OR no extension at all
+                // (a `files/by-id/<id>` document whose real type we only learn
+                // from its bytes). Letting those `.allow` just shows a blank.
+                let unrenderable = !ext.isEmpty && !Self.inlineRenderableExtensions.contains(ext)
+                let extensionlessFile = ext.isEmpty && Self.looksLikeDownloadedFile(url)
+                if isLink, (unrenderable || extensionlessFile) {
                     decisionHandler(.cancel)
                     MainActor.assumeIsolated { PlatformBridge.openInBrowser(url) }
                     return
