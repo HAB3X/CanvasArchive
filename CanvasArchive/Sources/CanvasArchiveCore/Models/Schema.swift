@@ -94,6 +94,27 @@ public enum ExternalToolStrategy: String, Codable, Sendable, CaseIterable {
     case placeholderOnly     // card only, no shortcut file
 }
 
+/// What to do with `<img>` / `<source>` assets a Canvas body points at a host
+/// other than the Canvas API host (S3 upload buckets, CloudFront, inst-fs).
+public enum ImageStrategy: String, Codable, Sendable, CaseIterable {
+    /// Download Canvas-host assets plus known Instructure CDNs
+    /// (`instructure-uploads*` S3, `*.cloudfront.net`, `*.inscloud.net`).
+    case localizeCanvasAndKnownCDNs
+    /// Download every remote `<img>` / `<source>` regardless of host.
+    case localizeAll
+    /// Leave remote image URLs untouched (online-only rendering).
+    case keepRemote
+}
+
+/// How aggressively to pull Canvas Studio / Arc video into the archive.
+public enum StudioStrategy: String, Codable, Sendable, CaseIterable {
+    /// Localise a Studio `.mp4` whenever the embed carries
+    /// `custom_arc_display_download=true` (the content owner enabled saving).
+    case downloadWhenPermitted
+    /// Never localise Studio video — keep the embed + a placeholder card.
+    case embedOnly
+}
+
 /// Per-archive defaults; may be overridden per-course on `Course.mediaOverride`.
 public struct MediaPreferences: Codable, Sendable, Hashable {
     public var youtube: YouTubeStrategy
@@ -102,6 +123,28 @@ public struct MediaPreferences: Codable, Sendable, Hashable {
     public var downloadCanvasMediaComments: Bool
     public var ytdlpHelperPath: String?     // resolved sandbox-safe path or nil
     public var keepSupersededRevisions: Bool
+    /// Remote-image localisation policy (default: Canvas + known Instructure CDNs).
+    public var images: ImageStrategy
+    /// Canvas Studio video policy (default: download when the owner permits it).
+    public var canvasStudio: StudioStrategy
+
+    public init(youtube: YouTubeStrategy,
+                externalTools: ExternalToolStrategy,
+                maxVideoHeight: Int,
+                downloadCanvasMediaComments: Bool,
+                ytdlpHelperPath: String?,
+                keepSupersededRevisions: Bool,
+                images: ImageStrategy = .localizeCanvasAndKnownCDNs,
+                canvasStudio: StudioStrategy = .downloadWhenPermitted) {
+        self.youtube = youtube
+        self.externalTools = externalTools
+        self.maxVideoHeight = maxVideoHeight
+        self.downloadCanvasMediaComments = downloadCanvasMediaComments
+        self.ytdlpHelperPath = ytdlpHelperPath
+        self.keepSupersededRevisions = keepSupersededRevisions
+        self.images = images
+        self.canvasStudio = canvasStudio
+    }
 
     public static let `default` = MediaPreferences(
         youtube: .embedLinkOnly,
@@ -109,6 +152,29 @@ public struct MediaPreferences: Codable, Sendable, Hashable {
         maxVideoHeight: 720,
         downloadCanvasMediaComments: true,
         ytdlpHelperPath: nil,
-        keepSupersededRevisions: true
+        keepSupersededRevisions: true,
+        images: .localizeCanvasAndKnownCDNs,
+        canvasStudio: .downloadWhenPermitted
     )
+
+    // Tolerant decode: archives written before `images` / `canvasStudio`
+    // existed must still load (a hard failure here silently reverts the whole
+    // struct to `.default`, dropping the user's yt-dlp path and toggles).
+    private enum CodingKeys: String, CodingKey {
+        case youtube, externalTools, maxVideoHeight, downloadCanvasMediaComments
+        case ytdlpHelperPath, keepSupersededRevisions, images, canvasStudio
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = MediaPreferences.default
+        youtube = try c.decodeIfPresent(YouTubeStrategy.self, forKey: .youtube) ?? d.youtube
+        externalTools = try c.decodeIfPresent(ExternalToolStrategy.self, forKey: .externalTools) ?? d.externalTools
+        maxVideoHeight = try c.decodeIfPresent(Int.self, forKey: .maxVideoHeight) ?? d.maxVideoHeight
+        downloadCanvasMediaComments = try c.decodeIfPresent(Bool.self, forKey: .downloadCanvasMediaComments) ?? d.downloadCanvasMediaComments
+        ytdlpHelperPath = try c.decodeIfPresent(String.self, forKey: .ytdlpHelperPath)
+        keepSupersededRevisions = try c.decodeIfPresent(Bool.self, forKey: .keepSupersededRevisions) ?? d.keepSupersededRevisions
+        images = try c.decodeIfPresent(ImageStrategy.self, forKey: .images) ?? d.images
+        canvasStudio = try c.decodeIfPresent(StudioStrategy.self, forKey: .canvasStudio) ?? d.canvasStudio
+    }
 }
