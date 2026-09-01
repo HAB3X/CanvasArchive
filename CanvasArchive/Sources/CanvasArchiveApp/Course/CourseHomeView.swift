@@ -165,6 +165,13 @@ struct CourseHomeView: View {
     }
 
     @ViewBuilder private func courseHome(_ course: Course) -> some View {
+        VStack(spacing: 0) {
+            ContinueBanner(course: course)
+            homeBody(course)
+        }
+    }
+
+    @ViewBuilder private func homeBody(_ course: Course) -> some View {
         if course.defaultView == "syllabus" {
             SyllabusView(courseID: course.persistentModelID)
         } else if let front = course.pages.first(where: { $0.isFrontPage }) {
@@ -204,6 +211,54 @@ struct CourseHomeView: View {
         case .whatIf: !course.assignments.isEmpty
         case .files: !course.fileTree.isEmpty
         case .pages: !course.pages.isEmpty
+        }
+    }
+}
+
+// MARK: - Resume where you left off
+
+/// "Continue — <last item>" jump-back shown at the top of the course home.
+/// Appears only once the reader has actually opened a module item in this
+/// course (see `ResumeStore`); tapping it re-enters the module pager on that
+/// item so Previous / Next keep working from there.
+private struct ContinueBanner: View {
+    let course: Course
+
+    @AppStorage private var resumeRaw: String
+
+    init(course: Course) {
+        self.course = course
+        _resumeRaw = AppStorage(wrappedValue: "",
+                                ResumeStore.key(courseCanvasID: course.canvasID))
+    }
+
+    var body: some View {
+        if let record = ResumeStore.decode(resumeRaw),
+           let item = ResumeStore.resumeItem(in: course) {
+            let items = ModuleListView.flatItems(for: course)
+            VStack(spacing: 0) {
+                NavigationLink {
+                    ModuleItemPagerView(items: items, course: course,
+                                        currentID: item.persistentModelID)
+                } label: {
+                    HStack(spacing: Spacing.s) {
+                        Image(systemName: "arrow.uturn.forward.circle.fill")
+                            .foregroundStyle(Palette.info)
+                        VStack(alignment: .leading, spacing: Spacing.xxs) {
+                            Text("Continue").font(.caption).foregroundStyle(.secondary)
+                            Text(record.title).font(.callout.weight(.medium)).lineLimit(1)
+                        }
+                        Spacer(minLength: Spacing.s)
+                        Image(systemName: "chevron.right")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, Spacing.l)
+                    .padding(.vertical, Spacing.m)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                Divider()
+            }
         }
     }
 }

@@ -34,10 +34,20 @@ struct ModuleListView: View {
     /// "Previous" step through, so browsing a module doesn't mean exiting
     /// back to this list to pick the next item.
     private var flatItems: [ModuleItem] {
+        Self.flatItems(from: modules)
+    }
+
+    /// Same ordering rule, reusable from outside (e.g. `CourseHomeView`'s
+    /// "Continue" jump-back needs the identical flat list to hand the pager).
+    static func flatItems(from modules: [Module]) -> [ModuleItem] {
         modules
             .sorted { $0.position < $1.position }
             .flatMap { $0.items.sorted { $0.position < $1.position } }
             .filter { $0.kind != .subHeader }
+    }
+
+    static func flatItems(for course: Course) -> [ModuleItem] {
+        flatItems(from: course.modules)
     }
 
     var body: some View {
@@ -233,7 +243,7 @@ struct ModuleItemDestination: View {
 /// Hosts one `ModuleItemDestination` at a time and steps `currentID` through
 /// `items` in place — no popping back to the module list just to open the
 /// next row.
-private struct ModuleItemPagerView: View {
+struct ModuleItemPagerView: View {
     let items: [ModuleItem]
     let course: Course?
     @State var currentID: PersistentIdentifier
@@ -269,6 +279,18 @@ private struct ModuleItemPagerView: View {
             .padding()
             .background(.bar)
         }
+        .onChange(of: currentID, initial: true) { _, _ in recordResume() }
+    }
+
+    /// Remember the item currently on screen so `CourseHomeView` can offer a
+    /// "Continue" button. This is the point where the course's viewer actually
+    /// presents an item, so it is the clean place to record it without
+    /// touching the model layer.
+    private func recordResume() {
+        guard let course, let item = currentItem else { return }
+        ResumeStore.record(courseCanvasID: course.canvasID,
+                           itemCanvasID: item.canvasID,
+                           title: item.title)
     }
 
     private func canStep(by delta: Int) -> Bool {

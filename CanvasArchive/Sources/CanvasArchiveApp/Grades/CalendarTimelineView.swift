@@ -12,13 +12,19 @@
 
 import SwiftUI
 import SwiftData
+import UniformTypeIdentifiers
 import CanvasArchiveCore
+#if os(macOS)
+import AppKit
+#endif
 
 struct CalendarTimelineView: View {
     var openCourse: (PersistentIdentifier) -> Void
 
     @Query(sort: \Course.name) private var courses: [Course]
     @State private var statusFilter: SubmissionStatus?
+    @State private var showICSExporter = false
+    @State private var icsDocument = ICSTextDocument(text: "")
     @State private var displayedMonth = Calendar.current.date(from: Calendar.current.dateComponents([.year, .month], from: .now)) ?? .now
     @State private var selectedDay = Calendar.current.startOfDay(for: .now)
 
@@ -131,7 +137,61 @@ struct CalendarTimelineView: View {
                     Label("Filter", systemImage: "line.3.horizontal.decrease.circle")
                 }
             }
+            ToolbarItem {
+                Button(action: exportDates) {
+                    Label("Export Dates (.ics)", systemImage: "square.and.arrow.up")
+                }
+                .disabled(rows.isEmpty && !hasAnyLockDate)
+            }
         }
+        #if !os(macOS)
+        .fileExporter(isPresented: $showICSExporter,
+                      document: icsDocument,
+                      contentType: Self.icsContentType,
+                      defaultFilename: "CanvasArchive") { _ in }
+        #endif
+    }
+
+    // MARK: .ics export
+
+    static let icsContentType = UTType(filenameExtension: "ics") ?? .plainText
+
+    private var hasAnyLockDate: Bool {
+        courses.contains { c in c.outcome != .dropped && c.assignments.contains { $0.lockAt != nil } }
+    }
+
+    private func icsExportItems() -> [ICSExporter.DueItem] {
+        var out: [ICSExporter.DueItem] = []
+        for course in courses where course.outcome != .dropped {
+            let code = course.courseCode.isEmpty ? course.name : course.courseCode
+            for a in course.assignments where a.dueAt != nil || a.lockAt != nil {
+                out.append(ICSExporter.DueItem(assignmentID: a.canvasID,
+                                               courseCode: code,
+                                               assignmentName: a.name,
+                                               dueAt: a.dueAt,
+                                               lockAt: a.lockAt))
+            }
+        }
+        return out
+    }
+
+    private func icsText() -> String {
+        ICSExporter().calendar(items: icsExportItems(), includeLockDates: true, dtStamp: .now)
+    }
+
+    private func exportDates() {
+        #if os(macOS)
+        let panel = NSSavePanel()
+        panel.title = "Export Dates"
+        panel.nameFieldStringValue = "CanvasArchive.ics"
+        panel.allowedContentTypes = [Self.icsContentType]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        try? Data(icsText().utf8).write(to: url)
+        PlatformBridge.revealInFileBrowser(url)
+        #else
+        icsDocument = ICSTextDocument(text: icsText())
+        showICSExporter = true
+        #endif
     }
 
     // MARK: Month header
@@ -310,5 +370,27 @@ struct CalendarTimelineView: View {
             .background(Palette.cardBackground, in: RoundedRectangle(cornerRadius: Radius.s))
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// Minimal text-backed `FileDocument` so the iOS `fileExporter` can write the
+/// generated iCalendar payload. macOS routes through `NSSavePanel` instead.
+struct ICSTextDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [CalendarTimelineView.icsContentType, .plainText] }
+    static var writableContentTypes: [UTType] { [CalendarTimelineView.icsContentType] }
+
+    var text: String
+    init(text: String) { self.text = text }
+
+    init(configuration: ReadConfiguration) throws {
+        if let data = configuration.file.regularFileContents {
+            text = String(decoding: data, as: UTF8.self)
+        } else {
+            text = ""
+        }
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: Data(text.utf8))
     }
 }
