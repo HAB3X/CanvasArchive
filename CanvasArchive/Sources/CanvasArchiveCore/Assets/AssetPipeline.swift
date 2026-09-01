@@ -179,9 +179,11 @@ public actor AssetPipeline: AssetPipelining {
                 // permission, "embed / link only", or any failure along the way
                 // — falls back to the visible placeholder card, since a live
                 // `<iframe>` renders as a blank rectangle offline.
-                if m.downloadPermitted, media.youtube == .downloadAndLocalize,
-                   let fileID = m.canvasFileID,
-                   let rel = await localizeCanvasStudio(fileID: fileID,
+                let studioEnabled = media.canvasStudio == .downloadWhenPermitted
+                if m.downloadPermitted, studioEnabled,
+                   (m.canvasFileID != nil || m.studioMediaID != nil),
+                   let rel = await localizeCanvasStudio(fileID: m.canvasFileID,
+                                                        mediaID: m.studioMediaID,
                                                         title: m.title,
                                                         courseDir: courseDir,
                                                         maxHeight: media.maxVideoHeight) {
@@ -190,9 +192,17 @@ public actor AssetPipeline: AssetPipelining {
                         "<video controls preload=\"metadata\" src=\"\(HTMLParsing.encodeAttribute(ref))\"></video>"))
                     outcomes.append(.localizedVideo(relativePath: rel))
                 } else {
+                    let why: String
+                    if !studioEnabled {
+                        why = "Canvas Studio download is turned off in Settings ▸ Media."
+                    } else if !m.downloadPermitted {
+                        why = "The video owner has not enabled downloading for this Studio media."
+                    } else {
+                        why = "This Canvas Studio video could not be resolved for offline playback."
+                    }
                     let outcome = spliceCard(builder: cardBuilder, match: m, vendor: .generic,
                                              protectedContent: true, media: media,
-                                             courseDir: courseDir, edits: &edits)
+                                             courseDir: courseDir, note: why, edits: &edits)
                     outcomes.append(outcome)
                 }
 
@@ -249,6 +259,7 @@ public actor AssetPipeline: AssetPipelining {
                             protectedContent: Bool,
                             media: MediaPreferences,
                             courseDir: URL,
+                            note: String? = nil,
                             edits: inout [(Range<String.Index>, String)]) -> MediaRewriteOutcome {
         let includeShortcut = (media.externalTools == .placeholderCard)
         let card = builder.card(title: m.title ?? vendor.displayName,
@@ -256,7 +267,12 @@ public actor AssetPipeline: AssetPipelining {
                                 launchURL: m.url,
                                 includeShortcut: includeShortcut,
                                 protectedContent: protectedContent)
-        edits.append((m.range, card.htmlFragment))
+        var fragment = card.htmlFragment
+        if let note, !note.isEmpty {
+            fragment += "\n<p class=\"canvas-archive-note\" style=\"font-size:12px;opacity:.7;margin:4px 0;\">"
+                + HTMLParsing.encodeText(note) + "</p>"
+        }
+        edits.append((m.range, fragment))
 
         if includeShortcut, let relPath = card.plannedShortcutRelativePath {
             let dest = courseDir.appendingPathComponent(relPath)
@@ -275,12 +291,16 @@ public actor AssetPipeline: AssetPipelining {
     /// Returns the course-relative path on success, `nil` on any failure —
     /// callers fall back to a placeholder card.
     ///
-    /// Only reached when the embed carried `custom_arc_display_download=true`;
-    /// `fileID` is the trailing integer of `custom_arc_media_id`, which Canvas
-    /// treats as a file/attachment id. The download goes through
-    /// `api.downloadFile`, so `Authorization` is stripped on the S3/CDN redirect
-    /// the media URL 302s to.
-    private func localizeCanvasStudio(fileID: Int,
+    /// Only reached when the embed carried `custom_arc_display_download=true`.
+    /// `fileID` is the trailing integer of `custom_arc_media_id` when it has
+    /// one (Canvas treats it as a media-attachment id); `mediaID` is the raw
+    /// id, often a bare UUID. Resolve media sources by whichever identifier we
+    /// have and stream the best rendition. When an attachment id exists the
+    /// download goes through `api.downloadFile` (auth stripped on the S3/CDN
+    /// redirect); a UUID-only `media_objects` source is already a signed CDN
+    /// URL and is fetched with no auth.
+    private func localizeCanvasStudio(fileID: Int?,
+                                     mediaID: String?,
                                      title: String?,
                                      courseDir: URL,
                                      maxHeight: Int) async -> String? {
@@ -300,13 +320,21 @@ public actor AssetPipeline: AssetPipelining {
         struct MediaObject: Decodable { var mediaSources: [Source]?
             enum CodingKeys: String, CodingKey { case mediaSources = "media_sources" } }
 
-        // Canvas has moved this around; try the modern attachment route and the
-        // bare `/media_attachments/:id/media_sources` fallback.
+        // Canvas has moved this around; try every shape it has used, keyed by
+        // whichever identifier the embed gave us.
         let base = api.environment.baseURL
-        let requests: [CanvasRequest] = [
-            CanvasRequest(path: "media_attachments/\(fileID)"),
-            CanvasRequest(absoluteURL: base.appendingPathComponent("media_attachments/\(fileID)/media_sources"))
-        ]
+        var requests: [CanvasRequest] = []
+        if let fileID {
+            requests.append(CanvasRequest(path: "media_attachments/\(fileID)"))
+            requests.append(CanvasRequest(absoluteURL: base.appendingPathComponent("media_attachments/\(fileID)/media_sources")))
+        }
+        if let mediaID, !mediaID.isEmpty {
+            requests.append(CanvasRequest(path: "media_objects/\(mediaID)",
+                                          query: [URLQueryItem(name: "include[]", value: "sources")]))
+            requests.append(CanvasRequest(absoluteURL: base.appendingPathComponent("media_objects/\(mediaID)/media_sources")))
+        }
+        guard !requests.isEmpty else { return nil }
+
         var sources: [Source] = []
         for req in requests {
             guard let (data, resp) = try? await api.data(for: req),
@@ -326,14 +354,20 @@ public actor AssetPipeline: AssetPipelining {
         let chosen = underCap.max { $0.height < $1.height }
             ?? ranked.min { $0.height < $1.height }!
 
-        let stem = PathSanitizer.component(title ?? "studio-\(fileID)", maxLength: 60)
+        let stemBase = title ?? mediaID ?? fileID.map(String.init) ?? "studio-video"
+        let stem = PathSanitizer.component(stemBase, maxLength: 60)
         let rel = "media/video/\(stem).mp4"
         let dest = courseDir.appendingPathComponent(rel)
         try? FileManager.default.createDirectory(at: dest.deletingLastPathComponent(),
                                                  withIntermediateDirectories: true)
         do {
-            _ = try await api.downloadFile(canvasFileID: fileID, downloadURL: chosen.url,
-                                           into: dest, expectedETag: nil, progress: nil)
+            if let fileID {
+                _ = try await api.downloadFile(canvasFileID: fileID, downloadURL: chosen.url,
+                                               into: dest, expectedETag: nil, progress: nil)
+            } else {
+                let (data, _) = try await api.fetchRemoteAsset(chosen.url)
+                try data.write(to: dest, options: .atomic)
+            }
             return rel
         } catch {
             return nil
