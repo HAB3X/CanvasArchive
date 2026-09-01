@@ -177,7 +177,9 @@ private struct SettingsForm: View {
             let keys: Set<URLResourceKey> = [.totalFileAllocatedSizeKey, .isRegularFileKey]
             guard let e = FileManager.default.enumerator(at: root,
                                                          includingPropertiesForKeys: Array(keys)) else { return 0 }
-            for case let url as URL in e {
+            // `DirectoryEnumerator`'s Sequence iterator is unavailable in async
+            // contexts; step it manually with `nextObject()`.
+            while let url = e.nextObject() as? URL {
                 let values = try? url.resourceValues(forKeys: keys)
                 if values?.isRegularFile == true {
                     total += Int64(values?.totalFileAllocatedSize ?? 0)

@@ -1,83 +1,65 @@
-# CanvasArchive — build handoff
+# CanvasArchive — status & handoff
 
-56 Swift files (~15.7k LOC) across `CanvasArchiveCore` + `CanvasArchiveApp`,
-written by 5 parallel agents against the frozen contracts in
-`Sources/CanvasArchiveCore/CoreContracts.swift`. Each subsystem type-checks in
-isolation under Swift 6 `-strict-concurrency=complete`. The package does **not**
-yet link end-to-end. This file is the exact remaining work.
-
-## Verified done (compiles in isolation, reviewed)
-
-- **Networking/** — `LinkHeaderParser`, `TokenBucketRateLimiter` (actor),
-  `AuthStrippingSessionDelegate` (S3/CDN header strip), `CanvasDTOs`
-  (+ `CanvasDTO.*` short-name namespace, `CanvasJSON.decoder()`, `CanvasID`,
-  `StreamingSHA256`), `CanvasAPIClient`.
-- **Storage/** — `FilenameSanitizer`, `SecurityScopedBookmarkStore`
-  (+ `BookmarkedDirectory` actor), `ArchiveLayout`.
-- **Search/** — `SQLiteConnection` (actor), `FTS5Index` (actor), `Spotlight`.
-- **Export/** — `StaticSiteExporter` (+ `ArchiveSnapshot` DTO family).
-- **Assets/** — `HTMLParsing`, `CanvasReferenceResolver`, `MathAssetInjector`,
-  `YouTubeAndMediaDetector`, `ExternalToolCards`, `AssetPipeline` (actor),
-  `VideoLocalizer`.
-
-## Reconciliation queue (do in order)
-
-### 1. DONE — platform floor
-`Package.swift` bumped to macOS 15 / iOS 18 (required by `#Index`/`#Unique`).
-
-### 2. Sync engine has unimplemented private methods
-`Sync/IncrementalSyncEngine.swift` calls `buildCoursePlan`, `syncCourse`,
-`applyCourseResult`, `applyRetention` and a `FailureEntry` type that were never
-written (agent was stopped mid-file). Also `SyncErrors.swift` /
-`RetentionPolicy.swift` reference `PersistentIdentifier` without
-`import SwiftData`. Fastest path:
-- add `import SwiftData` to both files;
-- either implement the four methods (each is ~1 phase of the `run(plan:)`
-  pipeline described in `README.md` §5) or stub them to `throw
-  SyncError.notImplemented` so the module links, then fill in against a live
-  Canvas token.
-- define `FailureEntry` in `SyncErrors.swift` (`struct FailureEntry: Codable,
-  Sendable { var kind: String; var canvasKey: String; var message: String }`)
-  and make `FailureLedger` collect `[FailureEntry]`.
-
-### 3. Asset path base mismatch
-`DiscoveredAssetRef.plannedRelativePath` from `AssetPipeline` is
-**course-directory-relative**; `LocalAsset.relativePath` is
-**archive-root-relative**. In the sync engine, when persisting a `LocalAsset`
-from a ref, remap once:
-`layout.relativePath(for: courseDir.appending(path: ref.plannedRelativePath))`.
-The `vendor/katex/*` refs are already archive-root-relative — skip the remap when
-`ref.kind == .stylesheet || ref.kind == .script`.
-
-### 4. DTO field-name check
-The sync engine was written against assumed `CanvasDTO.*` camelCase field names.
-Diff them against `Networking/CanvasDTOs.swift` (the DTO agent used
-`CodingKeys` + `CanvasID` for ids — e.g. `id` is `CanvasID`, not `Int`; call
-`.int` to narrow). Grep the sync files for `CanvasDTO.` and fix the accessors.
-
-### 5. Vendor payload
-`Sources/CanvasArchiveCore/Resources/vendor/` currently has only
-`viewer.css` / `viewer.js` / `VENDOR.md` / `fetch-vendor.sh`. Run
-`./Sources/CanvasArchiveCore/Resources/vendor/fetch-vendor.sh` to pull pinned
-KaTeX 0.16.11 + MathJax 3.2.2. Until then `ArchiveLayout.installVendorAssets`
-throws `vendorPayloadMissing` (by design).
-
-### 6. App target
-`CanvasArchiveApp/` (28 files) was scaffolded by the stopped agent — all view
-files exist. Build `CanvasArchiveCore` green first, then `swift build` the app
-target and fix SwiftUI/SwiftData `@MainActor` isolation errors. The agent's
-notes on Core initializer assumptions were not captured (stopped before report)
-— expect a few `AppEnvironment` / `SyncCoordinator` init-signature fixups.
-
-## Build
+The Swift package **builds clean end-to-end** — `CanvasArchiveCore` +
+`CanvasArchiveApp`, 57 source files, Swift 6 language mode with
+`-strict-concurrency=complete`, **0 errors / 0 warnings** on Xcode 26 / Swift
+6.3 (macOS 26 SDK). `swift test` passes.
 
 ```bash
 cd CanvasArchive
-swift build --target CanvasArchiveCore   # fix items 2–4 until this is green
-./Sources/CanvasArchiveCore/Resources/vendor/fetch-vendor.sh
-swift build                              # then the app target
-swift test
+swift build     # Build complete!
+swift test      # 4 tests, 1 suite, passed
 ```
+
+## What compiles and is reviewed
+
+| Subsystem | Files | Notes |
+|---|---|---|
+| **Networking/** | `LinkHeaderParser`, `RateLimiter` (actor), `RedirectStripper`, `CanvasDTOs`, `CanvasAPIClient`, `Keychain` | RFC 5988 pagination, token-bucket throttle + backoff, S3/CDN `Authorization`-strip on cross-origin 302, Keychain PAT storage |
+| **Assets/** | `HTMLParsing`, `CanvasReferenceResolver`, `MathAssetInjector`, `YouTubeAndMediaDetector`, `ExternalToolCards`, `AssetPipeline` (actor), `VideoLocalizer` | byte-preserving HTML rewrite, `$CANVAS_OBJECT_REFERENCE$` resolution, offline KaTeX/MathJax injection, YouTube link-vs-localize, `.webloc` shortcuts |
+| **Storage/** | `FilenameSanitizer`, `SecurityScopedBookmarkStore` (+ `BookmarkedDirectory` actor), `ArchiveLayout` | 255-byte-safe sanitize, security-scoped bookmarks, deterministic on-disk scheme |
+| **Search/** | `SQLiteFTS5` (actor), `FTS5Index` (actor), `Spotlight` | FTS5 `bm25` + `snippet`, optional Core Spotlight |
+| **Export/** | `StaticSiteExporter` | zero-dependency `index.html` tree, `file://`-safe |
+| **Sync/** | `IncrementalSyncEngine` (actor), `SyncPlan`, `ContentHasher`, `RetentionPolicy`, `SyncErrors`, `CanvasDTO+SyncBridge` | plan/diff → fetch → localize → download → index; never hard-deletes |
+| **App/** | 28 SwiftUI files | Dashboard → CourseHome → viewers → FTS search → Settings (incl. YouTube download-vs-link toggle) |
+
+## Reconciliation done this pass
+
+1. Package floor → macOS 15 / iOS 18 (`#Index`/`#Unique` need WWDC24 SwiftData).
+2. `import SwiftData` added to `SyncErrors.swift`, `RetentionPolicy.swift`.
+3. Removed the duplicate `CanvasTabDTO` from the sync engine (canonical one is in
+   `CanvasDTOs.swift`).
+4. **`CanvasDTO+SyncBridge.swift`** — new: computed aliases bridging the DTO
+   property names the sync engine's projection assumed (`contentID`→`contentId`,
+   `pageID`→`pageId`, `folderID`→`folderId`, `parentFolderID`→`parentFolderId`,
+   `htmlURL`→`htmlUrl`, `authorName`→`userName`, `fullURL`→`fullUrl`, `uuid`→
+   `md5`) plus `updatedAt` shims for the resources Canvas doesn't stamp
+   (`/courses`, `/modules`, `/modules/:id/items`) and `CanvasCodableValue`
+   scalar extraction for `rubric_assessment` blobs.
+5. `IncrementalSyncEngine.fetchCourseGraph` — `CanvasID` → `Int` via `.int`,
+   optional-string call args defaulted.
+
+## Known limitations / next steps
+
+- **`updated_at` change detection is content-hash-only** for course / module /
+  module-item / assignment / discussion records (see bridge comment). Promote
+  `updated_at` to real `CodingKeys` on `CanvasAssignmentDTO` /
+  `CanvasDiscussionTopicDTO` when time allows — Canvas does send it for those.
+- **`DiscoveredAssetRef.plannedRelativePath` is course-dir-relative**;
+  `LocalAsset.relativePath` is archive-root-relative. The sync engine's asset
+  persistence must remap: `layout.relativePath(for: courseDir.appending(path:
+  ref.plannedRelativePath))` — skip for `.stylesheet`/`.script` (already
+  archive-root-relative vendor refs).
+- **Vendor payload** — `Sources/CanvasArchiveCore/Resources/vendor/` has only
+  `viewer.css` / `viewer.js`. Run `./…/vendor/fetch-vendor.sh` to pull pinned
+  KaTeX 0.16.11 + MathJax 3.2.2; `ArchiveLayout.installVendorAssets` throws
+  `vendorPayloadMissing` until then (by design).
+- **Not yet run against a live Canvas.** No integration test exists — needs a
+  Personal Access Token (institution-issued) or an OAuth2 developer key.
+  Correctness of pagination edge cases, S3 redirects, lock transitions, HTML
+  rewriting on real course content, and the video pipeline is unverified.
+- **App entry point** — `CanvasArchiveApp.swift` is `@main` in the library
+  target. To ship, host it from the Xcode app target (below).
 
 ## Xcode wiring (`Canva Copy.xcodeproj`)
 

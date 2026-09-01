@@ -117,7 +117,7 @@ private struct CreateArchiveSheet: View {
                     TextField("Archive name", text: $label, prompt: Text("Fall 2026"))
                 }
 
-                Section("Location") {
+                Section {
                     HStack {
                         Text(exportDir?.path ?? "No folder chosen")
                             .foregroundStyle(exportDir == nil ? .secondary : .primary)
@@ -125,6 +125,8 @@ private struct CreateArchiveSheet: View {
                         Spacer()
                         Button("Choose…") { showDirImporter = true }
                     }
+                } header: {
+                    Text("Location")
                 } footer: {
                     Text("The archive is written here as a single folder: the SQLite index lives inside it, so the whole thing is portable.")
                 }

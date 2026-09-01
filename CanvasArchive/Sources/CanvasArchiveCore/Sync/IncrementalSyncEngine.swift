@@ -909,23 +909,8 @@ func canvasReq(_ path: String, _ query: [URLQueryItem] = []) -> CanvasRequest {
 }
 func canvasQ(_ name: String, _ value: String) -> URLQueryItem { URLQueryItem(name: name, value: value) }
 
-/// `GET /api/v1/courses/:id/tabs` — no `CanvasDTO` equivalent.
-struct CanvasTabDTO: Decodable, Sendable {
-    var id: String
-    var label: String
-    var position: Int?
-    var hidden: Bool?
-    var visibility: String?
-    var type: String?
-    var url: String?
-    var fullUrl: String?
-
-    enum CodingKeys: String, CodingKey {
-        case id, label, position, hidden, visibility, type, url
-        case fullUrl = "full_url"
-    }
-    // `id` arrives as a string ("modules") on tabs, so no Int coercion needed.
-}
+// `CanvasTabDTO` is defined once, canonically, in Networking/CanvasDTOs.swift.
+// (`.fullUrl` casing is bridged in CanvasDTO+SyncBridge.swift.)
 
 /// `GET /api/v1/courses/:id/discussion_topics/:tid/view` — no `CanvasDTO`
 /// equivalent. Only the reply tree is modelled.
@@ -1069,8 +1054,8 @@ extension IncrementalSyncEngine {
         }), let dto = await guarded("course", key, .fetchingMetadata, ledger, {
             try makeDecoder().decode(CanvasDTO.Course.self, from: data)
         }) {
-            name = dto.name
-            code = dto.courseCode
+            name = dto.name ?? key
+            code = dto.courseCode ?? key
             term = dto.term?.name
             defaultView = dto.defaultView
             startAt = dto.startAt
@@ -1085,7 +1070,7 @@ extension IncrementalSyncEngine {
             try await api.all(canvasReq("courses/\(courseID)/tabs"), as: CanvasTabDTO.self)
         }) {
             tabs = raw.map {
-                TabDraft(canvasID: $0.id, label: $0.label, position: $0.position ?? 0,
+                TabDraft(canvasID: $0.id, label: $0.label ?? $0.id, position: $0.position ?? 0,
                          isHidden: $0.hidden ?? false,
                          isUnused: ($0.visibility ?? "") == "none",
                          externalURL: $0.url ?? $0.fullUrl)
@@ -1109,11 +1094,11 @@ extension IncrementalSyncEngine {
                 }) {
                     itemDrafts = items.map { it in
                         ModuleItemDraft(
-                            canvasID: it.id,
-                            title: it.title,
+                            canvasID: it.id.int,
+                            title: it.title ?? "",
                             position: it.position ?? 0,
                             indent: it.indent ?? 0,
-                            kindRaw: it.type,
+                            kindRaw: it.type ?? "",
                             contentID: it.contentId,
                             pageURLSlug: it.pageUrl,
                             externalURL: it.externalUrl,
@@ -1132,7 +1117,7 @@ extension IncrementalSyncEngine {
                     }
                 }
                 modules.append(ModuleDraft(
-                    canvasID: m.id, name: m.name, position: m.position ?? 0,
+                    canvasID: m.id.int, name: m.name ?? "", position: m.position ?? 0,
                     unlockAt: m.unlockAt,
                     requireSequentialProgress: m.requireSequentialProgress ?? false,
                     publishedState: m.published ?? true,
@@ -1168,7 +1153,7 @@ extension IncrementalSyncEngine {
                     }
                 }
                 pages.append(PageRaw(
-                    slug: p.url, canvasID: p.pageId, title: p.title, body: body,
+                    slug: p.url, canvasID: p.pageId, title: p.title ?? p.url, body: body,
                     updatedAt: p.updatedAt, frontPage: p.frontPage ?? false,
                     lockedForUser: p.lockedForUser ?? false,
                     unlockAt: p.unlockAt, lockAt: nil, lockExplanation: p.lockExplanation
@@ -1194,7 +1179,8 @@ extension IncrementalSyncEngine {
                 // types are left to type inference so this compiles against
                 // whatever the DTO author names them.
                 func buildRubric(assessmentSource: CanvasDTO.Submission?) -> [RubricCriterionDraft] {
-                    (a.rubric ?? []).enumerated().map { idx, crit in
+                    let rows: [CanvasRubricCriterionDTO] = a.rubric ?? []
+                    return rows.enumerated().map { idx, crit in
                         let cid = String(describing: crit.id)
                         let scored = assessmentSource?.rubricAssessment?[cid]
                         return RubricCriterionDraft(
@@ -1202,8 +1188,8 @@ extension IncrementalSyncEngine {
                             descriptionText: crit.description ?? "",
                             longDescription: crit.longDescription,
                             points: crit.points ?? 0,
-                            earnedPoints: scored?.points,
-                            earnedComments: scored?.comments,
+                            earnedPoints: scored?["points"]?.doubleValue,
+                            earnedComments: scored?["comments"]?.stringValue,
                             position: idx
                         )
                     }
@@ -1229,7 +1215,7 @@ extension IncrementalSyncEngine {
                 }
 
                 assignments.append(AssignmentRaw(
-                    canvasID: a.id, name: a.name, description: a.description,
+                    canvasID: a.id.int, name: a.name ?? "", description: a.description,
                     updatedAt: a.updatedAt, dueAt: a.dueAt, lockAt: a.lockAt, unlockAt: a.unlockAt,
                     pointsPossible: a.pointsPossible,
                     submissionTypes: a.submissionTypes ?? [],
@@ -1249,9 +1235,9 @@ extension IncrementalSyncEngine {
                               as: CanvasDTO.DiscussionTopic.self)
         }) {
             for t in list {
-                seenTopicIDs.insert(t.id)
+                seenTopicIDs.insert(t.id.int)
                 topics.append(TopicRaw(
-                    canvasID: t.id, title: t.title, message: t.message,
+                    canvasID: t.id.int, title: t.title ?? "", message: t.message,
                     updatedAt: t.updatedAt, postedAt: t.postedAt,
                     isAnnouncement: t.isAnnouncement ?? false,
                     lockedForUser: t.lockedForUser ?? false,
@@ -1266,9 +1252,9 @@ extension IncrementalSyncEngine {
                 canvasQ("only_announcements", "true"), canvasQ("per_page", "100")
             ]), as: CanvasDTO.Announcement.self)
         }) {
-            for a in anns where !seenTopicIDs.contains(a.id) {
+            for a in anns where !seenTopicIDs.contains(a.id.int) {
                 topics.append(TopicRaw(
-                    canvasID: a.id, title: a.title, message: a.message,
+                    canvasID: a.id.int, title: a.title ?? "", message: a.message,
                     updatedAt: a.updatedAt, postedAt: a.postedAt,
                     isAnnouncement: true, lockedForUser: a.lockedForUser ?? false,
                     locked: false, unlockAt: nil, lockAt: nil,
@@ -1285,10 +1271,10 @@ extension IncrementalSyncEngine {
                               as: CanvasDTO.Folder.self)
         }) {
             for f in list {
-                folderFullNames[f.id] = f.fullName
+                folderFullNames[f.id.int] = f.fullName ?? ""
                 folders.append(FolderDraft(
-                    canvasID: f.id, name: f.name, parentCanvasID: f.parentFolderId,
-                    fullPath: f.fullName, updatedAt: f.updatedAt,
+                    canvasID: f.id.int, name: f.name ?? "", parentCanvasID: f.parentFolderId,
+                    fullPath: f.fullName ?? "", updatedAt: f.updatedAt,
                     lockedForUser: f.lockedForUser ?? false,
                     hiddenForUser: f.hiddenForUser ?? false,
                     unlockAt: nil, lockAt: nil
@@ -1301,13 +1287,14 @@ extension IncrementalSyncEngine {
                               as: CanvasDTO.File.self)
         }) {
             for f in list {
-                let ext = URL(fileURLWithPath: f.filename).pathExtension
-                var disk = f.displayName
+                let filename = f.filename ?? ""
+                let ext = URL(fileURLWithPath: filename).pathExtension
+                var disk = f.displayName ?? filename
                 if !ext.isEmpty, !disk.lowercased().hasSuffix("." + ext.lowercased()) {
                     disk += "." + ext
                 }
                 files.append(FileRaw(
-                    canvasID: f.id, name: disk, folderId: f.folderId,
+                    canvasID: f.id.int, name: disk, folderId: f.folderId,
                     contentType: f.contentType, size: f.size ?? 0, url: f.url,
                     updatedAt: f.modifiedAt ?? f.updatedAt,
                     lockedForUser: f.lockedForUser ?? false,
@@ -1334,13 +1321,13 @@ extension IncrementalSyncEngine {
         let attachments = (s.attachments ?? []).map { att in
             DiscoveredAssetRef(
                 kind: .file,
-                originalURL: att.url,
-                canvasFileID: att.id,
-                plannedRelativePath: "submissions/\(att.id)-\(FileNaming.safeStem(att.displayName))"
+                originalURL: att.url ?? "",
+                canvasFileID: att.id.int,
+                plannedRelativePath: "submissions/\(att.id)-\(FileNaming.safeStem(att.displayName ?? ""))"
             )
         }
         return SubmissionDraft(
-            canvasID: s.id, submittedAt: s.submittedAt, workflowState: s.workflowState,
+            canvasID: s.id?.int, submittedAt: s.submittedAt, workflowState: s.workflowState,
             score: s.score, grade: s.grade, gradedAt: s.gradedAt, bodyHTML: s.body,
             submissionType: s.submissionType, attempt: s.attempt,
             late: s.late ?? false, excused: s.excused ?? false,
