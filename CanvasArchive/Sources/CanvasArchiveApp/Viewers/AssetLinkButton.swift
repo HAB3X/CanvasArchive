@@ -15,6 +15,8 @@ struct AssetLinkButton: View {
 
     @Environment(AppEnvironment.self) private var env
     @State private var presented = false
+    @State private var savedTo: URL?
+    @State private var saveFailed = false
 
     var body: some View {
         Button { presented = true } label: {
@@ -33,7 +35,8 @@ struct AssetLinkButton: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(!isOpenable)
+        // Always tappable — a not-yet-downloaded file opens the sheet and
+        // explains why rather than being a dead click.
         .sheet(isPresented: $presented) {
             NavigationStack {
                 viewer
@@ -46,29 +49,41 @@ struct AssetLinkButton: View {
                             Button("Done") { presented = false }
                         }
                         if let url = fileURL {
+                            #if os(macOS)
                             ToolbarItem(placement: .primaryAction) {
-                                Menu {
-                                    Button {
-                                        if !PlatformBridge.revealInFileBrowser(url) {
-                                            PlatformBridge.openInBrowser(url)
-                                        }
-                                    } label: {
-                                        #if os(macOS)
-                                        Label("Reveal in Finder", systemImage: "folder")
-                                        #else
-                                        Label("Show File", systemImage: "folder")
-                                        #endif
-                                    }
-                                    Button {
-                                        PlatformBridge.openInBrowser(url)
-                                    } label: {
-                                        Label("Open in Default App", systemImage: "arrow.up.forward.app")
-                                    }
-                                } label: {
-                                    Label("Export", systemImage: "square.and.arrow.up")
-                                }
+                                Button {
+                                    _ = PlatformBridge.openInDefaultApp(url)
+                                } label: { Label("Open in Preview", systemImage: "arrow.up.forward.app") }
                             }
+                            #endif
+                            ToolbarItem(placement: .primaryAction) {
+                                Button {
+                                    if let dest = PlatformBridge.saveToDownloads(url) { savedTo = dest }
+                                    else { saveFailed = true }
+                                } label: { Label("Save to Downloads", systemImage: "square.and.arrow.down") }
+                            }
+                            #if os(macOS)
+                            ToolbarItem(placement: .automatic) {
+                                Button {
+                                    PlatformBridge.revealInFileBrowser(url)
+                                } label: { Label("Reveal in Finder", systemImage: "folder") }
+                            }
+                            #endif
                         }
+                    }
+                    .alert("Saved to Downloads", isPresented: Binding(
+                        get: { savedTo != nil }, set: { if !$0 { savedTo = nil } })) {
+                        #if os(macOS)
+                        Button("Show in Finder") { if let u = savedTo { PlatformBridge.revealInFileBrowser(u) }; savedTo = nil }
+                        #endif
+                        Button("OK", role: .cancel) { savedTo = nil }
+                    } message: {
+                        Text(savedTo?.lastPathComponent ?? "")
+                    }
+                    .alert("Couldn't Save", isPresented: $saveFailed) {
+                        Button("OK", role: .cancel) {}
+                    } message: {
+                        Text("The Downloads folder isn't writable. Grant Downloads access in the app's settings and try again.")
                     }
             }
         }

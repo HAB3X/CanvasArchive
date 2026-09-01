@@ -254,15 +254,24 @@ final class SyncCoordinator: SyncProgressReporting {
     func quickSync(courseCanvasIDs: [Int]) {
         guard workTask == nil, !courseCanvasIDs.isEmpty else { return }
         cancellation.reset()
-        runState = .planning
+        // Straight into the running view — no silent "planning" gap. Building
+        // the plan is itself a full course crawl (can take a minute on a slow
+        // link); surfacing it as a live phase with a Cancel button beats a
+        // dead spinner.
+        runState = .running
+        phase = .discovering
+        progressFraction = 0
+        bytesDownloaded = 0
+        lastError = nil
+        seedPerCourse(fromIDs: courseCanvasIDs)
         workTask = Task { [self, cancellation] in
             defer { self.workTask = nil }
             do {
+                self.phase = .fetchingMetadata
                 let plan = try await engine.plan(courseCanvasIDs: courseCanvasIDs)
                 self.plan = plan
                 self.currentPlan = SyncPlanSummary(plan)
                 self.seedPerCourse(from: plan)
-                self.runState = .running
                 self.phase = .fetchingMetadata
                 let result = try await engine.run(plan: plan, cancellation: cancellation)
                 self.lastRun = result
@@ -351,6 +360,14 @@ final class SyncCoordinator: SyncProgressReporting {
              CourseSyncStatus(courseCanvasID: line.courseCanvasID,
                               courseName: line.courseName,
                               unitsTotal: line.newItems + line.updatedItems))
+        })
+    }
+
+    /// Placeholder rows so the running view isn't blank while the plan (a full
+    /// course crawl) is still in flight. Names come from discovery when known.
+    private func seedPerCourse(fromIDs ids: [Int]) {
+        perCourse = Dictionary(uniqueKeysWithValues: ids.map { id in
+            (id, CourseSyncStatus(courseCanvasID: id, courseName: name(for: id), stage: .active))
         })
     }
 
