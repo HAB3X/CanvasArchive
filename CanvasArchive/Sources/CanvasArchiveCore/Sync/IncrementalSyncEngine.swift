@@ -1274,9 +1274,20 @@ extension IncrementalSyncEngine {
                     }
                 }
 
+                // Griffith runs section overrides, so the top-level `due_at` is
+                // often null and the real date lives in `all_dates[]` (the
+                // `base` row, or the earliest section row). Without this fall-
+                // back the assignment has no date and drops out of the calendar.
+                let effectiveDue = a.dueAt
+                    ?? (a.allDates?.first { $0.base == true }?.dueAt)
+                    ?? (a.allDates?.compactMap(\.dueAt).min())
+                let effectiveLock = a.lockAt
+                    ?? (a.allDates?.first { $0.base == true }?.lockAt)
+                    ?? (a.allDates?.compactMap(\.lockAt).min())
+
                 assignments.append(AssignmentRaw(
                     canvasID: a.id.int, name: a.name ?? "", description: a.description,
-                    updatedAt: a.updatedAt, dueAt: a.dueAt, lockAt: a.lockAt, unlockAt: a.unlockAt,
+                    updatedAt: a.updatedAt, dueAt: effectiveDue, lockAt: effectiveLock, unlockAt: a.unlockAt,
                     pointsPossible: a.pointsPossible,
                     submissionTypes: a.submissionTypes ?? [],
                     htmlURL: a.htmlUrl,
