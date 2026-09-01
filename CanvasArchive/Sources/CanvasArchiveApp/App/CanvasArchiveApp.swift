@@ -55,7 +55,8 @@ struct CanvasArchiveApp: App {
             SettingsScene()
                 .environment(env)
                 .preferredColorScheme(appearance.colorScheme)
-                .frame(width: 620, height: 560)
+                .frame(minWidth: 640, idealWidth: 860, maxWidth: 1100,
+                       minHeight: 560, idealHeight: 720, maxHeight: .infinity)
         }
         #endif
     }

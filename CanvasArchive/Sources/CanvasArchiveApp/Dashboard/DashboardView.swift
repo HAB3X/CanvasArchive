@@ -46,10 +46,108 @@ struct DashboardView: View {
 
     private let columns = [GridItem(.adaptive(minimum: 260, maximum: 360), spacing: Spacing.l, alignment: .top)]
 
+    @AppStorage("dashboard.upcomingExpanded") private var upcomingExpanded = true
+
     var body: some View {
         VStack(spacing: 0) {
             globalSyncBar
+            upcomingStrip
             dashboardBody
+        }
+    }
+
+    // MARK: Upcoming strip
+
+    /// Assignments across every non-dropped course whose due date lands in the
+    /// next 7 days. Sits between the sync bar and the course grid so "what's due
+    /// soon" is visible without opening the calendar. Hidden when nothing is due.
+    private struct UpcomingItem: Identifiable {
+        let id: PersistentIdentifier
+        let courseID: PersistentIdentifier
+        let courseName: String
+        let title: String
+        let dueAt: Date
+    }
+
+    private var upcomingItems: [UpcomingItem] {
+        let now = Date.now
+        guard let horizon = Calendar.current.date(byAdding: .day, value: 7, to: now) else { return [] }
+        var out: [UpcomingItem] = []
+        for course in courses where course.outcome != .dropped {
+            for a in course.assignments {
+                guard let due = a.dueAt, due >= now, due <= horizon else { continue }
+                out.append(UpcomingItem(id: a.persistentModelID,
+                                        courseID: course.persistentModelID,
+                                        courseName: course.name,
+                                        title: a.name,
+                                        dueAt: due))
+            }
+        }
+        return out.sorted { $0.dueAt < $1.dueAt }
+    }
+
+    private func relativeDue(_ date: Date) -> String {
+        let f = RelativeDateTimeFormatter()
+        f.unitsStyle = .full
+        return f.localizedString(for: date, relativeTo: .now)
+    }
+
+    @ViewBuilder private var upcomingStrip: some View {
+        let items = upcomingItems
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: Spacing.xs) {
+                Button {
+                    withAnimation { upcomingExpanded.toggle() }
+                } label: {
+                    HStack(spacing: Spacing.s) {
+                        Image(systemName: "clock.badge.exclamationmark")
+                            .foregroundStyle(Palette.warn)
+                        Text("Upcoming").font(.sectionHeader)
+                        Text("\(items.count)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Image(systemName: upcomingExpanded ? "chevron.up" : "chevron.down")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if upcomingExpanded {
+                    ScrollView(.vertical) {
+                        VStack(spacing: 0) {
+                            ForEach(Array(items.prefix(25).enumerated()), id: \.element.id) { index, item in
+                                Button { openCourse(item.courseID) } label: {
+                                    HStack(spacing: Spacing.s) {
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            Text(item.title)
+                                                .font(.callout.weight(.medium))
+                                                .lineLimit(1).truncationMode(.tail)
+                                            Text(item.courseName)
+                                                .font(.caption).foregroundStyle(.secondary)
+                                                .lineLimit(1).truncationMode(.tail)
+                                        }
+                                        Spacer(minLength: Spacing.s)
+                                        Text(relativeDue(item.dueAt))
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(Palette.warn)
+                                            .lineLimit(1).fixedSize()
+                                    }
+                                    .padding(.vertical, Spacing.xs)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                if index < min(items.count, 25) - 1 { Divider() }
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 176)
+                }
+            }
+            .padding(.horizontal, Spacing.l)
+            .padding(.vertical, Spacing.s)
+            .background(.bar)
         }
     }
 
