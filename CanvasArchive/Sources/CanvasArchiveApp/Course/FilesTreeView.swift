@@ -25,7 +25,10 @@ struct FilesTreeView: View {
     }
 
     var body: some View {
-        FileFolderView(folderCanvasID: nil, title: "Files", nodes: nodes)
+        FileFolderView(folderCanvasID: nil,
+                       title: "Files",
+                       nodes: nodes,
+                       courseCanvasID: courseCanvasID)
     }
 }
 
@@ -114,6 +117,8 @@ struct FileFolderView: View {
     let folderCanvasID: Int?
     let title: String
     let nodes: [FileNode]
+    /// Set only for the tree root — enables the synthetic "Submissions" group.
+    var courseCanvasID: Int? = nil
 
     @Environment(AppEnvironment.self) private var env
     @AppStorage("files.sortMode") private var sortRaw = FileSortMode.name.rawValue
@@ -175,9 +180,13 @@ struct FileFolderView: View {
         return sortedFiles.filter { activeKinds.contains(FileKind.of($0)) }
     }
 
+    private var showsSubmissionsGroup: Bool {
+        folderCanvasID == nil && courseCanvasID != nil
+    }
+
     var body: some View {
         Group {
-            if children.isEmpty {
+            if children.isEmpty && !showsSubmissionsGroup {
                 EmptyStateView(title: "Empty Folder",
                                message: "Nothing here, or files haven't been synced.",
                                systemImage: "folder")
@@ -217,6 +226,15 @@ struct FileFolderView: View {
 
     private var fileList: some View {
         List(selection: $selectedFileID) {
+            if showsSubmissionsGroup, let courseCanvasID {
+                Section {
+                    NavigationLink {
+                        SubmissionsFolderView(courseCanvasID: courseCanvasID)
+                    } label: {
+                        Label("Submissions", systemImage: "paperplane.fill")
+                    }
+                }
+            }
             if !folders.isEmpty {
                 Section("Folders") {
                     ForEach(folders) { folder in
@@ -526,5 +544,51 @@ private struct FileRow: View {
                 Image(systemName: "eye.slash").font(.caption).foregroundStyle(.secondary)
             }
         }
+    }
+}
+
+// MARK: - Submissions (synthetic top-level group)
+
+/// Lists the student's own submitted attachments for this course, grouped by
+/// assignment, each with a link to its `SubmissionReceiptView`.
+struct SubmissionsFolderView: View {
+    let courseCanvasID: Int
+
+    @Query private var allAssignments: [Assignment]
+
+    private var submittedAssignments: [Assignment] {
+        allAssignments
+            .filter { $0.course?.canvasID == courseCanvasID }
+            .filter { !SubmissionFiles.assets(for: $0).isEmpty }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    var body: some View {
+        Group {
+            if submittedAssignments.isEmpty {
+                EmptyStateView(title: "No Submissions",
+                               message: "You have no uploaded submission files in this course, or they haven't been synced.",
+                               systemImage: "paperplane")
+            } else {
+                List {
+                    ForEach(submittedAssignments) { assignment in
+                        Section(assignment.name) {
+                            ForEach(SubmissionFiles.assets(for: assignment)) { asset in
+                                AssetLinkButton(asset: asset)
+                            }
+                            NavigationLink {
+                                SubmissionReceiptView(assignment: assignment)
+                            } label: {
+                                Label("Submission receipt", systemImage: "doc.text.magnifyingglass")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Submissions")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
     }
 }
