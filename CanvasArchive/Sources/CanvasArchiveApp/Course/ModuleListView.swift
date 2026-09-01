@@ -295,7 +295,9 @@ struct ModuleItemDestination: View {
             ExternalURLView(title: item.title, urlString: item.externalURL)
 
         case .externalTool:
-            if let placeholder = course?.placeholders.first(where: { $0.canvasID == String(item.canvasID) }) {
+            if let placeholder = course?.placeholders.first(where: {
+                $0.canvasID == "module_item_\(item.canvasID)" || $0.canvasID == String(item.canvasID)
+            }) {
                 MediaPlayerView(content: .placeholder(.init(placeholder)))
             } else {
                 ExternalURLView(title: item.title, urlString: item.externalURL)

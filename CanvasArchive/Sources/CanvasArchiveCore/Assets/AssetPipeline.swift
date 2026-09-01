@@ -184,8 +184,15 @@ public actor AssetPipeline: AssetPipelining {
                 // permission, "embed / link only", or any failure along the way
                 // — falls back to the visible placeholder card, since a live
                 // `<iframe>` renders as a blank rectangle offline.
+                // Attempt localization whenever Studio is enabled and we can
+                // name the media — the media-sources API is the real authority
+                // on whether it's downloadable (it returns renditions or it
+                // 403s). Don't gate on the embed's `custom_arc_display_download`
+                // flag: Griffith and others often omit it from the iframe even
+                // when the media itself is downloadable, which left genuinely
+                // savable videos stuck as "keep a link" cards.
                 let studioEnabled = media.canvasStudio == .downloadWhenPermitted
-                if m.downloadPermitted, studioEnabled,
+                if studioEnabled,
                    (m.canvasFileID != nil || m.studioMediaID != nil),
                    let rel = await localizeCanvasStudio(fileID: m.canvasFileID,
                                                         mediaID: m.studioMediaID,
@@ -200,10 +207,10 @@ public actor AssetPipeline: AssetPipelining {
                     let why: String
                     if !studioEnabled {
                         why = "Canvas Studio download is turned off in Settings ▸ Media."
-                    } else if !m.downloadPermitted {
-                        why = "The video owner has not enabled downloading for this Studio media."
+                    } else if m.canvasFileID == nil && m.studioMediaID == nil {
+                        why = "This embed doesn't expose a Canvas Studio media id, so it can't be saved offline."
                     } else {
-                        why = "This Canvas Studio video could not be resolved for offline playback."
+                        why = "Canvas didn't return a downloadable copy of this Studio video (the owner may have disabled saving)."
                     }
                     let outcome = spliceCard(builder: cardBuilder, match: m, vendor: .generic,
                                              protectedContent: true, media: media,
