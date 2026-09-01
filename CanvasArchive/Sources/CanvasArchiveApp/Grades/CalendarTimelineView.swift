@@ -18,6 +18,10 @@ import CanvasArchiveCore
 import AppKit
 #endif
 
+/// File-scope so both the (main-actor) view and the (nonisolated) `FileDocument`
+/// can name it without an actor-isolation warning.
+let icsUTType = UTType(filenameExtension: "ics") ?? .plainText
+
 struct CalendarTimelineView: View {
     var openCourse: (PersistentIdentifier) -> Void
 
@@ -198,14 +202,12 @@ struct CalendarTimelineView: View {
         #if !os(macOS)
         .fileExporter(isPresented: $showICSExporter,
                       document: icsDocument,
-                      contentType: Self.icsContentType,
+                      contentType: icsUTType,
                       defaultFilename: "CanvasArchive") { _ in }
         #endif
     }
 
     // MARK: .ics export
-
-    static let icsContentType = UTType(filenameExtension: "ics") ?? .plainText
 
     private var hasAnyLockDate: Bool {
         courses.contains { c in c.outcome != .dropped && c.assignments.contains { $0.lockAt != nil } }
@@ -235,7 +237,7 @@ struct CalendarTimelineView: View {
         let panel = NSSavePanel()
         panel.title = "Export Dates"
         panel.nameFieldStringValue = "CanvasArchive.ics"
-        panel.allowedContentTypes = [Self.icsContentType]
+        panel.allowedContentTypes = [icsUTType]
         guard panel.runModal() == .OK, let url = panel.url else { return }
         try? Data(icsText().utf8).write(to: url)
         PlatformBridge.revealInFileBrowser(url)
@@ -471,8 +473,8 @@ struct CalendarTimelineView: View {
 /// Minimal text-backed `FileDocument` so the iOS `fileExporter` can write the
 /// generated iCalendar payload. macOS routes through `NSSavePanel` instead.
 struct ICSTextDocument: FileDocument {
-    static var readableContentTypes: [UTType] { [CalendarTimelineView.icsContentType, .plainText] }
-    static var writableContentTypes: [UTType] { [CalendarTimelineView.icsContentType] }
+    static var readableContentTypes: [UTType] { [icsUTType, .plainText] }
+    static var writableContentTypes: [UTType] { [icsUTType] }
 
     var text: String
     init(text: String) { self.text = text }
