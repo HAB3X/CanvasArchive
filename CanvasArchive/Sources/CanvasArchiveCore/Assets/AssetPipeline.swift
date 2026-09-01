@@ -65,11 +65,16 @@ public actor AssetPipeline: AssetPipelining {
 
     // MARK: - localize
 
-    public func localize(html: String,
+    public func localize(html rawHTML: String,
                          baseCourseID: Int,
                          destinationHTMLDir: URL,
                          media: MediaPreferences,
                          fileIndex: [Int: FileNameHint] = [:]) async throws -> HTMLLocalizationResult {
+
+        // Repair bytes that Canvas itself served double-encoded (a real “
+        // arriving as `â€œ`). No `<meta charset>` can fix wrong bytes; this
+        // re-decodes them. No-op on clean text.
+        let html = HTMLParsing.repairDoubleEncodedUTF8(rawHTML)
 
         let ctx = courseContext(for: destinationHTMLDir)
         let host = api.environment.baseURL.host
@@ -484,10 +489,13 @@ public actor AssetPipeline: AssetPipelining {
                                                       into: dest,
                                                       expectedETag: nil,
                                                       progress: nil)
+                Self.normalizeTextFileEncoding(at: dest)
                 return .success(file)
             } else if let url = absoluteCanvasURL(ref.originalURL) {
                 // Same Canvas host — authenticated GET.
-                let (data, response) = try await api.data(for: CanvasRequest(absoluteURL: url))
+                let (raw, response) = try await api.data(for: CanvasRequest(absoluteURL: url))
+                let data = Self.normalizedTextData(raw, ext: dest.pathExtension,
+                                                   contentType: response.value(forHTTPHeaderField: "Content-Type"))
                 try data.write(to: dest, options: .atomic)
                 let sha = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
                 return .success(DownloadedFile(
@@ -502,7 +510,9 @@ public actor AssetPipeline: AssetPipelining {
                 // inst-fs) — the reference resolver already applied the
                 // localisation policy. Fetch with NO `Authorization` header;
                 // a Canvas bearer makes S3 reject the request.
-                let (data, response) = try await api.fetchRemoteAsset(url)
+                let (raw, response) = try await api.fetchRemoteAsset(url)
+                let data = Self.normalizedTextData(raw, ext: dest.pathExtension,
+                                                   contentType: response.value(forHTTPHeaderField: "Content-Type"))
                 try data.write(to: dest, options: .atomic)
                 let sha = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
                 return .success(DownloadedFile(
@@ -581,6 +591,44 @@ public actor AssetPipeline: AssetPipelining {
         if h == canvas { return true }
         if canvas.hasSuffix("instructure.com") && h.hasSuffix(".instructure.com") { return true }
         return false
+    }
+
+    // MARK: - Text asset encoding
+
+    /// Caption / subtitle / plain-text assets that a course serves as
+    /// Latin-1 / Windows-1252 render as mojibake offline. Extensions where a
+    /// re-encode to UTF-8 is safe (never a binary container).
+    static let textAssetExtensions: Set<String> = [
+        "vtt", "srt", "sub", "ass", "txt", "csv", "tsv", "md", "srt", "json", "xml"
+    ]
+
+    /// Return `data` re-encoded as UTF-8 when it is a text asset that isn't
+    /// already valid UTF-8; strips a leading UTF-8 BOM. Binary data and
+    /// already-clean UTF-8 pass through untouched.
+    nonisolated static func normalizedTextData(_ data: Data, ext: String, contentType: String?) -> Data {
+        let ct = (contentType ?? "").lowercased()
+        let looksText = textAssetExtensions.contains(ext.lowercased())
+            || ct.hasPrefix("text/") || ct.contains("vtt") || ct.contains("subrip")
+        guard looksText, !data.isEmpty else { return data }
+
+        var d = data
+        if d.starts(with: [0xEF, 0xBB, 0xBF]) { d.removeFirst(3) }
+        if String(data: d, encoding: .utf8) != nil { return d }
+        for enc: String.Encoding in [.windowsCP1252, .isoLatin1] {
+            if let s = String(data: d, encoding: enc), let u = s.data(using: .utf8) { return u }
+        }
+        return d
+    }
+
+    /// In-place UTF-8 normalisation for a text file already written to disk
+    /// (the streaming Canvas-file download path). Best-effort; no-op for
+    /// binaries and valid UTF-8.
+    nonisolated static func normalizeTextFileEncoding(at url: URL) {
+        let ext = url.pathExtension.lowercased()
+        guard textAssetExtensions.contains(ext),
+              let raw = try? Data(contentsOf: url) else { return }
+        let fixed = normalizedTextData(raw, ext: ext, contentType: nil)
+        if fixed != raw { try? fixed.write(to: url, options: .atomic) }
     }
 }
 
