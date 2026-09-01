@@ -1,0 +1,104 @@
+/* CanvasArchive offline viewer chrome.
+   Copied to <archive-root>/vendor/viewer.css and linked from every localized
+   HTML body by MathAssetInjector. Must render identically in WKWebView and in a
+   plain file:// browser tab. No @import, no web fonts, no network. */
+
+:root {
+  color-scheme: light dark;
+  --bg: #ffffff;
+  --fg: #1d1d1f;
+  --muted: #6e6e73;
+  --link: #0b66c3;
+  --rule: #e3e3e6;
+  --card: #f5f5f7;
+  --accent: #0b66c3;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1c1c1e; --fg: #f2f2f7; --muted: #9a9aa0;
+    --link: #6cb4ff; --rule: #38383a; --card: #2c2c2e; --accent: #6cb4ff;
+  }
+}
+
+html { -webkit-text-size-adjust: 100%; }
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  margin: 0 auto;
+  max-width: 46rem;
+  padding: 2rem 1.25rem 6rem;
+  word-wrap: break-word;
+}
+
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+h1, h2, h3, h4 { line-height: 1.25; margin: 1.8em 0 .6em; }
+h1 { font-size: 1.7rem; }
+h2 { font-size: 1.35rem; border-bottom: 1px solid var(--rule); padding-bottom: .25em; }
+
+img, video { max-width: 100%; height: auto; border-radius: 6px; }
+video { width: 100%; background: #000; }
+
+iframe {
+  max-width: 100%;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  aspect-ratio: 16 / 9;
+  width: 100%;
+}
+
+pre, code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: .9em;
+}
+pre {
+  background: var(--card);
+  padding: 1em;
+  border-radius: 6px;
+  overflow-x: auto;
+}
+
+table { border-collapse: collapse; width: 100%; overflow-x: auto; display: block; }
+th, td { border: 1px solid var(--rule); padding: .5em .7em; text-align: left; }
+
+blockquote {
+  margin: 1em 0;
+  padding: .3em 1em;
+  border-left: 3px solid var(--accent);
+  color: var(--muted);
+}
+
+/* Injected fallback link shown under an embed we could not localize. */
+.ca-embed-fallback {
+  display: block;
+  margin: .5em 0 1.5em;
+  font-size: .9em;
+  color: var(--muted);
+}
+
+/* Native-looking placeholder card for external LTI / DRM tools. */
+.ca-external-card {
+  border: 1px solid var(--rule);
+  background: var(--card);
+  border-radius: 10px;
+  padding: 1rem 1.15rem;
+  margin: 1.25em 0;
+}
+.ca-external-card .ca-vendor {
+  display: inline-block;
+  font-size: .72rem;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  color: var(--muted);
+  border: 1px solid var(--rule);
+  border-radius: 999px;
+  padding: .1em .6em;
+  margin-bottom: .5em;
+}
+.ca-external-card h4 { margin: .2em 0 .35em; }
+.ca-external-card p { margin: .2em 0; color: var(--muted); font-size: .92rem; }
+
+/* KaTeX display math shouldn't overflow the column. */
+.katex-display { overflow-x: auto; overflow-y: hidden; padding: .25em 0; }

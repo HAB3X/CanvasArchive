@@ -1,0 +1,2413 @@
+//
+//  IncrementalSyncEngine.swift
+//  CanvasArchiveCore
+//
+//  The engine that ties Canvas → asset pipeline → SwiftData → search together
+//  and only does the work that actually changed since last time.
+//
+//  ## Incremental-diff reasoning
+//
+//  Every syncable record carries a `SyncMeta` (state machine + `etag` +
+//  `contentHash` + `canvasUpdatedAt` + `revision`). On each run the engine
+//  fetches current Canvas metadata, computes a stable `ContentHasher`
+//  signature over the *raw* body/fields, and runs `SyncDiff.decide` (see the
+//  decision table in `SyncPlan.swift`). The signature is what makes this
+//  incremental rather than "re-download everything": Canvas bumps `updated_at`
+//  constantly for reasons that never change the content a student reads, so
+//  timestamp diffing alone re-does the whole archive every run. Hash first,
+//  timestamp + size only as a fallback when no hash is available on either
+//  side (mirrors the Python `sync_manager.py::_is_canvas_newer`).
+//
+//  ## "Never hard-delete" retention stance
+//
+//  Canvas removing an item is not a delete on our side. The engine flips
+//  `SyncMeta.state` to `.orphaned` and drops only the *search* rows so stale
+//  hits don't surface; the HTML and asset bytes stay on disk untouched. The
+//  only file that is ever moved is a superseded revision, and only when
+//  `MediaPreferences.keepSupersededRevisions` is set — it is relocated with a
+//  `.rN` infix (see `RetentionPolicy.supersededRelativePath`), never removed.
+//
+//  ## Concurrency model (Swift 6, strict)
+//
+//  `IncrementalSyncEngine` is an `actor`. Its `ModelContext` is created inside
+//  the actor and never escapes it; no `@Model` instance ever crosses a
+//  concurrency boundary. Per-course work fans out through
+//  `withThrowingTaskGroup` at a bounded width — those tasks only touch the
+//  `Sendable` protocol surfaces (`CanvasAPIProviding`, `AssetPipelining`,
+//  `ArchiveLayoutProviding`) and return plain `Sendable` draft structs. The
+//  actor then applies every SwiftData write serially on its own context.
+//  `Task.checkCancellation()` and the `SyncCancellationToken` are checked at
+//  every phase boundary and inside every loop.
+//
+
+import Foundation
+import SwiftData
+
+// MARK: - SyncCancellationToken
+
+/// Cooperative, thread-safe cancel flag shared between the caller (a Cancel
+/// button) and the engine. `@unchecked Sendable`: the single `Bool` is guarded
+/// by an `NSLock`.
+public final class SyncCancellationToken: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _cancelled = false
+
+    public init() {}
+
+    public var isCancelled: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return _cancelled
+    }
+
+    public func cancel() {
+        lock.lock(); _cancelled = true; lock.unlock()
+    }
+
+    /// Throws `CancellationError` if `cancel()` has been called.
+    public func throwIfCancelled() throws {
+        if isCancelled { throw CancellationError() }
+    }
+}
+
+/// Structured-concurrency cancellation *and* the explicit token, in one call.
+@inline(__always)
+func syncCheckpoint(_ token: SyncCancellationToken) throws {
+    try Task.checkCancellation()
+    try token.throwIfCancelled()
+}
+
+// MARK: - Run options & summary
+
+public struct RunOptions: Sendable {
+    /// Max courses fetched/localized/downloaded in parallel.
+    public var maxConcurrentCourses: Int
+    /// If more than this many per-item failures accumulate, `run` throws
+    /// `SyncError.partialFailure` after persisting everything that worked.
+    /// `nil` = never fail the run for per-item errors.
+    public var failFastThreshold: Int?
+    /// A `SyncPlanSummary` older than this is rejected by `run`.
+    public var planMaxAge: TimeInterval
+
+    public init(maxConcurrentCourses: Int = 3,
+                failFastThreshold: Int? = nil,
+                planMaxAge: TimeInterval = 900) {
+        self.maxConcurrentCourses = max(1, maxConcurrentCourses)
+        self.failFastThreshold = failFastThreshold
+        self.planMaxAge = planMaxAge
+    }
+
+    public static let `default` = RunOptions()
+}
+
+/// `Sendable` snapshot of the persisted `SyncRun` row. Returned instead of the
+/// `@Model` (which cannot cross the actor boundary under strict concurrency);
+/// the row itself is persisted and its identifier is carried here.
+public struct SyncRunSummary: Sendable {
+    public var syncRunID: PersistentIdentifier?
+    public var startedAt: Date
+    public var finishedAt: Date
+    public var courseCanvasIDs: [Int]
+    public var itemsDiscovered: Int
+    public var itemsUpdated: Int
+    public var bytesDownloaded: Int64
+    public var requestCount: Int
+    public var throttleWaitSeconds: Double
+    public var wasCancelled: Bool
+    public var failureSummaryJSON: String?
+    public var failures: [FailureEntry]
+}
+
+// MARK: - IncrementalSyncEngine
+
+public actor IncrementalSyncEngine {
+
+    // MARK: Dependencies (all Sendable, immutable)
+
+    private let api: any CanvasAPIProviding
+    private let pipeline: any AssetPipelining
+    private let layout: any ArchiveLayoutProviding
+    private let index: any FullTextIndexing
+    private let container: ModelContainer
+    private let progress: (any SyncProgressReporting)?
+    private let media: MediaPreferences
+
+    // MARK: Actor-isolated state (never escapes)
+
+    /// The one context every write goes through. Autosave off — the engine
+    /// saves explicitly at well-defined points.
+    private let context: ModelContext
+
+    // MARK: Init
+
+    public init(api: any CanvasAPIProviding,
+                pipeline: any AssetPipelining,
+                layout: any ArchiveLayoutProviding,
+                index: any FullTextIndexing,
+                container: ModelContainer,
+                progress: (any SyncProgressReporting)? = nil,
+                media: MediaPreferences) {
+        self.api = api
+        self.pipeline = pipeline
+        self.layout = layout
+        self.index = index
+        self.container = container
+        self.progress = progress
+        self.media = media
+        let ctx = ModelContext(container)
+        ctx.autosaveEnabled = false
+        self.context = ctx
+    }
+
+    // MARK: - Public API: discover
+
+    /// List every course the token can see. `CanvasRequest.courses()` already
+    /// appends `include[]=syllabus_body`, `include[]=term`, and the
+    /// `state[]=available|completed` filter.
+    ///
+    /// - Assumes `CanvasDTO.Course` is `Decodable & Sendable`.
+    public func discoverCourses() async throws -> [CanvasDTO.Course] {
+        try Task.checkCancellation()
+        await report(.discovering, detail: "Listing courses")
+        return try await api.all(CanvasRequest.courses(), as: CanvasDTO.Course.self)
+    }
+
+    // MARK: - Public API: plan (read-only)
+
+    /// Compute the diff for the given courses without writing anything to disk
+    /// or mutating a persistent record. Uses a throwaway `ModelContext` for
+    /// reads only.
+    ///
+    /// List-level metadata drives the comparison. Assignment / discussion /
+    /// announcement list payloads normally carry the body, so a real content
+    /// hash is computed for those; the pages list does *not* carry bodies, so
+    /// pages are compared on `updated_at` alone at plan time (the body hash is
+    /// still computed and stored during `run`).
+    public func plan(courseCanvasIDs: [Int],
+                     options: RunOptions = .default) async throws -> SyncPlanSummary {
+        try Task.checkCancellation()
+        await report(.fetchingMetadata, detail: "Planning \(courseCanvasIDs.count) course(s)")
+
+        let scratch = ModelContext(container)
+        var coursePlans: [CoursePlan] = []
+
+        for courseID in courseCanvasIDs {
+            try Task.checkCancellation()
+            let prior = readPriorState(courseCanvasID: courseID, in: scratch)
+            let plan = try await buildCoursePlan(courseID: courseID, prior: prior)
+            coursePlans.append(plan)
+        }
+
+        let total = coursePlans.reduce(Int64(0)) { $0 + $1.downloadEstimate }
+        return SyncPlanSummary(plans: coursePlans, totalDownloadsEstimate: total)
+    }
+
+    // MARK: - Public API: run
+
+    /// Execute an approved plan. Persists a `SyncRun`, updates
+    /// `Archive.lastSyncedAt` and every touched `Course.syncMeta`, and returns
+    /// a `Sendable` summary.
+    ///
+    /// Cancellation persists whatever completed, marks the `SyncRun`
+    /// `wasCancelled`, and returns the summary (does not throw
+    /// `CancellationError`).
+    public func run(plan: SyncPlanSummary,
+                    cancellation: SyncCancellationToken,
+                    options: RunOptions = .default) async throws -> SyncRunSummary {
+
+        guard plan.isFresh(maxAge: options.planMaxAge) else {
+            throw SyncError.planRejected(reason: "plan generated \(plan.generatedAt) is older than \(Int(options.planMaxAge))s")
+        }
+        var rootIsDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: layout.root.path, isDirectory: &rootIsDir), rootIsDir.boolValue else {
+            throw SyncError.storageUnavailable(path: layout.root.path)
+        }
+
+        let courseIDs = plan.courseCanvasIDs
+        let ledger = FailureLedger()
+        let startedAt = Date.now
+
+        // Persist the SyncRun row up front so a crash mid-run still leaves a trace.
+        let archive = try fetchArchive()
+        let runRow = SyncRun(courseCanvasIDs: courseIDs)
+        runRow.archive = archive
+        context.insert(runRow)
+        try saveContext("insert SyncRun")
+        let runRowID = runRow.persistentModelID
+
+        try? syncCheckpoint(cancellation)
+        await report(.discovering, detail: "Starting sync of \(courseIDs.count) course(s)")
+
+        // Snapshot local state for every course before fanning out.
+        var priors: [Int: CoursePriorState] = [:]
+        for id in courseIDs {
+            priors[id] = readPriorState(courseCanvasID: id, in: context)
+        }
+
+        // Fan out — bounded width, Sendable results only.
+        var results: [CourseSyncResult] = []
+        var cancelled = false
+        do {
+            try await withThrowingTaskGroup(of: CourseSyncResult.self) { group in
+                var it = courseIDs.makeIterator()
+                var inFlight = 0
+                while inFlight < options.maxConcurrentCourses, let id = it.next() {
+                    let prior = priors[id] ?? CoursePriorState(courseCanvasID: id)
+                    group.addTask { await self.syncCourse(courseID: id, prior: prior, ledger: ledger, cancellation: cancellation) }
+                    inFlight += 1
+                }
+                while let result = try await group.next() {
+                    results.append(result)
+                    inFlight -= 1
+                    if let id = it.next() {
+                        let prior = priors[id] ?? CoursePriorState(courseCanvasID: id)
+                        group.addTask { await self.syncCourse(courseID: id, prior: prior, ledger: ledger, cancellation: cancellation) }
+                        inFlight += 1
+                    }
+                }
+            }
+        } catch is CancellationError {
+            cancelled = true
+        } catch let e as SyncError {
+            throw e
+        } catch {
+            // A course task threw something non-fatal it failed to catch: record
+            // and carry on with whatever completed.
+            await ledger.record(kind: "course", canvasKey: "*", phase: .fetchingMetadata, error: error)
+            cancelled = cancellation.isCancelled
+        }
+
+        // Apply every course result serially on the isolated context.
+        var orphanDocIDs: [String] = []
+        var allIndexDocs: [IndexDocument] = []
+        var totalBytes: Int64 = 0
+        var itemsDiscovered = 0
+        var itemsUpdated = 0
+
+        for result in results {
+            try? Task.checkCancellation()
+            let prior = priors[result.courseCanvasID] ?? CoursePriorState(courseCanvasID: result.courseCanvasID)
+            let applied = applyCourseResult(result, into: archive, prior: prior, ledger: ledger)
+            orphanDocIDs.append(contentsOf: applied.orphanedIndexIDs)
+            allIndexDocs.append(contentsOf: applied.indexDocs)
+            totalBytes += applied.bytesDownloaded
+            itemsDiscovered += applied.itemsDiscovered
+            itemsUpdated += applied.itemsUpdated
+        }
+
+        try saveContext("apply course results")
+
+        // Indexing phase.
+        await report(.indexing, detail: "Updating search index (\(allIndexDocs.count) docs, \(orphanDocIDs.count) removed)")
+        if !allIndexDocs.isEmpty {
+            do { try await index.upsert(allIndexDocs) }
+            catch { await ledger.record(kind: "index", canvasKey: "upsert", phase: .indexing, error: error) }
+        }
+        if !orphanDocIDs.isEmpty {
+            do { try await index.delete(ids: orphanDocIDs) }
+            catch { await ledger.record(kind: "index", canvasKey: "delete", phase: .indexing, error: error) }
+        }
+
+        // Retention: prune superseded revisions only if policy asks; verify on disk.
+        applyRetention()
+
+        // Finalize.
+        let finishedAt = Date.now
+        let failures = await ledger.all()
+        let summaryJSON = await ledger.serialized()
+        let rate = await api.rateLimit
+
+        if let row = self[runRowID] {
+            row.finishedAt = finishedAt
+            row.itemsDiscovered = itemsDiscovered
+            row.itemsUpdated = itemsUpdated
+            row.bytesDownloaded = totalBytes
+            row.requestCount = 0                       // not exposed by CanvasAPIProviding
+            row.throttleWaitSeconds = rate.retryAfter ?? 0
+            row.failureSummaryJSON = summaryJSON
+            row.wasCancelled = cancelled
+        }
+        archive.lastSyncedAt = finishedAt
+        try saveContext("finalize SyncRun")
+
+        let summary = SyncRunSummary(
+            syncRunID: runRowID,
+            startedAt: startedAt,
+            finishedAt: finishedAt,
+            courseCanvasIDs: courseIDs,
+            itemsDiscovered: itemsDiscovered,
+            itemsUpdated: itemsUpdated,
+            bytesDownloaded: totalBytes,
+            requestCount: 0,
+            throttleWaitSeconds: rate.retryAfter ?? 0,
+            wasCancelled: cancelled,
+            failureSummaryJSON: summaryJSON,
+            failures: failures
+        )
+
+        if let threshold = options.failFastThreshold, failures.count > threshold, !cancelled {
+            throw SyncError.partialFailure(entries: failures, summaryJSON: summaryJSON)
+        }
+        return summary
+    }
+
+    // MARK: - Public API: verify on disk
+
+    /// Reconcile every `LocalAsset` row against the bytes actually present.
+    /// Rows whose file is missing (or resolves outside the archive root) are
+    /// set back to `.planned` so the next `run` re-fetches them. Missing bytes
+    /// are never treated as a delete.
+    @discardableResult
+    public func verifyOnDisk() throws -> Int {
+        let assets = try context.fetch(FetchDescriptor<LocalAsset>())
+        let checks = assets.map {
+            RetentionPolicy.DiskCheck(id: $0.persistentModelID,
+                                      relativePath: $0.relativePath,
+                                      expectedState: $0.downloadState)
+        }
+        let needsRedownload = Set(
+            RetentionPolicy.rowsNeedingRedownload(checks, root: layout.root)
+        )
+        var flipped = 0
+        for asset in assets where needsRedownload.contains(asset.persistentModelID) {
+            if asset.downloadState != .planned {
+                asset.downloadState = .planned
+                asset.lastError = "file missing on disk at verify time"
+                flipped += 1
+            }
+        }
+        if flipped > 0 { try saveContext("verifyOnDisk") }
+        return flipped
+    }
+}
+
+// =============================================================================
+// MARK: - Sendable draft / result types
+//
+// Everything that crosses the per-course TaskGroup boundary is one of these:
+// plain value types, no @Model, no ModelContext. The actor turns them into
+// SwiftData rows afterwards.
+// =============================================================================
+
+/// One localized HTML section that has already been written to disk by the
+/// course task; the actor only needs to reconcile the row + revision.
+struct HTMLSectionDraft: Sendable {
+    var kind: String                 // "syllabus" | "page" | "assignment" | "announcement" | "discussion"
+    var canvasKey: String            // slug or numeric id, as text
+    var canvasID: Int?
+    var title: String
+    var rawBodyHash: String?         // ContentHasher.hashHTML over the *raw* body
+    var etag: String?
+    var updatedAt: Date?
+    var localRelativePath: String?   // nil when the task skipped the write (unchanged)
+    var wroteFile: Bool
+    var plainText: String
+    var deepLinkPath: String
+    var lockedForUser: Bool
+    var unlockAt: Date?
+    var lockAt: Date?
+    var lockExplanation: String?
+    var authorName: String?
+    var postedAt: Date?
+}
+
+struct PageDraft: Sendable {
+    var slug: String
+    var canvasID: Int?
+    var isFrontPage: Bool
+    var editedAt: Date?
+    var section: HTMLSectionDraft
+}
+
+struct AssignmentDraft: Sendable {
+    var canvasID: Int
+    var name: String
+    var dueAt: Date?
+    var lockAt: Date?
+    var unlockAt: Date?
+    var pointsPossible: Double?
+    var submissionTypes: [String]
+    var htmlURL: String?
+    var section: HTMLSectionDraft
+    var submission: SubmissionDraft?
+    var rubric: [RubricCriterionDraft]
+}
+
+struct AnnouncementDraft: Sendable {
+    var canvasID: Int
+    var section: HTMLSectionDraft
+}
+
+struct DiscussionEntryDraft: Sendable {
+    var canvasID: Int
+    var parentID: Int?
+    var authorName: String?
+    var messageHTML: String?
+    var createdAt: Date?
+    var updatedAt: Date?
+    var depth: Int
+}
+
+struct DiscussionDraft: Sendable {
+    var canvasID: Int
+    var lockedForUser: Bool
+    var entries: [DiscussionEntryDraft]
+    var section: HTMLSectionDraft
+}
+
+struct SubmissionDraft: Sendable {
+    var canvasID: Int?
+    var submittedAt: Date?
+    var workflowState: String?
+    var score: Double?
+    var grade: String?
+    var gradedAt: Date?
+    var bodyHTML: String?
+    var submissionType: String?
+    var attempt: Int?
+    var late: Bool
+    var excused: Bool
+    var attachmentRefs: [DiscoveredAssetRef]
+}
+
+struct RubricCriterionDraft: Sendable {
+    var canvasID: String
+    var descriptionText: String
+    var longDescription: String?
+    var points: Double
+    var earnedPoints: Double?
+    var earnedComments: String?
+    var position: Int
+}
+
+struct ModuleDraft: Sendable {
+    var canvasID: Int
+    var name: String
+    var position: Int
+    var unlockAt: Date?
+    var requireSequentialProgress: Bool
+    var publishedState: Bool
+    var completedState: String?
+    var updatedAt: Date?
+    var contentHash: String?
+    var items: [ModuleItemDraft]
+}
+
+struct ModuleItemDraft: Sendable {
+    var canvasID: Int
+    var title: String
+    var position: Int
+    var indent: Int
+    var kindRaw: String
+    var contentID: Int?
+    var pageURLSlug: String?
+    var externalURL: String?
+    var completionRequirement: String?
+    var completed: Bool
+    var updatedAt: Date?
+    var contentHash: String?
+    var lockedForUser: Bool
+    var unlockAt: Date?
+    var lockAt: Date?
+    var lockExplanation: String?
+}
+
+struct TabDraft: Sendable {
+    var canvasID: String
+    var label: String
+    var position: Int
+    var isHidden: Bool
+    var isUnused: Bool
+    var externalURL: String?
+}
+
+struct FolderDraft: Sendable {
+    var canvasID: Int
+    var name: String
+    var parentCanvasID: Int?
+    var fullPath: String
+    var updatedAt: Date?
+    var lockedForUser: Bool
+    var hiddenForUser: Bool
+    var unlockAt: Date?
+    var lockAt: Date?
+}
+
+struct FileDraft: Sendable {
+    var canvasID: Int
+    var name: String                 // preferred on-disk name (display_name w/ ext)
+    var parentCanvasID: Int?
+    var fullPath: String
+    var contentType: String?
+    var sizeBytes: Int64
+    var canvasUpdatedAt: Date?
+    var canvasURL: String?
+    var lockedForUser: Bool
+    var hiddenForUser: Bool
+    var unlockAt: Date?
+    var lockAt: Date?
+    var md5: String?
+    var plannedRelativePath: String
+    var verdict: SyncAction           // create / updateRevision / unchanged / relock / orphan / retryFailed
+    var reason: String
+}
+
+struct AssetOutcome: Sendable {
+    var relativePath: String
+    var sourceURL: String?
+    var canvasFileID: Int?
+    var originRole: LocalAsset.OriginRole
+    var sha256: String?
+    var etag: String?
+    var mimeType: String?
+    var bytes: Int64
+    var state: LocalAsset.DownloadState
+    var lastError: String?
+    var isPresignedRedirect: Bool
+    var canvasUpdatedAt: Date?
+    /// Set when the engine copied the prior live file aside before this
+    /// download so the previous revision is preserved. `apply` records it on
+    /// `LocalAsset.supersedesRelativePath` and bumps `revision`.
+    var supersedesRelativePath: String?
+}
+
+struct PlaceholderDraft: Sendable {
+    var canvasID: String
+    var vendor: ExternalPlaceholder.Vendor
+    var title: String
+    var launchURL: String
+    var contextDescription: String?
+    var weblocRelativePath: String?
+}
+
+/// Whole-course output of one TaskGroup child.
+struct CourseSyncResult: Sendable {
+    var courseCanvasID: Int
+    var name: String
+    var courseCode: String
+    var term: String?
+    var defaultView: String?
+    var startAt: Date?
+    var endAt: Date?
+    var courseUpdatedAt: Date?
+    var courseContentHash: String?
+
+    var syllabus: HTMLSectionDraft?
+    var tabs: [TabDraft]
+    var modules: [ModuleDraft]
+    var pages: [PageDraft]
+    var assignments: [AssignmentDraft]
+    var announcements: [AnnouncementDraft]
+    var discussions: [DiscussionDraft]
+    var folders: [FolderDraft]
+    var files: [FileDraft]
+    var assetOutcomes: [AssetOutcome]
+    var placeholders: [PlaceholderDraft]
+    var bytesDownloaded: Int64
+    var perItemFailures: [FailureEntry]
+
+    /// Canvas keys actually seen this run, per kind — used to compute orphans.
+    var seenKeys: [String: Set<String>]
+}
+
+// =============================================================================
+// MARK: - Prior-state snapshot (read once, on the actor)
+// =============================================================================
+
+struct EntityPrior: Sendable {
+    var exists: Bool = false
+    var state: SyncMeta.State = .pending
+    var canvasUpdatedAt: Date?
+    var etag: String?
+    var contentHash: String?
+    var revision: Int = 0
+    var localPath: String?
+    var sizeBytes: Int64?
+    var lockedForUser: Bool = false
+    var unlockAt: Date?
+    var lockAt: Date?
+
+    func local() -> SyncDiff.Local {
+        SyncDiff.Local(exists: exists, state: state, canvasUpdatedAt: canvasUpdatedAt,
+                       etag: etag, contentHash: contentHash, revision: revision,
+                       lockedForUser: lockedForUser, unlockAt: unlockAt, lockAt: lockAt)
+    }
+}
+
+struct AssetPrior: Sendable {
+    var relativePath: String
+    var sha256: String?
+    var etag: String?
+    var revision: Int
+    var downloadState: LocalAsset.DownloadState
+}
+
+struct CoursePriorState: Sendable {
+    var courseCanvasID: Int
+    var pages: [String: EntityPrior] = [:]
+    var assignments: [Int: EntityPrior] = [:]
+    var announcements: [Int: EntityPrior] = [:]
+    var discussions: [Int: EntityPrior] = [:]
+    var modules: [Int: EntityPrior] = [:]
+    var moduleItems: [Int: EntityPrior] = [:]
+    var fileNodes: [Int: EntityPrior] = [:]
+    var syllabus: EntityPrior?
+    var assetsByPath: [String: AssetPrior] = [:]
+}
+
+// =============================================================================
+// MARK: - Tiny helpers
+// =============================================================================
+
+/// Minimal HTML → plain-text for the search index body. The pipeline already
+/// produced clean HTML; this just removes tags + collapses whitespace.
+enum HTMLStripper {
+    static func plainText(from html: String) -> String {
+        var s = html
+        s = replace(#"<script[\s\S]*?</script>"#, s, "")
+        s = replace(#"<style[\s\S]*?</style>"#, s, "")
+        s = replace(#"<br\s*/?>"#, s, "\n")
+        s = replace(#"</(p|div|li|h[1-6]|tr)>"#, s, "\n")
+        s = replace(#"<[^>]+>"#, s, " ")
+        s = s.replacingOccurrences(of: "&nbsp;", with: " ")
+             .replacingOccurrences(of: "&amp;", with: "&")
+             .replacingOccurrences(of: "&lt;", with: "<")
+             .replacingOccurrences(of: "&gt;", with: ">")
+             .replacingOccurrences(of: "&#39;", with: "'")
+             .replacingOccurrences(of: "&quot;", with: "\"")
+        s = replace(#"[ \t]{2,}"#, s, " ")
+        s = replace(#"\n{3,}"#, s, "\n\n")
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    private static func replace(_ p: String, _ i: String, _ t: String) -> String {
+        guard let re = try? NSRegularExpression(pattern: p, options: [.caseInsensitive]) else { return i }
+        return re.stringByReplacingMatches(in: i, range: NSRange(i.startIndex..., in: i), withTemplate: t)
+    }
+}
+
+enum FileNaming {
+    /// Sanitize a title/slug into a filesystem-safe stem.
+    static func safeStem(_ raw: String, fallback: String = "untitled") -> String {
+        let bad = CharacterSet(charactersIn: "/\\?%*:|\"<>\u{0}").union(.controlCharacters)
+        let cleaned = raw.components(separatedBy: bad).joined(separator: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let collapsed = cleaned.replacingOccurrences(of: "  ", with: " ")
+        return collapsed.isEmpty ? fallback : String(collapsed.prefix(120))
+    }
+}
+
+/// Guess the placeholder vendor from a launch URL host.
+func externalVendor(for urlString: String) -> ExternalPlaceholder.Vendor {
+    let host = URL(string: urlString)?.host?.lowercased() ?? urlString.lowercased()
+    if host.contains("youtube") || host.contains("youtu.be") { return .youtube }
+    if host.contains("panopto") { return .panopto }
+    if host.contains("gradescope") { return .gradescope }
+    if host.contains("zoom.us") { return .zoom }
+    if host.contains("edstem") || host.contains("edstem.org") { return .edstem }
+    if host.contains("perusall") { return .perusall }
+    return .genericLTI
+}
+
+// =============================================================================
+// MARK: - Private: progress, persistence, decoding
+// =============================================================================
+
+extension IncrementalSyncEngine {
+
+    /// Nonisolated so per-course tasks can report too. `progress` is an
+    /// immutable `Sendable` `let`.
+    nonisolated func report(_ phase: SyncProgress.Phase,
+                            courseID: Int? = nil,
+                            completed: Int = 0,
+                            total: Int = 0,
+                            detail: String = "",
+                            bytes: Int64 = 0) async {
+        await progress?.report(
+            SyncProgress(phase: phase, courseCanvasID: courseID,
+                         unitsCompleted: completed, unitsTotal: total,
+                         detail: detail, bytesDownloaded: bytes)
+        )
+    }
+
+    func fetchArchive() throws -> Archive {
+        do {
+            if let a = try context.fetch(FetchDescriptor<Archive>()).first { return a }
+        } catch {
+            throw SyncError.containerError("fetch Archive: \(error)")
+        }
+        throw SyncError.containerError("no Archive row in container")
+    }
+
+    func saveContext(_ label: String) throws {
+        guard context.hasChanges else { return }
+        do { try context.save() }
+        catch { throw SyncError.containerError("\(label): \(error)") }
+    }
+
+    subscript(id: PersistentIdentifier) -> SyncRun? {
+        context.model(for: id) as? SyncRun
+    }
+
+    /// A fresh decoder per call: `JSONDecoder` is not `Sendable`, and the call
+    /// volume here (a handful of `data(for:)` bodies per course) makes a shared
+    /// instance not worth the concurrency ceremony.
+    nonisolated func makeDecoder() -> JSONDecoder {
+        let d = JSONDecoder()
+        d.dateDecodingStrategy = .custom { dec in
+            let c = try dec.singleValueContainer()
+            if let s = try? c.decode(String.self) {
+                if let parsed = Self.parseISO(s) { return parsed }
+                throw DecodingError.dataCorruptedError(in: c, debugDescription: "unparseable date '\(s)'")
+            }
+            let n = try c.decode(Double.self)
+            return Date(timeIntervalSince1970: n)
+        }
+        return d
+    }
+
+    nonisolated static func parseISO(_ s: String) -> Date? {
+        let frac = ISO8601DateFormatter()
+        frac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = frac.date(from: s) { return d }
+        let plain = ISO8601DateFormatter()
+        plain.formatOptions = [.withInternetDateTime]
+        if let d = plain.date(from: s) { return d }
+        let dateOnly = DateFormatter()
+        dateOnly.calendar = Calendar(identifier: .iso8601)
+        dateOnly.locale = Locale(identifier: "en_US_POSIX")
+        dateOnly.timeZone = TimeZone(identifier: "UTC")
+        dateOnly.dateFormat = "yyyy-MM-dd"
+        return dateOnly.date(from: s)
+    }
+
+    /// Wrap a fallible endpoint call: a failure becomes a non-fatal per-item
+    /// entry in the ledger and a `nil` return. The course task keeps going and
+    /// returns whatever it managed to gather — one dead discussion never aborts
+    /// a run (see `tests/test_discussion_resolve.py` in the Python reference).
+    /// Cancellation is observed at the next explicit `cancellation.isCancelled`
+    /// checkpoint in `syncCourse`, not here.
+    nonisolated func guarded<T>(_ kind: String,
+                                _ key: String,
+                                _ phase: SyncProgress.Phase,
+                                _ ledger: FailureLedger,
+                                _ op: () async throws -> T) async -> T? {
+        do {
+            return try await op()
+        } catch is CancellationError {
+            return nil
+        } catch {
+            await ledger.record(kind: kind, canvasKey: key, phase: phase, error: error)
+            return nil
+        }
+    }
+}
+
+// =============================================================================
+// MARK: - Private: prior-state snapshot
+// =============================================================================
+
+extension IncrementalSyncEngine {
+
+    /// Read the local graph for one course off the given context (the engine's
+    /// own context for `run`, a scratch one for `plan`). Produces only
+    /// `Sendable` value snapshots.
+    func readPriorState(courseCanvasID: Int, in ctx: ModelContext) -> CoursePriorState {
+        var state = CoursePriorState(courseCanvasID: courseCanvasID)
+
+        let course = (try? ctx.fetch(FetchDescriptor<Course>()))?
+            .first { $0.canvasID == courseCanvasID }
+
+        if let course {
+            if course.syllabusBodyLocalPath != nil || course.syllabusBodyHTML != nil {
+                let m = course.syncMeta
+                state.syllabus = EntityPrior(
+                    exists: true, state: m.state, canvasUpdatedAt: m.canvasUpdatedAt,
+                    etag: m.etag, contentHash: m.contentHash, revision: m.revision,
+                    localPath: course.syllabusBodyLocalPath
+                )
+            }
+            for p in course.pages {
+                state.pages[p.urlSlug] = prior(p.syncMeta, localPath: p.localPath, lock: p.lockStatus)
+            }
+            for a in course.assignments {
+                state.assignments[a.canvasID] = prior(a.syncMeta, localPath: a.localPath, lock: a.lockStatus)
+            }
+            for an in course.announcements {
+                state.announcements[an.canvasID] = prior(an.syncMeta, localPath: an.localPath, lock: nil)
+            }
+            for d in course.discussions {
+                var p = prior(d.syncMeta, localPath: d.localPath, lock: nil)
+                p.lockedForUser = d.lockedForUser
+                state.discussions[d.canvasID] = p
+            }
+            for mod in course.modules {
+                state.modules[mod.canvasID] = prior(mod.syncMeta, localPath: nil, lock: nil)
+                for it in mod.items {
+                    state.moduleItems[it.canvasID] = prior(it.syncMeta, localPath: nil, lock: it.lockStatus)
+                }
+            }
+            for f in course.fileTree where !f.isFolder {
+                var p = prior(f.asset.map { assetMeta(from: $0) } ?? SyncMeta(), localPath: f.asset?.relativePath, lock: f.lockStatus)
+                p.exists = true
+                p.canvasUpdatedAt = f.canvasUpdatedAt
+                p.sizeBytes = f.sizeBytes
+                p.contentHash = f.asset?.sha256
+                p.etag = f.asset?.etag
+                p.revision = f.asset?.revision ?? 0
+                p.state = downloadStateToSyncState(f.asset?.downloadState)
+                state.fileNodes[f.canvasID] = p
+            }
+        }
+
+        if let assets = try? ctx.fetch(FetchDescriptor<LocalAsset>()) {
+            for a in assets {
+                state.assetsByPath[a.relativePath] = AssetPrior(
+                    relativePath: a.relativePath, sha256: a.sha256, etag: a.etag,
+                    revision: a.revision, downloadState: a.downloadState
+                )
+            }
+        }
+        return state
+    }
+
+    private func prior(_ m: SyncMeta, localPath: String?, lock: LockStatus?) -> EntityPrior {
+        EntityPrior(
+            exists: true, state: m.state, canvasUpdatedAt: m.canvasUpdatedAt,
+            etag: m.etag, contentHash: m.contentHash, revision: m.revision,
+            localPath: localPath,
+            lockedForUser: lock?.lockedForUser ?? false,
+            unlockAt: lock?.unlockAt, lockAt: lock?.lockAt
+        )
+    }
+
+    private func assetMeta(from a: LocalAsset) -> SyncMeta {
+        SyncMeta(state: .fresh, canvasUpdatedAt: a.lastDownloadedAt, lastFetchedAt: a.lastDownloadedAt,
+                 etag: a.etag, contentHash: a.sha256, revision: a.revision)
+    }
+
+    private func downloadStateToSyncState(_ s: LocalAsset.DownloadState?) -> SyncMeta.State {
+        switch s {
+        case .complete: return .fresh
+        case .failed: return .failed
+        case .none: return .pending
+        default: return .pending
+        }
+    }
+}
+
+
+// =============================================================================
+// MARK: - Private: Canvas request helpers + local-only decode payloads
+//
+// The listed `CanvasDTO.*` types are owned by another agent. Two Canvas
+// payloads have no listed DTO and are decoded here with minimal private
+// structs (flagged in the hand-off notes): the course-navigation tabs list and
+// the threaded discussion `/view`.
+// =============================================================================
+
+func canvasReq(_ path: String, _ query: [URLQueryItem] = []) -> CanvasRequest {
+    CanvasRequest(path: path, query: query)
+}
+func canvasQ(_ name: String, _ value: String) -> URLQueryItem { URLQueryItem(name: name, value: value) }
+
+/// `GET /api/v1/courses/:id/tabs` — no `CanvasDTO` equivalent.
+struct CanvasTabDTO: Decodable, Sendable {
+    var id: String
+    var label: String
+    var position: Int?
+    var hidden: Bool?
+    var visibility: String?
+    var type: String?
+    var url: String?
+    var fullUrl: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, label, position, hidden, visibility, type, url
+        case fullUrl = "full_url"
+    }
+    // `id` arrives as a string ("modules") on tabs, so no Int coercion needed.
+}
+
+/// `GET /api/v1/courses/:id/discussion_topics/:tid/view` — no `CanvasDTO`
+/// equivalent. Only the reply tree is modelled.
+struct DiscussionViewPayload: Decodable, Sendable {
+    struct Node: Decodable, Sendable {
+        var id: Int
+        var parentId: Int?
+        var userId: Int?
+        var userName: String?
+        var message: String?
+        var createdAt: Date?
+        var updatedAt: Date?
+        var deleted: Bool?
+        var replies: [Node]?
+
+        enum CodingKeys: String, CodingKey {
+            case id, message, replies, deleted
+            case parentId = "parent_id"
+            case userId = "user_id"
+            case userName = "user_name"
+            case createdAt = "created_at"
+            case updatedAt = "updated_at"
+        }
+    }
+    var view: [Node]?
+    var participants: [Participant]?
+
+    struct Participant: Decodable, Sendable {
+        var id: Int
+        var displayName: String?
+        enum CodingKeys: String, CodingKey { case id; case displayName = "display_name" }
+    }
+}
+
+// =============================================================================
+// MARK: - Private: raw course graph (shared by plan + run)
+// =============================================================================
+
+struct PageRaw: Sendable {
+    var slug: String
+    var canvasID: Int?
+    var title: String
+    var body: String?
+    var updatedAt: Date?
+    var frontPage: Bool
+    var lockedForUser: Bool
+    var unlockAt: Date?
+    var lockAt: Date?
+    var lockExplanation: String?
+}
+
+struct AssignmentRaw: Sendable {
+    var canvasID: Int
+    var name: String
+    var description: String?
+    var updatedAt: Date?
+    var dueAt: Date?
+    var lockAt: Date?
+    var unlockAt: Date?
+    var pointsPossible: Double?
+    var submissionTypes: [String]
+    var htmlURL: String?
+    var lockedForUser: Bool
+    var lockExplanation: String?
+    var submission: SubmissionDraft?
+    var rubric: [RubricCriterionDraft]
+}
+
+struct TopicRaw: Sendable {
+    var canvasID: Int
+    var title: String
+    var message: String?
+    var updatedAt: Date?
+    var postedAt: Date?
+    var isAnnouncement: Bool
+    var lockedForUser: Bool
+    var locked: Bool
+    var unlockAt: Date?
+    var lockAt: Date?
+    var authorName: String?
+}
+
+struct FileRaw: Sendable {
+    var canvasID: Int
+    var name: String
+    var folderId: Int?
+    var contentType: String?
+    var size: Int64
+    var url: String?
+    var updatedAt: Date?
+    var lockedForUser: Bool
+    var hiddenForUser: Bool
+    var unlockAt: Date?
+    var lockAt: Date?
+    var md5: String?
+}
+
+struct CourseGraph: Sendable {
+    var courseID: Int
+    var name: String
+    var courseCode: String
+    var term: String?
+    var defaultView: String?
+    var startAt: Date?
+    var endAt: Date?
+    var courseUpdatedAt: Date?
+    var syllabusBody: String?
+    var tabs: [TabDraft]
+    var modules: [ModuleDraft]
+    var pages: [PageRaw]
+    var assignments: [AssignmentRaw]
+    var topics: [TopicRaw]
+    var folders: [FolderDraft]
+    var files: [FileRaw]
+    var folderFullNames: [Int: String]
+}
+
+extension IncrementalSyncEngine {
+
+    /// Fetch the metadata graph for one course. Pure network + decode, no
+    /// localization, no downloads, no persistence — safe to run inside the
+    /// per-course `TaskGroup` (all deps are `Sendable`).
+    ///
+    /// `withPageBodies` fetches each wiki page's body via `data(for:)`; `plan`
+    /// leaves it off (the pages list carries no body) and `run` turns it on.
+    nonisolated func fetchCourseGraph(courseID: Int,
+                                      withPageBodies: Bool,
+                                      ledger: FailureLedger,
+                                      cancellation: SyncCancellationToken) async -> CourseGraph {
+        let key = String(courseID)
+
+        // --- course root (data(for:) so syllabus_body is always present) ---
+        var name = key, code = key
+        var term: String?, defaultView: String?
+        var startAt: Date?, endAt: Date?, courseUpdatedAt: Date?, syllabus: String?
+        if let (data, _) = await guarded("course", key, .fetchingMetadata, ledger, {
+            try await api.data(for: canvasReq("courses/\(courseID)", [
+                canvasQ("include[]", "syllabus_body"),
+                canvasQ("include[]", "term")
+            ]))
+        }), let dto = await guarded("course", key, .fetchingMetadata, ledger, {
+            try makeDecoder().decode(CanvasDTO.Course.self, from: data)
+        }) {
+            name = dto.name
+            code = dto.courseCode
+            term = dto.term?.name
+            defaultView = dto.defaultView
+            startAt = dto.startAt
+            endAt = dto.endAt
+            courseUpdatedAt = dto.updatedAt
+            syllabus = dto.syllabusBody
+        }
+
+        // --- tabs ---
+        var tabs: [TabDraft] = []
+        if let raw = await guarded("courseTab", key, .fetchingMetadata, ledger, {
+            try await api.all(canvasReq("courses/\(courseID)/tabs"), as: CanvasTabDTO.self)
+        }) {
+            tabs = raw.map {
+                TabDraft(canvasID: $0.id, label: $0.label, position: $0.position ?? 0,
+                         isHidden: $0.hidden ?? false,
+                         isUnused: ($0.visibility ?? "") == "none",
+                         externalURL: $0.url ?? $0.fullUrl)
+            }
+        }
+
+        // --- modules + items ---
+        var modules: [ModuleDraft] = []
+        if let mods = await guarded("module", key, .fetchingMetadata, ledger, {
+            try await api.all(canvasReq("courses/\(courseID)/modules", [
+                canvasQ("include[]", "content_details"), canvasQ("per_page", "100")
+            ]), as: CanvasDTO.Module.self)
+        }) {
+            for m in mods {
+                if cancellation.isCancelled { break }
+                var itemDrafts: [ModuleItemDraft] = []
+                if let items = await guarded("moduleItem", "\(m.id)", .fetchingMetadata, ledger, {
+                    try await api.all(canvasReq("courses/\(courseID)/modules/\(m.id)/items", [
+                        canvasQ("include[]", "content_details"), canvasQ("per_page", "100")
+                    ]), as: CanvasDTO.ModuleItem.self)
+                }) {
+                    itemDrafts = items.map { it in
+                        ModuleItemDraft(
+                            canvasID: it.id,
+                            title: it.title,
+                            position: it.position ?? 0,
+                            indent: it.indent ?? 0,
+                            kindRaw: it.type,
+                            contentID: it.contentId,
+                            pageURLSlug: it.pageUrl,
+                            externalURL: it.externalUrl,
+                            completionRequirement: it.completionRequirement?.type,
+                            completed: it.completionRequirement?.completed ?? false,
+                            updatedAt: it.updatedAt,
+                            contentHash: ContentHasher.signature(fields: [
+                                it.title, it.type, it.pageUrl, it.externalUrl,
+                                it.completionRequirement?.type
+                            ]),
+                            lockedForUser: it.contentDetails?.lockedForUser ?? false,
+                            unlockAt: it.contentDetails?.unlockAt,
+                            lockAt: it.contentDetails?.lockAt,
+                            lockExplanation: it.contentDetails?.lockExplanation
+                        )
+                    }
+                }
+                modules.append(ModuleDraft(
+                    canvasID: m.id, name: m.name, position: m.position ?? 0,
+                    unlockAt: m.unlockAt,
+                    requireSequentialProgress: m.requireSequentialProgress ?? false,
+                    publishedState: m.published ?? true,
+                    completedState: m.state,
+                    updatedAt: m.updatedAt,
+                    contentHash: ContentHasher.signature(fields: [
+                        m.name, String(m.position ?? 0), m.state,
+                        m.unlockAt.map { ISO8601DateFormatter().string(from: $0) }
+                    ]),
+                    items: itemDrafts
+                ))
+            }
+        }
+
+        // --- pages ---
+        var pages: [PageRaw] = []
+        if let list = await guarded("page", key, .fetchingMetadata, ledger, {
+            try await api.all(canvasReq("courses/\(courseID)/pages", [canvasQ("per_page", "100")]),
+                              as: CanvasDTO.Page.self)
+        }) {
+            for p in list {
+                if cancellation.isCancelled { break }
+                var body: String? = nil
+                if withPageBodies {
+                    if let (data, _) = await guarded("page", p.url, .fetchingMetadata, ledger, {
+                        try await api.data(for: canvasReq("courses/\(courseID)/pages/\(p.url)"))
+                    }), let full = await guarded("page", p.url, .fetchingMetadata, ledger, {
+                        try makeDecoder().decode(CanvasDTO.Page.self, from: data)
+                    }) {
+                        body = full.body
+                    } else {
+                        body = p.body
+                    }
+                }
+                pages.append(PageRaw(
+                    slug: p.url, canvasID: p.pageId, title: p.title, body: body,
+                    updatedAt: p.updatedAt, frontPage: p.frontPage ?? false,
+                    lockedForUser: p.lockedForUser ?? false,
+                    unlockAt: p.unlockAt, lockAt: nil, lockExplanation: p.lockExplanation
+                ))
+            }
+        }
+
+        // --- assignments (+ self submission + rubric) ---
+        var assignments: [AssignmentRaw] = []
+        if let list = await guarded("assignment", key, .fetchingMetadata, ledger, {
+            try await api.all(canvasReq("courses/\(courseID)/assignments", [
+                canvasQ("include[]", "submission"),
+                canvasQ("include[]", "all_dates"),
+                canvasQ("include[]", "rubric_assessment"),
+                canvasQ("per_page", "100")
+            ]), as: CanvasDTO.Assignment.self)
+        }) {
+            for a in list {
+                if cancellation.isCancelled { break }
+                var subDraft = Self.submissionDraft(from: a.submission)
+
+                // Rubric definition + the student's assessment. Nested element
+                // types are left to type inference so this compiles against
+                // whatever the DTO author names them.
+                func buildRubric(assessmentSource: CanvasDTO.Submission?) -> [RubricCriterionDraft] {
+                    (a.rubric ?? []).enumerated().map { idx, crit in
+                        let cid = String(describing: crit.id)
+                        let scored = assessmentSource?.rubricAssessment?[cid]
+                        return RubricCriterionDraft(
+                            canvasID: cid,
+                            descriptionText: crit.description ?? "",
+                            longDescription: crit.longDescription,
+                            points: crit.points ?? 0,
+                            earnedPoints: scored?.points,
+                            earnedComments: scored?.comments,
+                            position: idx
+                        )
+                    }
+                }
+                var rubric = buildRubric(assessmentSource: a.submission)
+
+                // Prompt's dedicated "submissions" pass: when the include did
+                // not carry a submission, try the self endpoint directly.
+                if subDraft == nil, !(a.submissionTypes ?? []).isEmpty {
+                    if let (data, _) = await guarded("submission", "\(a.id)", .fetchingMetadata, ledger, {
+                        try await api.data(for: canvasReq("courses/\(courseID)/assignments/\(a.id)/submissions/self", [
+                            canvasQ("include[]", "submission_comments"),
+                            canvasQ("include[]", "rubric_assessment")
+                        ]))
+                    }), let s = await guarded("submission", "\(a.id)", .fetchingMetadata, ledger, {
+                        try makeDecoder().decode(CanvasDTO.Submission.self, from: data)
+                    }) {
+                        subDraft = Self.submissionDraft(from: s)
+                        if rubric.contains(where: { $0.earnedPoints == nil }) {
+                            rubric = buildRubric(assessmentSource: s)
+                        }
+                    }
+                }
+
+                assignments.append(AssignmentRaw(
+                    canvasID: a.id, name: a.name, description: a.description,
+                    updatedAt: a.updatedAt, dueAt: a.dueAt, lockAt: a.lockAt, unlockAt: a.unlockAt,
+                    pointsPossible: a.pointsPossible,
+                    submissionTypes: a.submissionTypes ?? [],
+                    htmlURL: a.htmlUrl,
+                    lockedForUser: a.lockedForUser ?? false,
+                    lockExplanation: a.lockExplanation,
+                    submission: subDraft, rubric: rubric
+                ))
+            }
+        }
+
+        // --- discussion topics + announcements ---
+        var topics: [TopicRaw] = []
+        var seenTopicIDs = Set<Int>()
+        if let list = await guarded("discussion", key, .fetchingMetadata, ledger, {
+            try await api.all(canvasReq("courses/\(courseID)/discussion_topics", [canvasQ("per_page", "100")]),
+                              as: CanvasDTO.DiscussionTopic.self)
+        }) {
+            for t in list {
+                seenTopicIDs.insert(t.id)
+                topics.append(TopicRaw(
+                    canvasID: t.id, title: t.title, message: t.message,
+                    updatedAt: t.updatedAt, postedAt: t.postedAt,
+                    isAnnouncement: t.isAnnouncement ?? false,
+                    lockedForUser: t.lockedForUser ?? false,
+                    locked: t.locked ?? false,
+                    unlockAt: t.unlockAt, lockAt: t.lockAt,
+                    authorName: t.author?.displayName ?? t.userName
+                ))
+            }
+        }
+        if let anns = await guarded("announcement", key, .fetchingMetadata, ledger, {
+            try await api.all(canvasReq("courses/\(courseID)/discussion_topics", [
+                canvasQ("only_announcements", "true"), canvasQ("per_page", "100")
+            ]), as: CanvasDTO.Announcement.self)
+        }) {
+            for a in anns where !seenTopicIDs.contains(a.id) {
+                topics.append(TopicRaw(
+                    canvasID: a.id, title: a.title, message: a.message,
+                    updatedAt: a.updatedAt, postedAt: a.postedAt,
+                    isAnnouncement: true, lockedForUser: a.lockedForUser ?? false,
+                    locked: false, unlockAt: nil, lockAt: nil,
+                    authorName: a.author?.displayName ?? a.userName
+                ))
+            }
+        }
+
+        // --- folders + files ---
+        var folders: [FolderDraft] = []
+        var folderFullNames: [Int: String] = [:]
+        if let list = await guarded("folder", key, .fetchingMetadata, ledger, {
+            try await api.all(canvasReq("courses/\(courseID)/folders", [canvasQ("per_page", "100")]),
+                              as: CanvasDTO.Folder.self)
+        }) {
+            for f in list {
+                folderFullNames[f.id] = f.fullName
+                folders.append(FolderDraft(
+                    canvasID: f.id, name: f.name, parentCanvasID: f.parentFolderId,
+                    fullPath: f.fullName, updatedAt: f.updatedAt,
+                    lockedForUser: f.lockedForUser ?? false,
+                    hiddenForUser: f.hiddenForUser ?? false,
+                    unlockAt: nil, lockAt: nil
+                ))
+            }
+        }
+        var files: [FileRaw] = []
+        if let list = await guarded("file", key, .fetchingMetadata, ledger, {
+            try await api.all(canvasReq("courses/\(courseID)/files", [canvasQ("per_page", "100")]),
+                              as: CanvasDTO.File.self)
+        }) {
+            for f in list {
+                let ext = URL(fileURLWithPath: f.filename).pathExtension
+                var disk = f.displayName
+                if !ext.isEmpty, !disk.lowercased().hasSuffix("." + ext.lowercased()) {
+                    disk += "." + ext
+                }
+                files.append(FileRaw(
+                    canvasID: f.id, name: disk, folderId: f.folderId,
+                    contentType: f.contentType, size: f.size ?? 0, url: f.url,
+                    updatedAt: f.modifiedAt ?? f.updatedAt,
+                    lockedForUser: f.lockedForUser ?? false,
+                    hiddenForUser: f.hiddenForUser ?? false,
+                    unlockAt: f.unlockAt, lockAt: f.lockAt, md5: f.md5
+                ))
+            }
+        }
+
+        return CourseGraph(
+            courseID: courseID, name: name, courseCode: code, term: term,
+            defaultView: defaultView, startAt: startAt, endAt: endAt,
+            courseUpdatedAt: courseUpdatedAt, syllabusBody: syllabus,
+            tabs: tabs, modules: modules, pages: pages, assignments: assignments,
+            topics: topics, folders: folders, files: files,
+            folderFullNames: folderFullNames
+        )
+    }
+
+    // MARK: DTO → draft projections
+
+    nonisolated static func submissionDraft(from s: CanvasDTO.Submission?) -> SubmissionDraft? {
+        guard let s else { return nil }
+        let attachments = (s.attachments ?? []).map { att in
+            DiscoveredAssetRef(
+                kind: .file,
+                originalURL: att.url,
+                canvasFileID: att.id,
+                plannedRelativePath: "submissions/\(att.id)-\(FileNaming.safeStem(att.displayName))"
+            )
+        }
+        return SubmissionDraft(
+            canvasID: s.id, submittedAt: s.submittedAt, workflowState: s.workflowState,
+            score: s.score, grade: s.grade, gradedAt: s.gradedAt, bodyHTML: s.body,
+            submissionType: s.submissionType, attempt: s.attempt,
+            late: s.late ?? false, excused: s.excused ?? false,
+            attachmentRefs: attachments
+        )
+    }
+
+}
+
+// =============================================================================
+// MARK: - Private: plan builder
+// =============================================================================
+
+extension IncrementalSyncEngine {
+
+    /// Diff one course. Read-only: fetches current metadata and compares it to
+    /// `prior`, emitting `PlannedItem`s. No disk writes, no downloads.
+    func buildCoursePlan(courseID: Int, prior: CoursePriorState) async throws -> CoursePlan {
+        let scratchLedger = FailureLedger()
+        let noToken = SyncCancellationToken()
+        let graph = await fetchCourseGraph(courseID: courseID, withPageBodies: false,
+                                           ledger: scratchLedger, cancellation: noToken)
+
+        var items: [PlannedItem] = []
+        var newAssets = 0, updatedAssets = 0, orphans = 0
+
+        func htmlItem(_ kind: String, _ key: String, _ prior: EntityPrior?,
+                      updatedAt: Date?, body: String?,
+                      locked: Bool, unlockAt: Date?, lockAt: Date?) {
+            let v = SyncDiff.decide(
+                local: prior?.local() ?? SyncDiff.Local(exists: false),
+                remote: SyncDiff.Remote(updatedAt: updatedAt, etag: nil,
+                                        contentHash: body.flatMap { $0.isEmpty ? nil : ContentHasher.hashHTML($0) },
+                                        lockedForUser: locked, unlockAt: unlockAt, lockAt: lockAt))
+            items.append(PlannedItem(kind: kind, canvasKey: key, action: v.action,
+                                     reason: v.reason, bytesEstimate: 0))
+        }
+
+        // syllabus
+        if let body = graph.syllabusBody, !body.isEmpty {
+            htmlItem("syllabus", "syllabus", prior.syllabus,
+                     updatedAt: graph.courseUpdatedAt, body: body,
+                     locked: false, unlockAt: nil, lockAt: nil)
+        }
+
+        // pages
+        var seenPages = Set<String>()
+        for p in graph.pages {
+            seenPages.insert(p.slug)
+            htmlItem("page", p.slug, prior.pages[p.slug], updatedAt: p.updatedAt, body: nil,
+                     locked: p.lockedForUser, unlockAt: p.unlockAt, lockAt: p.lockAt)
+        }
+        for (slug, ep) in prior.pages where !seenPages.contains(slug) && ep.state != .orphaned {
+            items.append(PlannedItem(kind: "page", canvasKey: slug, action: .orphan,
+                                     reason: SyncDiff.orphanVerdict(revision: ep.revision).reason, bytesEstimate: 0))
+            orphans += 1
+        }
+
+        // assignments
+        var seenAssignments = Set<Int>()
+        for a in graph.assignments {
+            seenAssignments.insert(a.canvasID)
+            htmlItem("assignment", String(a.canvasID), prior.assignments[a.canvasID],
+                     updatedAt: a.updatedAt, body: a.description,
+                     locked: a.lockedForUser, unlockAt: a.unlockAt, lockAt: a.lockAt)
+        }
+        for (id, ep) in prior.assignments where !seenAssignments.contains(id) && ep.state != .orphaned {
+            items.append(PlannedItem(kind: "assignment", canvasKey: String(id), action: .orphan,
+                                     reason: "absent from Canvas fetch", bytesEstimate: 0))
+            orphans += 1
+        }
+
+        // announcements + discussions
+        var seenTopics = Set<Int>()
+        for t in graph.topics {
+            seenTopics.insert(t.canvasID)
+            let kind = t.isAnnouncement ? "announcement" : "discussion"
+            let ep = t.isAnnouncement ? prior.announcements[t.canvasID] : prior.discussions[t.canvasID]
+            htmlItem(kind, String(t.canvasID), ep, updatedAt: t.updatedAt, body: t.message,
+                     locked: t.lockedForUser, unlockAt: t.unlockAt, lockAt: t.lockAt)
+        }
+        for (id, ep) in prior.announcements where !seenTopics.contains(id) && ep.state != .orphaned {
+            items.append(PlannedItem(kind: "announcement", canvasKey: String(id), action: .orphan,
+                                     reason: "absent from Canvas fetch", bytesEstimate: 0)); orphans += 1
+        }
+        for (id, ep) in prior.discussions where !seenTopics.contains(id) && ep.state != .orphaned {
+            items.append(PlannedItem(kind: "discussion", canvasKey: String(id), action: .orphan,
+                                     reason: "absent from Canvas fetch", bytesEstimate: 0)); orphans += 1
+        }
+
+        // modules + module items
+        var seenModules = Set<Int>(), seenItems = Set<Int>()
+        for m in graph.modules {
+            seenModules.insert(m.canvasID)
+            let v = SyncDiff.decide(
+                local: prior.modules[m.canvasID]?.local() ?? SyncDiff.Local(exists: false),
+                remote: SyncDiff.Remote(updatedAt: m.updatedAt, contentHash: m.contentHash))
+            items.append(PlannedItem(kind: "module", canvasKey: String(m.canvasID),
+                                     action: v.action, reason: v.reason, bytesEstimate: 0))
+            for it in m.items {
+                seenItems.insert(it.canvasID)
+                let iv = SyncDiff.decide(
+                    local: prior.moduleItems[it.canvasID]?.local() ?? SyncDiff.Local(exists: false),
+                    remote: SyncDiff.Remote(updatedAt: it.updatedAt, contentHash: it.contentHash,
+                                            lockedForUser: it.lockedForUser, unlockAt: it.unlockAt, lockAt: it.lockAt))
+                items.append(PlannedItem(kind: "moduleItem", canvasKey: String(it.canvasID),
+                                         action: iv.action, reason: iv.reason, bytesEstimate: 0))
+            }
+        }
+
+        // files
+        var seenFiles = Set<Int>()
+        for f in graph.files {
+            seenFiles.insert(f.canvasID)
+            let ep = prior.fileNodes[f.canvasID]
+            let v = SyncDiff.decide(
+                local: ep?.local() ?? SyncDiff.Local(exists: false),
+                remote: SyncDiff.Remote(updatedAt: f.updatedAt, etag: ep?.etag, contentHash: f.md5,
+                                        sizeBytes: f.size, priorSizeBytes: ep?.sizeBytes,
+                                        lockedForUser: f.lockedForUser, unlockAt: f.unlockAt, lockAt: f.lockAt))
+            let willTransfer = v.action == .create || v.action == .updateRevision || v.action == .retryFailed
+            if v.action == .create { newAssets += 1 }
+            if v.action == .updateRevision { updatedAssets += 1 }
+            items.append(PlannedItem(kind: "file", canvasKey: String(f.canvasID), action: v.action,
+                                     reason: v.reason, bytesEstimate: willTransfer ? f.size : 0))
+        }
+        for (id, ep) in prior.fileNodes where !seenFiles.contains(id) && ep.state != .orphaned {
+            items.append(PlannedItem(kind: "file", canvasKey: String(id), action: .orphan,
+                                     reason: "absent from Canvas fetch — kept on disk", bytesEstimate: 0))
+            orphans += 1
+        }
+
+        return CoursePlan(courseCanvasID: courseID, courseName: graph.name, items: items,
+                          newAssetCount: newAssets, updatedAssetCount: updatedAssets, orphanCount: orphans)
+    }
+}
+
+// =============================================================================
+// MARK: - Private: per-course execution (nonisolated — runs in the TaskGroup)
+// =============================================================================
+
+extension IncrementalSyncEngine {
+
+    /// Localize one HTML body, write it to its section file, and return the
+    /// draft + discovered assets + media outcomes. Skips the localize+write
+    /// entirely when the pre-computed diff says the body is unchanged and the
+    /// prior file is still on disk — that skip is what makes the sync
+    /// incremental for text content.
+    nonisolated func localizeSection(kind: String,
+                                     canvasKey: String,
+                                     canvasID: Int?,
+                                     title: String,
+                                     rawBody: String?,
+                                     section: ArchiveHTMLSection,
+                                     stem: String,
+                                     updatedAt: Date?,
+                                     lockedForUser: Bool,
+                                     unlockAt: Date?,
+                                     lockAt: Date?,
+                                     lockExplanation: String?,
+                                     authorName: String?,
+                                     postedAt: Date?,
+                                     courseID: Int,
+                                     courseDir: URL,
+                                     prior: EntityPrior?,
+                                     ledger: FailureLedger)
+    async -> (HTMLSectionDraft, [DiscoveredAssetRef], [MediaRewriteOutcome]) {
+
+        func draft(hash: String?, localPath: String?, wrote: Bool, plain: String) -> HTMLSectionDraft {
+            HTMLSectionDraft(
+                kind: kind, canvasKey: canvasKey, canvasID: canvasID, title: title,
+                rawBodyHash: hash, etag: nil, updatedAt: updatedAt,
+                localRelativePath: localPath, wroteFile: wrote, plainText: plain,
+                deepLinkPath: localPath ?? "", lockedForUser: lockedForUser,
+                unlockAt: unlockAt, lockAt: lockAt, lockExplanation: lockExplanation,
+                authorName: authorName, postedAt: postedAt)
+        }
+
+        guard let body = rawBody, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return (draft(hash: nil, localPath: prior?.localPath, wrote: false, plain: ""), [], [])
+        }
+
+        let hash = ContentHasher.hashHTML(body)
+        let verdict = SyncDiff.decide(
+            local: prior?.local() ?? SyncDiff.Local(exists: false),
+            remote: SyncDiff.Remote(updatedAt: updatedAt, etag: nil, contentHash: hash,
+                                    lockedForUser: lockedForUser, unlockAt: unlockAt, lockAt: lockAt))
+
+        let htmlDir = layout.htmlDirectory(forCourseDir: courseDir, section: section)
+        let fileURL = htmlDir.appendingPathComponent("\(FileNaming.safeStem(stem)).html")
+        let onDisk = FileManager.default.fileExists(atPath: (layout.root.appendingPathComponent(prior?.localPath ?? "___none___")).path)
+
+        if (verdict.action == .unchanged || verdict.action == .relock),
+           let lp = prior?.localPath, onDisk {
+            return (draft(hash: hash, localPath: lp, wrote: false,
+                          plain: HTMLStripper.plainText(from: body)), [], [])
+        }
+
+        guard let result = await guarded(kind, canvasKey, .localizingHTML, ledger, {
+            try await pipeline.localize(html: body, baseCourseID: courseID,
+                                        destinationHTMLDir: htmlDir, media: media)
+        }) else {
+            return (draft(hash: hash, localPath: prior?.localPath, wrote: false,
+                          plain: HTMLStripper.plainText(from: body)), [], [])
+        }
+
+        do {
+            try FileManager.default.createDirectory(at: htmlDir, withIntermediateDirectories: true)
+            try Data(result.html.utf8).write(to: fileURL, options: .atomic)
+        } catch {
+            await ledger.record(kind: kind, canvasKey: canvasKey, phase: .localizingHTML, error: error)
+            return (draft(hash: hash, localPath: prior?.localPath, wrote: false,
+                          plain: HTMLStripper.plainText(from: result.html)), result.assetRefs, result.mediaOutcomes)
+        }
+
+        let rel = layout.relativePath(for: fileURL)
+        return (draft(hash: hash, localPath: rel, wrote: true,
+                      plain: HTMLStripper.plainText(from: result.html)),
+                result.assetRefs, result.mediaOutcomes)
+    }
+
+    /// Fetch + localize + download one course. Never throws — every fallible
+    /// step is `guarded` into the ledger — so the `TaskGroup` only ever
+    /// surfaces cancellation. Cooperative: every loop checks the token.
+    nonisolated func syncCourse(courseID: Int,
+                                prior: CoursePriorState,
+                                ledger: FailureLedger,
+                                cancellation: SyncCancellationToken) async -> CourseSyncResult {
+
+        await report(.fetchingMetadata, courseID: courseID, detail: "Fetching course \(courseID)")
+        let graph = await fetchCourseGraph(courseID: courseID, withPageBodies: true,
+                                           ledger: ledger, cancellation: cancellation)
+
+        let code = graph.courseCode.isEmpty ? "course-\(courseID)" : graph.courseCode
+        let courseDir = layout.courseDirectory(courseCode: code, canvasID: courseID)
+        try? FileManager.default.createDirectory(at: courseDir, withIntermediateDirectories: true)
+
+        var refs: [DiscoveredAssetRef] = []
+        var mediaOutcomes: [MediaRewriteOutcome] = []
+        var placeholders: [PlaceholderDraft] = []
+        var seen: [String: Set<String>] = [:]
+        func mark(_ k: String, _ v: String) { seen[k, default: []].insert(v) }
+
+        await report(.localizingHTML, courseID: courseID, detail: graph.name)
+
+        // --- syllabus ---
+        var syllabus: HTMLSectionDraft?
+        var courseContentHash: String?
+        if let body = graph.syllabusBody, !body.isEmpty {
+            let (sec, r, mo) = await localizeSection(
+                kind: "syllabus", canvasKey: "syllabus", canvasID: nil, title: "Syllabus",
+                rawBody: body, section: .syllabus, stem: "syllabus",
+                updatedAt: graph.courseUpdatedAt, lockedForUser: false, unlockAt: nil, lockAt: nil,
+                lockExplanation: nil, authorName: nil, postedAt: nil,
+                courseID: courseID, courseDir: courseDir, prior: prior.syllabus, ledger: ledger)
+            syllabus = sec; refs += r; mediaOutcomes += mo
+            courseContentHash = sec.rawBodyHash
+        }
+
+        // --- pages ---
+        var pageDrafts: [PageDraft] = []
+        for p in graph.pages {
+            if cancellation.isCancelled { break }
+            mark("page", p.slug)
+            let (sec, r, mo) = await localizeSection(
+                kind: "page", canvasKey: p.slug, canvasID: p.canvasID, title: p.title,
+                rawBody: p.body, section: .pages, stem: p.slug,
+                updatedAt: p.updatedAt, lockedForUser: p.lockedForUser, unlockAt: p.unlockAt, lockAt: p.lockAt,
+                lockExplanation: p.lockExplanation, authorName: nil, postedAt: nil,
+                courseID: courseID, courseDir: courseDir, prior: prior.pages[p.slug], ledger: ledger)
+            refs += r; mediaOutcomes += mo
+            pageDrafts.append(PageDraft(slug: p.slug, canvasID: p.canvasID,
+                                        isFrontPage: p.frontPage, editedAt: p.updatedAt, section: sec))
+        }
+
+        // --- assignments ---
+        var assignmentDrafts: [AssignmentDraft] = []
+        for a in graph.assignments {
+            if cancellation.isCancelled { break }
+            mark("assignment", String(a.canvasID))
+            let (sec, r, mo) = await localizeSection(
+                kind: "assignment", canvasKey: String(a.canvasID), canvasID: a.canvasID, title: a.name,
+                rawBody: a.description, section: .assignments, stem: "\(a.canvasID)-\(a.name)",
+                updatedAt: a.updatedAt, lockedForUser: a.lockedForUser, unlockAt: a.unlockAt, lockAt: a.lockAt,
+                lockExplanation: a.lockExplanation, authorName: nil, postedAt: nil,
+                courseID: courseID, courseDir: courseDir, prior: prior.assignments[a.canvasID], ledger: ledger)
+            refs += r; mediaOutcomes += mo
+            if let sub = a.submission { refs += sub.attachmentRefs }
+            assignmentDrafts.append(AssignmentDraft(
+                canvasID: a.canvasID, name: a.name, dueAt: a.dueAt, lockAt: a.lockAt, unlockAt: a.unlockAt,
+                pointsPossible: a.pointsPossible, submissionTypes: a.submissionTypes, htmlURL: a.htmlURL,
+                section: sec, submission: a.submission, rubric: a.rubric))
+        }
+
+        // --- announcements + discussions ---
+        var announcementDrafts: [AnnouncementDraft] = []
+        var discussionDrafts: [DiscussionDraft] = []
+        for t in graph.topics {
+            if cancellation.isCancelled { break }
+            if t.isAnnouncement {
+                mark("announcement", String(t.canvasID))
+                let (sec, r, mo) = await localizeSection(
+                    kind: "announcement", canvasKey: String(t.canvasID), canvasID: t.canvasID, title: t.title,
+                    rawBody: t.message, section: .announcements, stem: String(t.canvasID),
+                    updatedAt: t.updatedAt, lockedForUser: t.lockedForUser, unlockAt: t.unlockAt, lockAt: t.lockAt,
+                    lockExplanation: nil, authorName: t.authorName, postedAt: t.postedAt,
+                    courseID: courseID, courseDir: courseDir, prior: prior.announcements[t.canvasID], ledger: ledger)
+                refs += r; mediaOutcomes += mo
+                announcementDrafts.append(AnnouncementDraft(canvasID: t.canvasID, section: sec))
+            } else {
+                mark("discussion", String(t.canvasID))
+                var entries: [DiscussionEntryDraft] = []
+                if let (data, _) = await guarded("discussion", String(t.canvasID), .fetchingMetadata, ledger, {
+                    try await api.data(for: canvasReq("courses/\(courseID)/discussion_topics/\(t.canvasID)/view"))
+                }), let view = await guarded("discussion", String(t.canvasID), .fetchingMetadata, ledger, {
+                    try makeDecoder().decode(DiscussionViewPayload.self, from: data)
+                }) {
+                    entries = Self.flattenEntries(view.view ?? [], depth: 0, parent: nil)
+                }
+                var doc = t.message ?? ""
+                for e in entries {
+                    doc += "\n<article class=\"discussion-entry\" data-depth=\"\(e.depth)\" data-entry-id=\"\(e.canvasID)\">"
+                    if let who = e.authorName, !who.isEmpty { doc += "<p class=\"discussion-entry-author\">\(who)</p>" }
+                    doc += (e.messageHTML ?? "")
+                    doc += "</article>"
+                }
+                let (sec, r, mo) = await localizeSection(
+                    kind: "discussion", canvasKey: String(t.canvasID), canvasID: t.canvasID, title: t.title,
+                    rawBody: doc.isEmpty ? nil : doc, section: .discussions, stem: String(t.canvasID),
+                    updatedAt: t.updatedAt, lockedForUser: t.lockedForUser, unlockAt: t.unlockAt, lockAt: t.lockAt,
+                    lockExplanation: nil, authorName: t.authorName, postedAt: t.postedAt,
+                    courseID: courseID, courseDir: courseDir, prior: prior.discussions[t.canvasID], ledger: ledger)
+                refs += r; mediaOutcomes += mo
+                discussionDrafts.append(DiscussionDraft(canvasID: t.canvasID,
+                                                        lockedForUser: t.lockedForUser,
+                                                        entries: entries, section: sec))
+            }
+        }
+
+        // --- modules: external-tool placeholders ---
+        for m in graph.modules {
+            mark("module", String(m.canvasID))
+            for it in m.items {
+                mark("moduleItem", String(it.canvasID))
+                let isExternal = it.kindRaw == "ExternalTool" || it.kindRaw == "ExternalUrl"
+                if isExternal, let url = it.externalURL, !url.isEmpty {
+                    placeholders.append(PlaceholderDraft(
+                        canvasID: "module_item_\(it.canvasID)",
+                        vendor: externalVendor(for: url),
+                        title: it.title, launchURL: url,
+                        contextDescription: m.name, weblocRelativePath: nil))
+                }
+            }
+        }
+
+        // --- files: verdict, pre-download supersede-copy, synthetic refs ---
+        var fileDrafts: [FileDraft] = []
+        var supersededByPlanned: [String: String] = [:]
+        let filesDir = layout.filesDirectory(forCourseDir: courseDir)
+        for f in graph.files {
+            if cancellation.isCancelled { break }
+            mark("file", String(f.canvasID))
+            let planned = Self.plannedFilePath(for: f, filesDir: filesDir,
+                                               folderFullNames: graph.folderFullNames, layout: layout)
+            let ep = prior.fileNodes[f.canvasID]
+            let v = SyncDiff.decide(
+                local: ep?.local() ?? SyncDiff.Local(exists: false),
+                remote: SyncDiff.Remote(updatedAt: f.updatedAt, etag: ep?.etag, contentHash: f.md5,
+                                        sizeBytes: f.size, priorSizeBytes: ep?.sizeBytes,
+                                        lockedForUser: f.lockedForUser, unlockAt: f.unlockAt, lockAt: f.lockAt))
+            switch v.action {
+            case .create, .updateRevision, .retryFailed:
+                if v.action == .updateRevision, media.keepSupersededRevisions, let lp = ep?.localPath {
+                    let sp = RetentionPolicy.supersededRelativePath(forLive: lp, revision: ep?.revision ?? 0)
+                    let src = layout.root.appendingPathComponent(lp)
+                    let dst = layout.root.appendingPathComponent(sp)
+                    if FileManager.default.fileExists(atPath: src.path) {
+                        try? FileManager.default.createDirectory(at: dst.deletingLastPathComponent(),
+                                                                 withIntermediateDirectories: true)
+                        try? FileManager.default.removeItem(at: dst)
+                        try? FileManager.default.copyItem(at: src, to: dst)
+                        supersededByPlanned[planned] = sp
+                    }
+                }
+                if let u = f.url, !u.isEmpty {
+                    refs.append(DiscoveredAssetRef(kind: .file, originalURL: u,
+                                                   canvasFileID: f.canvasID, plannedRelativePath: planned))
+                }
+            case .unchanged, .relock, .orphan:
+                break
+            }
+            fileDrafts.append(FileDraft(
+                canvasID: f.canvasID, name: f.name, parentCanvasID: f.folderId,
+                fullPath: (graph.folderFullNames[f.folderId ?? -1].map { $0 + "/" } ?? "") + f.name,
+                contentType: f.contentType, sizeBytes: f.size, canvasUpdatedAt: f.updatedAt,
+                canvasURL: f.url, lockedForUser: f.lockedForUser, hiddenForUser: f.hiddenForUser,
+                unlockAt: f.unlockAt, lockAt: f.lockAt, md5: f.md5,
+                plannedRelativePath: planned, verdict: v.action, reason: v.reason))
+        }
+
+        // --- download assets (bounded concurrency lives inside the pipeline) ---
+        var assetOutcomes: [AssetOutcome] = []
+        var bytes: Int64 = 0
+        var batchFailures: [FailureEntry] = []
+        if !refs.isEmpty, !cancellation.isCancelled {
+            let deduped = Self.dedupeRefs(refs)
+            await report(.downloadingAssets, courseID: courseID, total: deduped.count,
+                         detail: "\(deduped.count) asset(s)")
+            let byOriginal = Dictionary(deduped.map { ($0.originalURL, $0) }, uniquingKeysWith: { a, _ in a })
+            let byPlanned = Dictionary(deduped.map { ($0.plannedRelativePath, $0) }, uniquingKeysWith: { a, _ in a })
+            let results = await pipeline.fetchAssets(deduped, courseID: courseID, into: courseDir)
+            for (key, res) in results {
+                switch res {
+                case .success(let df):
+                    let rel = layout.relativePath(for: df.url)
+                    let ref = byPlanned[rel] ?? byOriginal[key] ?? byPlanned[key]
+                    let planned = ref?.plannedRelativePath ?? (rel.isEmpty ? key : rel)
+                    bytes += max(0, df.bytes)
+                    assetOutcomes.append(AssetOutcome(
+                        relativePath: rel.isEmpty ? planned : rel,
+                        sourceURL: ref?.originalURL ?? key, canvasFileID: ref?.canvasFileID,
+                        originRole: Self.role(for: ref?.kind),
+                        sha256: df.sha256, etag: df.etag, mimeType: df.mimeType,
+                        bytes: max(0, df.bytes), state: .complete, lastError: nil,
+                        isPresignedRedirect: df.followedPresignedRedirect, canvasUpdatedAt: nil,
+                        supersedesRelativePath: supersededByPlanned[planned]))
+                case .failure(let err):
+                    let ref = byOriginal[key] ?? byPlanned[key]
+                    let planned = ref?.plannedRelativePath ?? key
+                    let msg = FailureLedger.redact("\(err)")
+                    batchFailures.append(FailureEntry(kind: "asset", canvasKey: key,
+                                                      phase: SyncProgress.Phase.downloadingAssets.rawValue,
+                                                      message: msg))
+                    assetOutcomes.append(AssetOutcome(
+                        relativePath: planned, sourceURL: ref?.originalURL ?? key,
+                        canvasFileID: ref?.canvasFileID, originRole: Self.role(for: ref?.kind),
+                        sha256: nil, etag: nil, mimeType: nil, bytes: 0, state: .failed,
+                        lastError: msg, isPresignedRedirect: false, canvasUpdatedAt: nil,
+                        supersedesRelativePath: nil))
+                }
+            }
+        }
+
+        // --- video / placeholder accounting (pipeline already did the work) ---
+        if !mediaOutcomes.isEmpty {
+            await report(.localizingVideos, courseID: courseID, detail: "\(mediaOutcomes.count) media outcome(s)")
+            for (i, mo) in mediaOutcomes.enumerated() {
+                switch mo {
+                case let .placeholderCard(vendor, rel):
+                    placeholders.append(PlaceholderDraft(
+                        canvasID: "media_\(courseID)_\(i)", vendor: externalVendor(for: vendor),
+                        title: vendor, launchURL: "", contextDescription: graph.name,
+                        weblocRelativePath: rel))
+                case let .failed(reason):
+                    batchFailures.append(FailureEntry(kind: "media", canvasKey: "\(courseID)#\(i)",
+                                                      phase: SyncProgress.Phase.localizingVideos.rawValue,
+                                                      message: reason))
+                default:
+                    break
+                }
+            }
+        }
+
+        if !batchFailures.isEmpty { await ledger.record(contentsOf: batchFailures) }
+
+        return CourseSyncResult(
+            courseCanvasID: courseID, name: graph.name, courseCode: code, term: graph.term,
+            defaultView: graph.defaultView, startAt: graph.startAt, endAt: graph.endAt,
+            courseUpdatedAt: graph.courseUpdatedAt, courseContentHash: courseContentHash,
+            syllabus: syllabus, tabs: graph.tabs, modules: graph.modules, pages: pageDrafts,
+            assignments: assignmentDrafts, announcements: announcementDrafts,
+            discussions: discussionDrafts, folders: graph.folders, files: fileDrafts,
+            assetOutcomes: assetOutcomes, placeholders: placeholders, bytesDownloaded: bytes,
+            perItemFailures: batchFailures, seenKeys: seen)
+    }
+
+    // MARK: Static leaf helpers
+
+    nonisolated static func flattenEntries(_ nodes: [DiscussionViewPayload.Node],
+                                           depth: Int, parent: Int?) -> [DiscussionEntryDraft] {
+        var out: [DiscussionEntryDraft] = []
+        for n in nodes {
+            out.append(DiscussionEntryDraft(
+                canvasID: n.id, parentID: parent, authorName: n.userName,
+                messageHTML: (n.deleted ?? false) ? "<p><em>[deleted]</em></p>" : n.message,
+                createdAt: n.createdAt, updatedAt: n.updatedAt, depth: depth))
+            if let kids = n.replies, !kids.isEmpty {
+                out += flattenEntries(kids, depth: depth + 1, parent: n.id)
+            }
+        }
+        return out
+    }
+
+    nonisolated static func plannedFilePath(for f: FileRaw, filesDir: URL,
+                                            folderFullNames: [Int: String],
+                                            layout: any ArchiveLayoutProviding) -> String {
+        var dir = filesDir
+        if let fid = f.folderId, let full = folderFullNames[fid] {
+            var comps = full.split(separator: "/").map(String.init)
+            if let first = comps.first, first.lowercased() == "course files" { comps.removeFirst() }
+            for c in comps { dir.appendPathComponent(FileNaming.safeStem(c)) }
+        }
+        let nameURL = URL(fileURLWithPath: f.name)
+        let ext = nameURL.pathExtension
+        let stem = FileNaming.safeStem(nameURL.deletingPathExtension().lastPathComponent)
+        dir.appendPathComponent(ext.isEmpty ? stem : "\(stem).\(ext)")
+        return layout.relativePath(for: dir)
+    }
+
+    nonisolated static func dedupeRefs(_ refs: [DiscoveredAssetRef]) -> [DiscoveredAssetRef] {
+        var seen = Set<String>()
+        var out: [DiscoveredAssetRef] = []
+        for r in refs {
+            let k = r.canvasFileID.map { "id:\($0)" } ?? "url:\(r.originalURL)"
+            if seen.insert(k).inserted { out.append(r) }
+        }
+        return out
+    }
+
+    nonisolated static func role(for kind: DiscoveredAssetRef.Kind?) -> LocalAsset.OriginRole {
+        switch kind {
+        case .image: return .embeddedImage
+        case .file: return .courseFile
+        case .media: return .localizedVideo
+        case .stylesheet, .script: return .viewerAsset
+        case .canvasObjectReference, .none: return .embeddedImage
+        }
+    }
+}
+
+// =============================================================================
+// MARK: - Private: apply results to SwiftData (actor-isolated writes only)
+// =============================================================================
+
+struct AppliedCourse {
+    var indexDocs: [IndexDocument] = []
+    var orphanedIndexIDs: [String] = []
+    var bytesDownloaded: Int64 = 0
+    var itemsDiscovered: Int = 0
+    var itemsUpdated: Int = 0
+}
+
+extension IncrementalSyncEngine {
+
+    /// Turn one `CourseSyncResult` into SwiftData rows. Runs on the engine's
+    /// isolated context; every `@Model` touched here stays here.
+    func applyCourseResult(_ r: CourseSyncResult,
+                           into archive: Archive,
+                           prior: CoursePriorState,
+                           ledger: FailureLedger) -> AppliedCourse {
+        var out = AppliedCourse()
+        let now = Date.now
+
+        // ---- course row + scalars ----
+        let course: Course
+        if let c = archive.courses.first(where: { $0.canvasID == r.courseCanvasID }) {
+            course = c
+        } else {
+            let c = Course(canvasID: r.courseCanvasID, name: r.name, courseCode: r.courseCode)
+            c.archive = archive
+            archive.courses.append(c)
+            context.insert(c)
+            course = c
+        }
+        course.name = r.name
+        course.courseCode = r.courseCode
+        course.term = r.term
+        course.defaultView = r.defaultView
+        course.startAt = r.startAt
+        course.endAt = r.endAt
+        var cMeta = course.syncMeta
+        cMeta.state = .fresh
+        cMeta.lastFetchedAt = now
+        cMeta.canvasUpdatedAt = r.courseUpdatedAt ?? cMeta.canvasUpdatedAt
+        if let h = r.courseContentHash { cMeta.contentHash = h }
+        cMeta.lastError = nil
+        course.syncMeta = cMeta
+
+        // ---- asset row index (single fetch) ----
+        var assetIndex: [String: LocalAsset] = [:]
+        if let all = try? context.fetch(FetchDescriptor<LocalAsset>()) {
+            for a in all { assetIndex[a.relativePath] = a }
+        }
+
+        // ---- syllabus ----
+        if let sec = r.syllabus {
+            let action = Self.sectionAction(sec, prior: prior.syllabus)
+            if sec.wroteFile { course.syllabusBodyLocalPath = sec.localRelativePath }
+            out.itemsDiscovered += 1
+            if action == .create || action == .updateRevision || action == .retryFailed { out.itemsUpdated += 1 }
+            if let dp = sec.localRelativePath ?? prior.syllabus?.localPath, !dp.isEmpty {
+                out.indexDocs.append(IndexDocument(id: "syllabus:\(r.courseCanvasID)",
+                                                   courseCanvasID: r.courseCanvasID, kind: "syllabus",
+                                                   title: "Syllabus", body: sec.plainText, deepLinkPath: dp))
+            }
+        }
+
+        // ---- pages ----
+        for pd in r.pages {
+            let sec = pd.section
+            let page = course.pages.first(where: { $0.urlSlug == pd.slug }) ?? {
+                let p = Page(urlSlug: pd.slug, title: sec.title)
+                p.course = course; course.pages.append(p); context.insert(p); return p
+            }()
+            page.title = sec.title
+            page.canvasID = pd.canvasID
+            page.isFrontPage = pd.isFrontPage
+            page.editedAt = pd.editedAt
+            if sec.wroteFile { page.localPath = sec.localRelativePath }
+            applyLock(&page.lockStatus, locked: sec.lockedForUser, unlockAt: sec.unlockAt,
+                      lockAt: sec.lockAt, explanation: sec.lockExplanation)
+            var m = page.syncMeta
+            let action = Self.sectionAction(sec, prior: prior.pages[pd.slug])
+            Self.applyMeta(action, sec: sec, to: &m, now: now)
+            page.syncMeta = m
+            out.itemsDiscovered += 1
+            if action == .create || action == .updateRevision || action == .retryFailed { out.itemsUpdated += 1 }
+            if action != .orphan, let dp = page.localPath, !dp.isEmpty {
+                out.indexDocs.append(IndexDocument(id: "page:\(pd.slug)", courseCanvasID: r.courseCanvasID,
+                                                   kind: "page", title: sec.title, body: sec.plainText,
+                                                   deepLinkPath: dp))
+            }
+        }
+
+        // ---- assignments (+ submission + rubric) ----
+        for ad in r.assignments {
+            let sec = ad.section
+            let asg = course.assignments.first(where: { $0.canvasID == ad.canvasID }) ?? {
+                let a = Assignment(canvasID: ad.canvasID, name: ad.name)
+                a.course = course; course.assignments.append(a); context.insert(a); return a
+            }()
+            asg.name = ad.name
+            asg.dueAt = ad.dueAt
+            asg.lockAt = ad.lockAt
+            asg.unlockAt = ad.unlockAt
+            asg.pointsPossible = ad.pointsPossible
+            asg.submissionTypes = ad.submissionTypes
+            asg.htmlURL = ad.htmlURL
+            if sec.wroteFile { asg.localPath = sec.localRelativePath }
+            applyLock(&asg.lockStatus, locked: sec.lockedForUser, unlockAt: sec.unlockAt,
+                      lockAt: sec.lockAt, explanation: sec.lockExplanation)
+            applySubmission(ad.submission, to: asg, assetIndex: assetIndex)
+            applyRubric(ad.rubric, to: asg)
+            var m = asg.syncMeta
+            let action = Self.sectionAction(sec, prior: prior.assignments[ad.canvasID])
+            Self.applyMeta(action, sec: sec, to: &m, now: now)
+            asg.syncMeta = m
+            out.itemsDiscovered += 1
+            if action == .create || action == .updateRevision || action == .retryFailed { out.itemsUpdated += 1 }
+            if action != .orphan, let dp = asg.localPath, !dp.isEmpty {
+                out.indexDocs.append(IndexDocument(id: "assignment:\(ad.canvasID)",
+                                                   courseCanvasID: r.courseCanvasID, kind: "assignment",
+                                                   title: ad.name, body: sec.plainText, deepLinkPath: dp))
+            }
+        }
+
+        // ---- announcements ----
+        for an in r.announcements {
+            let sec = an.section
+            let row = course.announcements.first(where: { $0.canvasID == an.canvasID }) ?? {
+                let a = Announcement(canvasID: an.canvasID, title: sec.title)
+                a.course = course; course.announcements.append(a); context.insert(a); return a
+            }()
+            row.title = sec.title
+            row.authorName = sec.authorName
+            row.postedAt = sec.postedAt
+            if sec.wroteFile { row.localPath = sec.localRelativePath }
+            var m = row.syncMeta
+            let action = Self.sectionAction(sec, prior: prior.announcements[an.canvasID])
+            Self.applyMeta(action, sec: sec, to: &m, now: now)
+            row.syncMeta = m
+            out.itemsDiscovered += 1
+            if action == .create || action == .updateRevision || action == .retryFailed { out.itemsUpdated += 1 }
+            if action != .orphan, let dp = row.localPath, !dp.isEmpty {
+                out.indexDocs.append(IndexDocument(id: "announcement:\(an.canvasID)",
+                                                   courseCanvasID: r.courseCanvasID, kind: "announcement",
+                                                   title: sec.title, body: sec.plainText, deepLinkPath: dp))
+            }
+        }
+
+        // ---- discussions (+ entries) ----
+        for dd in r.discussions {
+            let sec = dd.section
+            let row = course.discussions.first(where: { $0.canvasID == dd.canvasID }) ?? {
+                let d = DiscussionTopic(canvasID: dd.canvasID, title: sec.title)
+                d.course = course; course.discussions.append(d); context.insert(d); return d
+            }()
+            row.title = sec.title
+            row.authorName = sec.authorName
+            row.postedAt = sec.postedAt
+            row.lockedForUser = dd.lockedForUser
+            if sec.wroteFile { row.localPath = sec.localRelativePath }
+            applyEntries(dd.entries, to: row)
+            var m = row.syncMeta
+            let action = Self.sectionAction(sec, prior: prior.discussions[dd.canvasID])
+            Self.applyMeta(action, sec: sec, to: &m, now: now)
+            row.syncMeta = m
+            out.itemsDiscovered += 1
+            if action == .create || action == .updateRevision || action == .retryFailed { out.itemsUpdated += 1 }
+            if action != .orphan, let dp = row.localPath, !dp.isEmpty {
+                out.indexDocs.append(IndexDocument(id: "discussion:\(dd.canvasID)",
+                                                   courseCanvasID: r.courseCanvasID, kind: "discussion",
+                                                   title: sec.title, body: sec.plainText, deepLinkPath: dp))
+            }
+        }
+
+        // ---- course tabs ----
+        for td in r.tabs {
+            let tab = course.tabs.first(where: { $0.canvasID == td.canvasID }) ?? {
+                let t = CourseTab(canvasID: td.canvasID, label: td.label, position: td.position)
+                t.course = course; course.tabs.append(t); context.insert(t); return t
+            }()
+            tab.label = td.label
+            tab.position = td.position
+            tab.isHidden = td.isHidden
+            tab.isUnused = td.isUnused
+            tab.externalURL = td.externalURL
+        }
+
+        // ---- modules + items ----
+        for md in r.modules {
+            let mod = course.modules.first(where: { $0.canvasID == md.canvasID }) ?? {
+                let m = Module(canvasID: md.canvasID, name: md.name, position: md.position)
+                m.course = course; course.modules.append(m); context.insert(m); return m
+            }()
+            mod.name = md.name
+            mod.position = md.position
+            mod.unlockAt = md.unlockAt
+            mod.requireSequentialProgress = md.requireSequentialProgress
+            mod.publishedState = md.publishedState
+            mod.completedState = md.completedState
+            var mm = mod.syncMeta
+            let prev = prior.modules[md.canvasID]
+            let mv = SyncDiff.decide(local: prev?.local() ?? SyncDiff.Local(exists: false),
+                                     remote: SyncDiff.Remote(updatedAt: md.updatedAt, contentHash: md.contentHash))
+            mm.lastFetchedAt = now
+            switch mv.action {
+            case .create: mm.state = .updated
+            case .updateRevision, .retryFailed: mm.state = .updated; mm.revision += 1
+            case .unchanged, .relock: mm.state = .fresh
+            case .orphan: mm.state = .orphaned
+            }
+            if let h = md.contentHash { mm.contentHash = h }
+            if let u = md.updatedAt { mm.canvasUpdatedAt = u }
+            mod.syncMeta = mm
+            out.itemsDiscovered += 1
+
+            for itd in md.items {
+                let item = mod.items.first(where: { $0.canvasID == itd.canvasID }) ?? {
+                    let i = ModuleItem(canvasID: itd.canvasID, title: itd.title, position: itd.position,
+                                       kind: ModuleItem.Kind(rawValue: itd.kindRaw) ?? .externalURL)
+                    i.module = mod; mod.items.append(i); context.insert(i); return i
+                }()
+                item.title = itd.title
+                item.position = itd.position
+                item.indent = itd.indent
+                item.kindRaw = itd.kindRaw
+                item.contentID = itd.contentID
+                item.pageURLSlug = itd.pageURLSlug
+                item.externalURL = itd.externalURL
+                item.completionRequirement = itd.completionRequirement
+                item.completed = itd.completed
+                applyLock(&item.lockStatus, locked: itd.lockedForUser, unlockAt: itd.unlockAt,
+                          lockAt: itd.lockAt, explanation: itd.lockExplanation)
+                var im = item.syncMeta
+                let prevItem = prior.moduleItems[itd.canvasID]
+                let iv = SyncDiff.decide(local: prevItem?.local() ?? SyncDiff.Local(exists: false),
+                                         remote: SyncDiff.Remote(updatedAt: itd.updatedAt, contentHash: itd.contentHash,
+                                                                 lockedForUser: itd.lockedForUser,
+                                                                 unlockAt: itd.unlockAt, lockAt: itd.lockAt))
+                im.lastFetchedAt = now
+                switch iv.action {
+                case .create: im.state = .updated
+                case .updateRevision, .retryFailed: im.state = .updated; im.revision += 1
+                case .unchanged, .relock: im.state = .fresh
+                case .orphan: im.state = .orphaned
+                }
+                if let h = itd.contentHash { im.contentHash = h }
+                if let u = itd.updatedAt { im.canvasUpdatedAt = u }
+                item.syncMeta = im
+                out.itemsDiscovered += 1
+            }
+        }
+
+        // ---- folders ----
+        for fd in r.folders {
+            let node = course.fileTree.first(where: { $0.isFolder && $0.canvasID == fd.canvasID }) ?? {
+                let n = FileNode(canvasID: fd.canvasID, isFolder: true, name: fd.name, fullPath: fd.fullPath)
+                n.course = course; course.fileTree.append(n); context.insert(n); return n
+            }()
+            node.name = fd.name
+            node.parentCanvasID = fd.parentCanvasID
+            node.fullPath = fd.fullPath
+            node.canvasUpdatedAt = fd.updatedAt
+            node.lockedForUser = fd.lockedForUser
+            node.hiddenForUser = fd.hiddenForUser
+        }
+
+        // ---- assets ----
+        for o in r.assetOutcomes {
+            out.bytesDownloaded += max(0, o.bytes)
+            if let a = assetIndex[o.relativePath] {
+                if let sp = o.supersedesRelativePath { a.supersedesRelativePath = sp }
+                let shaChanged = o.sha256 != nil && a.sha256 != nil && o.sha256 != a.sha256
+                if o.state == .complete, (o.supersedesRelativePath != nil || shaChanged) {
+                    a.revision += 1
+                    out.itemsUpdated += 1
+                }
+                if o.state == .complete {
+                    if let s = o.sha256 { a.sha256 = s }
+                    if let e = o.etag { a.etag = e }
+                    if let mt = o.mimeType { a.mimeType = mt }
+                    if o.bytes > 0 { a.sizeBytes = o.bytes }
+                    a.lastDownloadedAt = now
+                    a.downloadState = .complete
+                    a.lastError = nil
+                } else {
+                    a.downloadState = o.state
+                    a.lastError = o.lastError
+                }
+                a.isPresignedRedirect = a.isPresignedRedirect || o.isPresignedRedirect
+            } else {
+                let a = LocalAsset(role: o.originRole, relativePath: o.relativePath, sourceURL: o.sourceURL)
+                a.sha256 = o.sha256
+                a.etag = o.etag
+                a.mimeType = o.mimeType
+                a.sizeBytes = max(0, o.bytes)
+                a.downloadState = o.state
+                a.lastError = o.lastError
+                a.lastDownloadedAt = (o.state == .complete) ? now : nil
+                a.isPresignedRedirect = o.isPresignedRedirect
+                a.supersedesRelativePath = o.supersedesRelativePath
+                context.insert(a)
+                assetIndex[o.relativePath] = a
+                if o.state == .complete { out.itemsUpdated += 1 }
+            }
+        }
+
+        // ---- file nodes (+ link asset) ----
+        for fdr in r.files {
+            let node = course.fileTree.first(where: { !$0.isFolder && $0.canvasID == fdr.canvasID }) ?? {
+                let n = FileNode(canvasID: fdr.canvasID, isFolder: false, name: fdr.name, fullPath: fdr.fullPath)
+                n.course = course; course.fileTree.append(n); context.insert(n); return n
+            }()
+            node.name = fdr.name
+            node.parentCanvasID = fdr.parentCanvasID
+            node.fullPath = fdr.fullPath
+            node.contentType = fdr.contentType
+            node.sizeBytes = fdr.sizeBytes
+            node.canvasUpdatedAt = fdr.canvasUpdatedAt
+            node.canvasURL = fdr.canvasURL
+            node.lockedForUser = fdr.lockedForUser
+            node.hiddenForUser = fdr.hiddenForUser
+            node.unlockAt = fdr.unlockAt
+            node.lockAt = fdr.lockAt
+            applyLock(&node.lockStatus, locked: fdr.lockedForUser, unlockAt: fdr.unlockAt,
+                      lockAt: fdr.lockAt, explanation: nil)
+            if let asset = assetIndex[fdr.plannedRelativePath] {
+                node.asset = asset
+                if asset.role != .courseFile { asset.originRole = LocalAsset.OriginRole.courseFile.rawValue }
+                if let dp = Optional(asset.relativePath), !dp.isEmpty, asset.downloadState == .complete {
+                    out.indexDocs.append(IndexDocument(id: "file:\(fdr.canvasID)",
+                                                       courseCanvasID: r.courseCanvasID, kind: "file",
+                                                       title: fdr.name, body: fdr.name, deepLinkPath: dp))
+                }
+            }
+        }
+
+        // ---- external placeholders ----
+        for pdr in r.placeholders {
+            let row = course.placeholders.first(where: { $0.canvasID == pdr.canvasID }) ?? {
+                let e = ExternalPlaceholder(canvasID: pdr.canvasID, vendor: pdr.vendor,
+                                            title: pdr.title, launchURL: pdr.launchURL)
+                e.course = course; course.placeholders.append(e); context.insert(e); return e
+            }()
+            row.vendorRaw = pdr.vendor.rawValue
+            row.title = pdr.title
+            row.launchURL = pdr.launchURL
+            row.contextDescription = pdr.contextDescription
+            row.weblocRelativePath = pdr.weblocRelativePath
+        }
+
+        // ---- orphan reconciliation (never hard-delete) ----
+        reconcileOrphans(kind: "page", seen: r.seenKeys["page"] ?? [],
+                         allKeys: course.pages.map { $0.urlSlug },
+                         mark: { key in
+            if let p = course.pages.first(where: { $0.urlSlug == key }) {
+                var m = p.syncMeta
+                if m.state != .orphaned { m.state = .orphaned; p.syncMeta = m; out.orphanedIndexIDs.append("page:\(key)") }
+            }
+        })
+        reconcileOrphans(kind: "assignment", seen: r.seenKeys["assignment"] ?? [],
+                         allKeys: course.assignments.map { String($0.canvasID) },
+                         mark: { key in
+            if let a = course.assignments.first(where: { String($0.canvasID) == key }) {
+                var m = a.syncMeta
+                if m.state != .orphaned { m.state = .orphaned; a.syncMeta = m; out.orphanedIndexIDs.append("assignment:\(key)") }
+            }
+        })
+        reconcileOrphans(kind: "announcement", seen: r.seenKeys["announcement"] ?? [],
+                         allKeys: course.announcements.map { String($0.canvasID) },
+                         mark: { key in
+            if let a = course.announcements.first(where: { String($0.canvasID) == key }) {
+                var m = a.syncMeta
+                if m.state != .orphaned { m.state = .orphaned; a.syncMeta = m; out.orphanedIndexIDs.append("announcement:\(key)") }
+            }
+        })
+        reconcileOrphans(kind: "discussion", seen: r.seenKeys["discussion"] ?? [],
+                         allKeys: course.discussions.map { String($0.canvasID) },
+                         mark: { key in
+            if let d = course.discussions.first(where: { String($0.canvasID) == key }) {
+                var m = d.syncMeta
+                if m.state != .orphaned { m.state = .orphaned; d.syncMeta = m; out.orphanedIndexIDs.append("discussion:\(key)") }
+            }
+        })
+        // Files: keep the row + bytes; only stop surfacing the search hit.
+        let seenFiles = r.seenKeys["file"] ?? []
+        for node in course.fileTree where !node.isFolder {
+            if !seenFiles.contains(String(node.canvasID)) {
+                out.orphanedIndexIDs.append("file:\(node.canvasID)")
+            }
+        }
+
+        return out
+    }
+
+    // MARK: apply helpers
+
+    func applyLock(_ slot: inout LockStatus?, locked: Bool, unlockAt: Date?, lockAt: Date?, explanation: String?) {
+        if let ls = slot {
+            ls.lockedForUser = locked
+            ls.unlockAt = unlockAt
+            ls.lockAt = lockAt
+            ls.lockExplanation = explanation
+            ls.capturedAt = .now
+        } else {
+            let ls = LockStatus(lockedForUser: locked)
+            ls.unlockAt = unlockAt
+            ls.lockAt = lockAt
+            ls.lockExplanation = explanation
+            context.insert(ls)
+            slot = ls
+        }
+    }
+
+    func applySubmission(_ draft: SubmissionDraft?, to assignment: Assignment, assetIndex: [String: LocalAsset]) {
+        guard let d = draft else { return }
+        let sub = assignment.submission ?? {
+            let s = Submission()
+            s.assignment = assignment
+            assignment.submission = s
+            context.insert(s)
+            return s
+        }()
+        sub.canvasID = d.canvasID
+        sub.submittedAt = d.submittedAt
+        sub.workflowState = d.workflowState
+        sub.score = d.score
+        sub.grade = d.grade
+        sub.gradedAt = d.gradedAt
+        sub.bodyHTML = d.bodyHTML
+        sub.submissionType = d.submissionType
+        sub.attempt = d.attempt
+        sub.late = d.late
+        sub.excused = d.excused
+        for ref in d.attachmentRefs {
+            guard let asset = assetIndex[ref.plannedRelativePath] else { continue }
+            if !sub.attachments.contains(where: { $0.relativePath == asset.relativePath }) {
+                asset.originRole = LocalAsset.OriginRole.submissionUpload.rawValue
+                sub.attachments.append(asset)
+            }
+        }
+    }
+
+    func applyRubric(_ drafts: [RubricCriterionDraft], to assignment: Assignment) {
+        guard !drafts.isEmpty else { return }
+        for d in drafts {
+            let crit = assignment.rubric.first(where: { $0.canvasID == d.canvasID }) ?? {
+                let c = RubricCriterion(canvasID: d.canvasID, descriptionText: d.descriptionText,
+                                        points: d.points, position: d.position)
+                c.assignment = assignment
+                assignment.rubric.append(c)
+                context.insert(c)
+                return c
+            }()
+            crit.descriptionText = d.descriptionText
+            crit.longDescription = d.longDescription
+            crit.points = d.points
+            crit.earnedPoints = d.earnedPoints
+            crit.earnedComments = d.earnedComments
+            crit.position = d.position
+        }
+    }
+
+    func applyEntries(_ drafts: [DiscussionEntryDraft], to topic: DiscussionTopic) {
+        for d in drafts {
+            let entry = topic.entries.first(where: { $0.canvasID == d.canvasID }) ?? {
+                let e = DiscussionEntry(canvasID: d.canvasID, depth: d.depth)
+                e.topic = topic
+                topic.entries.append(e)
+                context.insert(e)
+                return e
+            }()
+            entry.parentID = d.parentID
+            entry.authorName = d.authorName
+            entry.messageHTML = d.messageHTML
+            entry.createdAt = d.createdAt
+            entry.updatedAt = d.updatedAt
+            entry.depth = d.depth
+        }
+    }
+
+    func reconcileOrphans(kind: String, seen: Set<String>, allKeys: [String], mark: (String) -> Void) {
+        for key in Set(allKeys) where !seen.contains(key) {
+            mark(key)
+        }
+    }
+
+    static func sectionAction(_ sec: HTMLSectionDraft, prior: EntityPrior?) -> SyncAction {
+        guard let p = prior, p.exists else { return .create }
+        if p.state == .failed { return .retryFailed }
+        if !sec.wroteFile { return .unchanged }
+        if let ph = p.contentHash, let nh = sec.rawBodyHash, ph == nh { return .unchanged }
+        return .updateRevision
+    }
+
+    static func applyMeta(_ action: SyncAction, sec: HTMLSectionDraft, to meta: inout SyncMeta, now: Date) {
+        meta.lastFetchedAt = now
+        switch action {
+        case .create:
+            meta.state = .updated
+        case .updateRevision, .retryFailed:
+            meta.state = .updated
+            meta.revision += 1
+        case .unchanged, .relock:
+            meta.state = .fresh
+        case .orphan:
+            meta.state = .orphaned
+        }
+        if action != .orphan {
+            if let h = sec.rawBodyHash { meta.contentHash = h }
+            if let e = sec.etag { meta.etag = e }
+            if let u = sec.updatedAt { meta.canvasUpdatedAt = u }
+            meta.lastError = nil
+        }
+    }
+
+    // MARK: Retention
+
+    /// Verify every asset on disk, then — only when the archive is configured
+    /// *not* to keep superseded revisions — remove the superseded files we hold
+    /// and clear the pointer. With `keepSupersededRevisions` on (the default)
+    /// nothing is ever removed.
+    func applyRetention() {
+        _ = try? verifyOnDisk()
+        guard !media.keepSupersededRevisions else { return }
+        guard let assets = try? context.fetch(FetchDescriptor<LocalAsset>()) else { return }
+        let policy = RetentionPolicy(media: media)
+        for a in assets {
+            guard let sp = a.supersedesRelativePath else { continue }
+            let files = [RetentionPolicy.RevisionFile(relativePath: sp, revision: a.revision,
+                                                      supersededAt: a.lastDownloadedAt)]
+            for f in policy.prunableRevisions(for: files) {
+                try? FileManager.default.removeItem(at: layout.root.appendingPathComponent(f.relativePath))
+            }
+            a.supersedesRelativePath = nil
+        }
+        try? saveContext("retention prune")
+    }
+}

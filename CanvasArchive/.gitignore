@@ -1,0 +1,8 @@
+.build/
+.swiftpm/
+*.xcodeproj/xcuserdata/
+DerivedData/
+.DS_Store
+# Vendored math assets are intentionally committed (offline requirement).
+# Only ignore the scratch dir the fetch script uses.
+Sources/CanvasArchiveCore/Resources/vendor/.tmp/

@@ -1,0 +1,343 @@
+//
+//  SyncCoordinator.swift
+//  CanvasArchiveApp
+//
+//  Main-actor façade over the `IncrementalSyncEngine` actor (Core, written by a
+//  sibling agent). It owns no sync logic — it drives the engine, receives
+//  `SyncProgress` callbacks on a background actor, and republishes everything the
+//  UI observes on the main actor.
+//
+//  ── Assumed Core surface ─────────────────────────────────────────────────────
+//  The brief describes `actor IncrementalSyncEngine` with `discoverCourses()`,
+//  `plan(courseCanvasIDs:)` and `run(plan:cancellation:)` but no concrete
+//  signatures. Everything the coordinator needs from it is captured in the
+//  `SyncEngineProviding` protocol + value types below. When the real engine
+//  lands, either conform it to `SyncEngineProviding` directly or drop a thin
+//  adapter into `AppServices.live` (see AppEnvironment.swift).
+//
+
+import Foundation
+import Observation
+import os
+import CanvasArchiveCore
+
+// MARK: - Assumed engine contract
+
+/// What the app layer needs from the incremental sync engine.
+protocol SyncEngineProviding: Actor {
+    /// Hit `/courses` and return the enrollable set (does not persist).
+    func discoverCourses() async throws -> [DiscoveredCourse]
+
+    /// Diff the selected courses against what is already on disk.
+    func plan(courseCanvasIDs: [Int]) async throws -> SyncPlan
+
+    /// Execute a plan. Progress is delivered through the `SyncProgressReporting`
+    /// the engine was constructed with. `cancellation` is polled cooperatively.
+    func run(plan: SyncPlan, cancellation: SyncCancellationToken) async throws -> SyncRunResult
+}
+
+/// A course as returned by discovery, before it exists in the store.
+struct DiscoveredCourse: Sendable, Identifiable, Hashable {
+    var id: Int { canvasID }
+    var canvasID: Int
+    var name: String
+    var courseCode: String
+    var term: String?
+    /// `true` when a `Course` row already exists locally for this id.
+    var isTracked: Bool = false
+}
+
+/// Opaque-ish plan handed straight back to `run`. Also surfaced to the UI as a
+/// human-readable summary via `SyncPlanSummary`.
+struct SyncPlan: Sendable {
+    var courseCanvasIDs: [Int]
+    var lines: [Line]
+    var totalNewItems: Int
+    var totalUpdatedItems: Int
+    var totalAssets: Int
+    var estimatedBytes: Int64
+
+    struct Line: Sendable, Identifiable {
+        var id: Int { courseCanvasID }
+        var courseCanvasID: Int
+        var courseName: String
+        var newItems: Int
+        var updatedItems: Int
+        var assetCount: Int
+        var estimatedBytes: Int64
+    }
+}
+
+/// The observable, view-facing projection of a `SyncPlan`.
+struct SyncPlanSummary: Sendable {
+    var courseCount: Int
+    var newItems: Int
+    var updatedItems: Int
+    var assetCount: Int
+    var estimatedBytes: Int64
+    var lines: [SyncPlan.Line]
+
+    init(_ plan: SyncPlan) {
+        courseCount = plan.courseCanvasIDs.count
+        newItems = plan.totalNewItems
+        updatedItems = plan.totalUpdatedItems
+        assetCount = plan.totalAssets
+        estimatedBytes = plan.estimatedBytes
+        lines = plan.lines
+    }
+}
+
+struct SyncRunResult: Sendable {
+    var startedAt: Date
+    var finishedAt: Date
+    var itemsDiscovered: Int
+    var itemsUpdated: Int
+    var bytesDownloaded: Int64
+    var requestCount: Int
+    var failureCount: Int
+    var wasCancelled: Bool
+}
+
+/// Cooperative cancellation flag shared with the engine actor. Reference type so
+/// a copy handed across the actor boundary still cancels the in-flight run.
+final class SyncCancellationToken: @unchecked Sendable {
+    private let flag = OSAllocatedUnfairLock<Bool>(initialState: false)
+    var isCancelled: Bool { flag.withLock { $0 } }
+    func cancel() { flag.withLock { $0 = true } }
+    func reset() { flag.withLock { $0 = false } }
+}
+
+// MARK: - Per-course progress
+
+struct CourseSyncStatus: Sendable, Identifiable {
+    enum Stage: Sendable { case waiting, active, done, failed }
+    var id: Int { courseCanvasID }
+    var courseCanvasID: Int
+    var courseName: String
+    var stage: Stage = .waiting
+    var phase: SyncProgress.Phase?
+    var detail: String = ""
+    var unitsCompleted: Int = 0
+    var unitsTotal: Int = 0
+    var bytesDownloaded: Int64 = 0
+
+    var fraction: Double {
+        unitsTotal > 0 ? min(1, Double(unitsCompleted) / Double(unitsTotal)) : 0
+    }
+}
+
+// MARK: - Coordinator
+
+@MainActor
+@Observable
+final class SyncCoordinator: SyncProgressReporting {
+
+    enum RunState: Equatable {
+        case idle
+        case loadingCourses
+        case planning
+        case running
+        case finished
+        case failed(String)
+    }
+
+    // Published state ---------------------------------------------------------
+    private(set) var runState: RunState = .idle
+    private(set) var phase: SyncProgress.Phase?
+    private(set) var progressFraction: Double = 0
+    private(set) var bytesDownloaded: Int64 = 0
+    private(set) var perCourse: [Int: CourseSyncStatus] = [:]
+    private(set) var discoveredCourses: [DiscoveredCourse] = []
+    private(set) var currentPlan: SyncPlanSummary?
+    private(set) var lastRun: SyncRunResult?
+    private(set) var lastError: String?
+
+    var isRunning: Bool { runState == .running }
+
+    var orderedPerCourse: [CourseSyncStatus] {
+        perCourse.values.sorted { $0.courseName.localizedCaseInsensitiveCompare($1.courseName) == .orderedAscending }
+    }
+
+    // Collaborators ---------------------------------------------------------
+    @ObservationIgnored private var engine: (any SyncEngineProviding)!
+    @ObservationIgnored private var plan: SyncPlan?
+    @ObservationIgnored private var workTask: Task<Void, Never>?
+    @ObservationIgnored private let cancellation = SyncCancellationToken()
+
+    /// The engine needs `self` as its `SyncProgressReporting`, so it is built
+    /// here via a factory rather than injected — this breaks the init cycle.
+    init(engineFactory: (any SyncProgressReporting) -> any SyncEngineProviding) {
+        self.engine = nil
+        self.engine = engineFactory(self)
+    }
+
+    // MARK: Intents
+
+    func loadCourses() {
+        guard workTask == nil else { return }
+        runState = .loadingCourses
+        lastError = nil
+        workTask = Task { [self] in
+            defer { self.workTask = nil }
+            do {
+                let courses = try await engine.discoverCourses()
+                self.discoveredCourses = courses.sorted {
+                    $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+                }
+                self.runState = .idle
+            } catch is CancellationError {
+                self.runState = .idle
+            } catch {
+                self.fail(error)
+            }
+        }
+    }
+
+    func buildPlan(selected: [Int]) {
+        guard workTask == nil, !selected.isEmpty else { return }
+        runState = .planning
+        lastError = nil
+        workTask = Task { [self] in
+            defer { self.workTask = nil }
+            do {
+                let plan = try await engine.plan(courseCanvasIDs: selected)
+                self.plan = plan
+                self.currentPlan = SyncPlanSummary(plan)
+                self.seedPerCourse(from: plan)
+                self.runState = .idle
+            } catch is CancellationError {
+                self.runState = .idle
+            } catch {
+                self.fail(error)
+            }
+        }
+    }
+
+    func startSync() {
+        guard workTask == nil, let plan else { return }
+        cancellation.reset()
+        runState = .running
+        phase = .discovering
+        progressFraction = 0
+        bytesDownloaded = 0
+        lastError = nil
+        workTask = Task { [self, cancellation] in
+            defer { self.workTask = nil }
+            do {
+                let result = try await engine.run(plan: plan, cancellation: cancellation)
+                self.lastRun = result
+                self.phase = .done
+                self.progressFraction = 1
+                self.runState = .finished
+                self.markAllCoursesFinished(cancelled: result.wasCancelled)
+            } catch is CancellationError {
+                self.runState = .idle
+            } catch {
+                self.fail(error)
+            }
+        }
+    }
+
+    /// Discover + plan + run for a single course, skipping the interactive review.
+    func quickSync(courseCanvasIDs: [Int]) {
+        guard workTask == nil, !courseCanvasIDs.isEmpty else { return }
+        cancellation.reset()
+        runState = .planning
+        workTask = Task { [self, cancellation] in
+            defer { self.workTask = nil }
+            do {
+                let plan = try await engine.plan(courseCanvasIDs: courseCanvasIDs)
+                self.plan = plan
+                self.currentPlan = SyncPlanSummary(plan)
+                self.seedPerCourse(from: plan)
+                self.runState = .running
+                self.phase = .fetchingMetadata
+                let result = try await engine.run(plan: plan, cancellation: cancellation)
+                self.lastRun = result
+                self.phase = .done
+                self.progressFraction = 1
+                self.runState = .finished
+                self.markAllCoursesFinished(cancelled: result.wasCancelled)
+            } catch is CancellationError {
+                self.runState = .idle
+            } catch {
+                self.fail(error)
+            }
+        }
+    }
+
+    func cancel() {
+        cancellation.cancel()
+        workTask?.cancel()
+    }
+
+    func reset() {
+        guard workTask == nil else { return }
+        runState = .idle
+        phase = nil
+        progressFraction = 0
+        currentPlan = nil
+        plan = nil
+        perCourse.removeAll()
+        lastError = nil
+    }
+
+    // MARK: SyncProgressReporting
+
+    /// Called by the engine on its own executor; hop to the main actor to mutate
+    /// observable state.
+    nonisolated func report(_ progress: SyncProgress) async {
+        await MainActor.run { self.apply(progress) }
+    }
+
+    // MARK: Private
+
+    private func apply(_ progress: SyncProgress) {
+        phase = progress.phase
+        bytesDownloaded = max(bytesDownloaded, progress.bytesDownloaded)
+
+        if let cid = progress.courseCanvasID {
+            var status = perCourse[cid] ?? CourseSyncStatus(courseCanvasID: cid, courseName: name(for: cid))
+            status.stage = progress.phase == .done ? .done : .active
+            status.phase = progress.phase
+            status.detail = progress.detail
+            status.unitsCompleted = progress.unitsCompleted
+            status.unitsTotal = progress.unitsTotal
+            status.bytesDownloaded = progress.bytesDownloaded
+            perCourse[cid] = status
+        }
+
+        // Aggregate fraction across all courses in the plan.
+        let statuses = perCourse.values
+        if !statuses.isEmpty {
+            progressFraction = statuses.map(\.fraction).reduce(0, +) / Double(statuses.count)
+        }
+    }
+
+    private func seedPerCourse(from plan: SyncPlan) {
+        perCourse = Dictionary(uniqueKeysWithValues: plan.lines.map { line in
+            (line.courseCanvasID,
+             CourseSyncStatus(courseCanvasID: line.courseCanvasID,
+                              courseName: line.courseName,
+                              unitsTotal: line.newItems + line.updatedItems))
+        })
+    }
+
+    private func markAllCoursesFinished(cancelled: Bool) {
+        for key in perCourse.keys {
+            perCourse[key]?.stage = cancelled ? .failed : .done
+        }
+    }
+
+    private func name(for canvasID: Int) -> String {
+        discoveredCourses.first { $0.canvasID == canvasID }?.name
+            ?? currentPlan?.lines.first { $0.courseCanvasID == canvasID }?.courseName
+            ?? "Course \(canvasID)"
+    }
+
+    private func fail(_ error: Error) {
+        let message = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+        lastError = message
+        runState = .failed(message)
+    }
+}

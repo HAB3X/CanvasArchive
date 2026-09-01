@@ -1,0 +1,179 @@
+//
+//  CourseHomeView.swift
+//  CanvasArchiveApp
+//
+//  Per-course shell. The left column mirrors the Canvas course navigation menu,
+//  filtered to the tabs the student actually had (`course.tabs`), and drives a
+//  detail pane. Adaptive: side-by-side on macOS / regular width, a pushable list
+//  on iPhone.
+//
+
+import SwiftUI
+import SwiftData
+import CanvasArchiveCore
+
+// MARK: - Section model
+
+enum CourseSection: String, CaseIterable, Identifiable, Hashable {
+    case home, modules, syllabus, announcements, discussions, assignments, files, pages
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .home: "Home"
+        case .modules: "Modules"
+        case .syllabus: "Syllabus"
+        case .announcements: "Announcements"
+        case .discussions: "Discussions"
+        case .assignments: "Assignments"
+        case .files: "Files"
+        case .pages: "Pages"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .home: "house"
+        case .modules: "square.stack.3d.up"
+        case .syllabus: "doc.text"
+        case .announcements: "megaphone"
+        case .discussions: "bubble.left.and.bubble.right"
+        case .assignments: "square.and.pencil"
+        case .files: "folder"
+        case .pages: "doc.richtext"
+        }
+    }
+
+    /// Canvas `tabs` ids (`/api/v1/courses/:id/tabs`) that map here.
+    var canvasTabIDs: Set<String> {
+        switch self {
+        case .home: ["home"]
+        case .modules: ["modules"]
+        case .syllabus: ["syllabus"]
+        case .announcements: ["announcements"]
+        case .discussions: ["discussions"]
+        case .assignments: ["assignments"]
+        case .files: ["files"]
+        case .pages: ["pages", "wiki"]
+        }
+    }
+}
+
+// MARK: - CourseHomeView
+
+struct CourseHomeView: View {
+    let courseID: PersistentIdentifier
+
+    @Environment(\.modelContext) private var modelContext
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var hSize
+    #endif
+    @State private var selection: CourseSection? = .home
+
+    private var course: Course? {
+        modelContext.model(for: courseID) as? Course
+    }
+
+    var body: some View {
+        Group {
+            if let course {
+                layout(for: course)
+                    .navigationTitle(course.name)
+                    #if os(iOS)
+                    .navigationBarTitleDisplayMode(.inline)
+                    #endif
+            } else {
+                EmptyStateView(title: "Course Unavailable",
+                               message: "This course is no longer in the archive.",
+                               systemImage: "book.closed")
+            }
+        }
+    }
+
+    // MARK: Layout
+
+    @ViewBuilder private func layout(for course: Course) -> some View {
+        let sections = visibleSections(for: course)
+        #if os(iOS)
+        if hSize == .compact {
+            compact(sections: sections, course: course)
+        } else {
+            wide(sections: sections, course: course)
+        }
+        #else
+        wide(sections: sections, course: course)
+        #endif
+    }
+
+    private func wide(sections: [CourseSection], course: Course) -> some View {
+        HStack(spacing: 0) {
+            List(sections, selection: $selection) { section in
+                Label(section.title, systemImage: section.symbol).tag(section)
+            }
+            .listStyle(.sidebar)
+            .frame(minWidth: 180, idealWidth: 210, maxWidth: 260)
+
+            Divider()
+
+            NavigationStack {
+                detail(selection ?? .home, course: course)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func compact(sections: [CourseSection], course: Course) -> some View {
+        List(sections) { section in
+            NavigationLink {
+                detail(section, course: course)
+                    .navigationTitle(section.title)
+            } label: {
+                Label(section.title, systemImage: section.symbol)
+            }
+        }
+    }
+
+    // MARK: Detail routing
+
+    @ViewBuilder private func detail(_ section: CourseSection, course: Course) -> some View {
+        switch section {
+        case .home:
+            courseHome(course)
+        case .modules:
+            ModuleListView(courseCanvasID: course.canvasID)
+        case .syllabus:
+            SyllabusView(courseID: course.persistentModelID)
+        case .announcements:
+            AnnouncementsListView(courseCanvasID: course.canvasID)
+        case .discussions:
+            DiscussionsListView(courseCanvasID: course.canvasID)
+        case .assignments:
+            AssignmentListView(courseCanvasID: course.canvasID)
+        case .files:
+            FilesTreeView(courseCanvasID: course.canvasID)
+        case .pages:
+            PagesListView(courseCanvasID: course.canvasID)
+        }
+    }
+
+    @ViewBuilder private func courseHome(_ course: Course) -> some View {
+        if course.defaultView == "syllabus" {
+            SyllabusView(courseID: course.persistentModelID)
+        } else if let front = course.pages.first(where: { $0.isFrontPage }) {
+            PageDetailView(pageID: front.persistentModelID)
+        } else {
+            ModuleListView(courseCanvasID: course.canvasID)
+        }
+    }
+
+    // MARK: Tab visibility
+
+    private func visibleSections(for course: Course) -> [CourseSection] {
+        guard !course.tabs.isEmpty else { return CourseSection.allCases }   // not yet synced
+        let visibleIDs = Set(course.tabs.filter { !$0.isHidden }.map(\.canvasID))
+        return CourseSection.allCases.filter { section in
+            section == .home || !section.canvasTabIDs.isDisjoint(with: visibleIDs)
+        }
+    }
+}

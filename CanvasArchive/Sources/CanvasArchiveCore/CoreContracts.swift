@@ -1,0 +1,240 @@
+import Foundation
+
+// =============================================================================
+// CoreContracts.swift
+//
+// Stable protocol + value-type surface that the subsystems build against so they
+// can be developed and tested independently. Concrete conformances:
+//
+//   CanvasAPIProviding   -> Networking/CanvasAPIClient.swift
+//   AssetPipelining      -> Assets/AssetPipeline.swift   (actor)
+//   ArchiveLayoutProviding -> Storage/ArchiveLayout.swift
+//   FullTextIndexing     -> Search/FTS5Index.swift
+//   SyncProgressReporting -> provided by the app / CLI
+// =============================================================================
+
+// MARK: - Networking contract
+
+/// A single decoded page plus the pagination cursor pulled from the `Link` header.
+public struct CanvasPage<T: Sendable>: Sendable {
+    public var items: [T]
+    public var nextURL: URL?
+    public var lastURL: URL?
+    public var currentURL: URL
+    public init(items: [T], nextURL: URL?, lastURL: URL?, currentURL: URL) {
+        self.items = items; self.nextURL = nextURL; self.lastURL = lastURL; self.currentURL = currentURL
+    }
+}
+
+/// Observed rate-limit state from Canvas response headers.
+public struct RateLimitSnapshot: Sendable, Equatable {
+    public var remaining: Double?      // X-Rate-Limit-Remaining (bucket units)
+    public var lastRequestCost: Double? // X-Request-Cost
+    public var retryAfter: TimeInterval? // Retry-After (seconds), when 403/429
+    public var observedAt: Date
+    public init(remaining: Double? = nil, lastRequestCost: Double? = nil,
+                retryAfter: TimeInterval? = nil, observedAt: Date = .now) {
+        self.remaining = remaining; self.lastRequestCost = lastRequestCost
+        self.retryAfter = retryAfter; self.observedAt = observedAt
+    }
+}
+
+public enum CanvasAPIError: Error, Sendable {
+    case notAuthenticated
+    case http(status: Int, url: URL, body: String?)
+    case rateLimited(retryAfter: TimeInterval?)
+    case unauthorizedStrippedRedirect          // 401 even after auth header sent
+    case decoding(underlying: String, url: URL)
+    case transport(underlying: String)
+    case cancelled
+}
+
+/// A GET request description resolved against the Canvas API root.
+public struct CanvasRequest: Sendable {
+    public var path: String                       // "courses/123/modules"
+    public var query: [URLQueryItem]              // include[]=, per_page=, etc.
+    public var absoluteURL: URL?                  // set when following a Link header
+    public init(path: String = "", query: [URLQueryItem] = [], absoluteURL: URL? = nil) {
+        self.path = path; self.query = query; self.absoluteURL = absoluteURL
+    }
+    public static func courses() -> CanvasRequest {
+        CanvasRequest(path: "courses", query: [
+            .init(name: "include[]", value: "syllabus_body"),
+            .init(name: "include[]", value: "term"),
+            .init(name: "include[]", value: "course_image"),
+            .init(name: "include[]", value: "public_description"),
+            .init(name: "state[]", value: "available"),
+            .init(name: "state[]", value: "completed"),
+            .init(name: "per_page", value: "100")
+        ])
+    }
+}
+
+public protocol CanvasAPIProviding: Sendable {
+    var environment: CanvasEnvironment { get }
+    var rateLimit: RateLimitSnapshot { get async }
+
+    /// Fetch and decode exactly one page, surfacing the `Link` header cursor.
+    func page<T: Decodable & Sendable>(_ request: CanvasRequest, as type: T.Type) async throws -> CanvasPage<T>
+
+    /// Follow `rel="next"` until exhausted, honoring throttle + backoff between hops.
+    func all<T: Decodable & Sendable>(_ request: CanvasRequest, as type: T.Type) async throws -> [T]
+
+    /// Raw bytes for a JSON/HTML endpoint (used for syllabus, single pages).
+    func data(for request: CanvasRequest) async throws -> (Data, HTTPURLResponse)
+
+    /// Download a Canvas file, stripping `Authorization` on cross-origin (S3/CDN)
+    /// redirects. `into` is the final on-disk destination.
+    func downloadFile(canvasFileID: Int,
+                      downloadURL: URL,
+                      into destination: URL,
+                      expectedETag: String?,
+                      progress: (@Sendable (Double) -> Void)?) async throws -> DownloadedFile
+}
+
+public struct DownloadedFile: Sendable {
+    public var url: URL
+    public var bytes: Int64
+    public var sha256: String
+    public var etag: String?
+    public var mimeType: String?
+    public var followedPresignedRedirect: Bool
+    public init(url: URL, bytes: Int64, sha256: String, etag: String?, mimeType: String?,
+               followedPresignedRedirect: Bool) {
+        self.url = url; self.bytes = bytes; self.sha256 = sha256; self.etag = etag
+        self.mimeType = mimeType; self.followedPresignedRedirect = followedPresignedRedirect
+    }
+}
+
+// MARK: - Storage contract
+
+public protocol ArchiveLayoutProviding: Sendable {
+    /// Absolute root of the archive on disk (inside a security-scoped resource).
+    var root: URL { get }
+
+    func courseDirectory(courseCode: String, canvasID: Int) -> URL
+    func filesDirectory(forCourseDir dir: URL) -> URL
+    func pagesDirectory(forCourseDir dir: URL) -> URL
+    func mediaDirectory(forCourseDir dir: URL) -> URL
+    func htmlDirectory(forCourseDir dir: URL, section: ArchiveHTMLSection) -> URL
+
+    /// Vendored KaTeX/MathJax + viewer chrome, copied once per archive.
+    var vendorDirectory: URL { get }
+    var metadataStoreURL: URL { get }
+    var searchIndexURL: URL { get }
+
+    /// archive-root-relative POSIX path for a URL inside `root`.
+    func relativePath(for url: URL) -> String
+}
+
+public enum ArchiveHTMLSection: String, Sendable {
+    case syllabus, pages, assignments, announcements, discussions
+}
+
+// MARK: - Asset pipeline contract
+
+public enum MediaRewriteOutcome: Sendable, Equatable {
+    case keptRemoteEmbed(url: URL)
+    case localizedVideo(relativePath: String)
+    case placeholderCard(vendor: String, relativePath: String?)
+    case rewrittenAssetLink(relativePath: String)
+    case failed(reason: String)
+}
+
+/// Result of localizing one HTML body: rewritten HTML + everything discovered.
+public struct HTMLLocalizationResult: Sendable {
+    public var html: String
+    public var assetRefs: [DiscoveredAssetRef]
+    public var mediaOutcomes: [MediaRewriteOutcome]
+    public init(html: String, assetRefs: [DiscoveredAssetRef], mediaOutcomes: [MediaRewriteOutcome]) {
+        self.html = html; self.assetRefs = assetRefs; self.mediaOutcomes = mediaOutcomes
+    }
+}
+
+public struct DiscoveredAssetRef: Sendable, Hashable {
+    public enum Kind: String, Sendable { case image, file, stylesheet, script, media, canvasObjectReference }
+    public var kind: Kind
+    public var originalURL: String              // as written in the source HTML
+    public var canvasFileID: Int?              // parsed from /files/:id/... when present
+    public var plannedRelativePath: String     // where the rewriter pointed the tag
+    public init(kind: Kind, originalURL: String, canvasFileID: Int?, plannedRelativePath: String) {
+        self.kind = kind; self.originalURL = originalURL
+        self.canvasFileID = canvasFileID; self.plannedRelativePath = plannedRelativePath
+    }
+}
+
+public protocol AssetPipelining: Sendable {
+    /// Localize one HTML fragment/body. `baseCourseID` resolves relative links.
+    func localize(html: String,
+                  baseCourseID: Int,
+                  destinationHTMLDir: URL,
+                  media: MediaPreferences) async throws -> HTMLLocalizationResult
+
+    /// Download a batch of discovered file references concurrently (bounded).
+    func fetchAssets(_ refs: [DiscoveredAssetRef],
+                     courseID: Int,
+                     into courseDir: URL) async -> [String: Result<DownloadedFile, CanvasAPIError>]
+}
+
+// MARK: - Search contract
+
+public struct SearchHit: Sendable, Identifiable {
+    public var id: String                       // "page:slug" / "assignment:123"
+    public var courseCanvasID: Int
+    public var kind: String                     // "page" | "assignment" | "announcement" | "file" | "moduleItem"
+    public var title: String
+    public var snippet: String                  // FTS5 snippet() with <b> highlights
+    public var rank: Double
+    public var deepLinkPath: String             // archive-relative HTML/asset to open
+    public init(id: String, courseCanvasID: Int, kind: String, title: String,
+                snippet: String, rank: Double, deepLinkPath: String) {
+        self.id = id; self.courseCanvasID = courseCanvasID; self.kind = kind
+        self.title = title; self.snippet = snippet; self.rank = rank; self.deepLinkPath = deepLinkPath
+    }
+}
+
+public struct IndexDocument: Sendable {
+    public var id: String
+    public var courseCanvasID: Int
+    public var kind: String
+    public var title: String
+    public var body: String                     // plain text, HTML already stripped
+    public var deepLinkPath: String
+    public init(id: String, courseCanvasID: Int, kind: String, title: String,
+                body: String, deepLinkPath: String) {
+        self.id = id; self.courseCanvasID = courseCanvasID; self.kind = kind
+        self.title = title; self.body = body; self.deepLinkPath = deepLinkPath
+    }
+}
+
+public protocol FullTextIndexing: Sendable {
+    func upsert(_ documents: [IndexDocument]) async throws
+    func delete(ids: [String]) async throws
+    func search(_ query: String, courseCanvasID: Int?, limit: Int) async throws -> [SearchHit]
+    func rebuild() async throws
+}
+
+// MARK: - Progress reporting
+
+public struct SyncProgress: Sendable {
+    public enum Phase: String, Sendable {
+        case discovering, fetchingMetadata, localizingHTML, downloadingAssets
+        case localizingVideos, indexing, exporting, done
+    }
+    public var phase: Phase
+    public var courseCanvasID: Int?
+    public var unitsCompleted: Int
+    public var unitsTotal: Int
+    public var detail: String
+    public var bytesDownloaded: Int64
+    public init(phase: Phase, courseCanvasID: Int? = nil, unitsCompleted: Int = 0,
+                unitsTotal: Int = 0, detail: String = "", bytesDownloaded: Int64 = 0) {
+        self.phase = phase; self.courseCanvasID = courseCanvasID
+        self.unitsCompleted = unitsCompleted; self.unitsTotal = unitsTotal
+        self.detail = detail; self.bytesDownloaded = bytesDownloaded
+    }
+}
+
+public protocol SyncProgressReporting: Sendable {
+    func report(_ progress: SyncProgress) async
+}

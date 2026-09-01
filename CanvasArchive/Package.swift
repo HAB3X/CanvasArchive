@@ -1,0 +1,46 @@
+// swift-tools-version: 6.0
+import PackageDescription
+
+let package = Package(
+    name: "CanvasArchive",
+    platforms: [
+        // macOS 15 / iOS 18 required by the SwiftData `#Index` and `#Unique`
+        // schema macros used in Models/Models.swift (WWDC24). Primary target is
+        // an Apple-silicon MacBook Pro; iOS is the reduced-capability companion.
+        .macOS(.v15),
+        .iOS(.v18)
+    ],
+    products: [
+        .library(name: "CanvasArchiveCore", targets: ["CanvasArchiveCore"]),
+        .library(name: "CanvasArchiveApp", targets: ["CanvasArchiveApp"])
+    ],
+    targets: [
+        .target(
+            name: "CanvasArchiveCore",
+            resources: [
+                // Bundle KaTeX / MathJax + viewer chrome so localized HTML renders
+                // math with zero network access. Populate this folder from the
+                // pinned versions listed in Resources/vendor/VENDOR.md
+                // (run Resources/vendor/fetch-vendor.sh once at dev time).
+                // Access at runtime via Bundle.module.url(forResource: "vendor", withExtension: nil).
+                .copy("Resources/vendor")
+            ],
+            swiftSettings: [
+                .enableUpcomingFeature("StrictConcurrency"),
+                .swiftLanguageMode(.v6)
+            ]
+        ),
+        .target(
+            name: "CanvasArchiveApp",
+            dependencies: ["CanvasArchiveCore"],
+            swiftSettings: [
+                .enableUpcomingFeature("StrictConcurrency"),
+                .swiftLanguageMode(.v6)
+            ]
+        ),
+        .testTarget(
+            name: "CanvasArchiveCoreTests",
+            dependencies: ["CanvasArchiveCore"]
+        )
+    ]
+)
