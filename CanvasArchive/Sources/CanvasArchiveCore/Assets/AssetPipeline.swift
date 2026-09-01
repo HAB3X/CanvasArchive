@@ -72,7 +72,8 @@ public actor AssetPipeline: AssetPipelining {
 
         let ctx = courseContext(for: destinationHTMLDir)
         let host = api.environment.baseURL.host
-        let resolver = CanvasReferenceResolver(canvasHost: host, baseCourseID: baseCourseID)
+        let resolver = CanvasReferenceResolver(canvasHost: host, baseCourseID: baseCourseID,
+                                               remoteAssetPolicy: media.images)
         let prefix = ctx.depthWithinCourse > 0
             ? String(repeating: "../", count: ctx.depthWithinCourse)
             : ""
@@ -386,7 +387,15 @@ public actor AssetPipeline: AssetPipelining {
             // `originalURL` here (the Canvas API endpoint the link's
             // `data-api-endpoint` carries) would overwrite it with raw JSON.
             if ref.kind == .internalDocumentLink { continue }
-            guard ref.canvasFileID != nil || isHTTPOnCanvasHost(ref.originalURL) else { continue }
+            // A Canvas file id, an http(s) URL on the Canvas host, OR any
+            // http(s) URL the reference resolver already decided to localise
+            // (remote `<img>` on an Instructure S3 bucket / CloudFront, or any
+            // host under the `.localizeAll` policy) — the resolver is the
+            // policy authority, so trust a planned path it handed back.
+            let fetchable = ref.canvasFileID != nil
+                || isHTTPOnCanvasHost(ref.originalURL)
+                || (ref.originalURL.hasPrefix("http") && !ref.plannedRelativePath.isEmpty)
+            guard fetchable else { continue }
             let key = ref.canvasFileID.map { "file:\($0)" } ?? "url:\(ref.originalURL)"
             if byKey[key] != nil {
                 byKey[key]?.originalURLs.append(ref.originalURL)
@@ -440,10 +449,8 @@ public actor AssetPipeline: AssetPipelining {
                                                       expectedETag: nil,
                                                       progress: nil)
                 return .success(file)
-            } else {
-                guard let url = absoluteCanvasURL(ref.originalURL) else {
-                    return .failure(.transport(underlying: "not fetchable: \(ref.originalURL)"))
-                }
+            } else if let url = absoluteCanvasURL(ref.originalURL) {
+                // Same Canvas host — authenticated GET.
                 let (data, response) = try await api.data(for: CanvasRequest(absoluteURL: url))
                 try data.write(to: dest, options: .atomic)
                 let sha = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
@@ -454,6 +461,23 @@ public actor AssetPipeline: AssetPipelining {
                     etag: response.value(forHTTPHeaderField: "ETag"),
                     mimeType: response.value(forHTTPHeaderField: "Content-Type") ?? response.mimeType,
                     followedPresignedRedirect: false))
+            } else if ref.originalURL.hasPrefix("http"), let url = URL(string: ref.originalURL) {
+                // Non-Canvas asset host (Instructure S3 bucket, CloudFront,
+                // inst-fs) — the reference resolver already applied the
+                // localisation policy. Fetch with NO `Authorization` header;
+                // a Canvas bearer makes S3 reject the request.
+                let (data, response) = try await api.fetchRemoteAsset(url)
+                try data.write(to: dest, options: .atomic)
+                let sha = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+                return .success(DownloadedFile(
+                    url: dest,
+                    bytes: Int64(data.count),
+                    sha256: sha,
+                    etag: response.value(forHTTPHeaderField: "ETag"),
+                    mimeType: response.value(forHTTPHeaderField: "Content-Type") ?? response.mimeType,
+                    followedPresignedRedirect: false))
+            } else {
+                return .failure(.transport(underlying: "not fetchable: \(ref.originalURL)"))
             }
         } catch let error as CanvasAPIError {
             return .failure(error)

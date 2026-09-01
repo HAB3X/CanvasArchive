@@ -71,6 +71,24 @@ public protocol PathPlanning: Sendable {
     func announcement(id: Int, slug: String?) -> String
     func discussion(id: Int, slug: String?) -> String
     func moduleItem(id: Int) -> String
+    /// Course-relative path for an asset fetched from a non-Canvas host
+    /// (S3 / CloudFront / inst-fs). Deterministic per URL so repeated bodies
+    /// dedupe to the same file.
+    func remoteAsset(url: String) -> String
+}
+
+public extension PathPlanning {
+    /// `assets/<url-hash>[.ext]` — hash keeps it collision-free and stable;
+    /// the extension (when the URL path carries a usable one) lets the viewer
+    /// route the file. A missing extension is filled in post-download from the
+    /// response `Content-Type`.
+    func remoteAsset(url: String) -> String {
+        let hash = ContentHasher.signature(url).prefix(20)
+        let ext = URL(string: url)?.pathExtension.lowercased() ?? ""
+        let safe = (!ext.isEmpty && ext.count <= 5 && ext.allSatisfy { $0.isLetter || $0.isNumber })
+            ? ".\(ext)" : ""
+        return "assets/\(hash)\(safe)"
+    }
 }
 
 // MARK: - DefaultPathPlanner
@@ -192,11 +210,17 @@ public struct CanvasReferenceResolver: Sendable {
     public let canvasHost: String?
     public let baseCourseID: Int
     public let planner: any PathPlanning
+    /// Policy for `<img>` / `<source>` assets on a non-Canvas host.
+    public let remoteAssetPolicy: ImageStrategy
 
-    public init(canvasHost: String?, baseCourseID: Int, planner: any PathPlanning = DefaultPathPlanner()) {
+    public init(canvasHost: String?,
+                baseCourseID: Int,
+                planner: any PathPlanning = DefaultPathPlanner(),
+                remoteAssetPolicy: ImageStrategy = .localizeCanvasAndKnownCDNs) {
         self.canvasHost = canvasHost?.lowercased()
         self.baseCourseID = baseCourseID
         self.planner = planner
+        self.remoteAssetPolicy = remoteAssetPolicy
     }
 
     /// The outcome of resolving one reference.
@@ -232,7 +256,7 @@ public struct CanvasReferenceResolver: Sendable {
         // Absolute / protocol-relative URLs ----------------------------------
         if let comps = URLComponents(string: value), let host = comps.host {
             guard isCanvasHost(host) else {
-                return Resolution(isInternal: false, ref: nil, rewrittenTarget: nil)
+                return remoteAssetResolution(value, host: host, tag: tag, attr: attr)
             }
             let path = comps.percentEncodedPath
             let query = comps.percentEncodedQuery
@@ -244,7 +268,7 @@ public struct CanvasReferenceResolver: Sendable {
             if let slash = stripped.firstIndex(of: "/") {
                 let host = String(stripped[..<slash])
                 guard isCanvasHost(host) else {
-                    return Resolution(isInternal: false, ref: nil, rewrittenTarget: nil)
+                    return remoteAssetResolution("https:" + value, host: host, tag: tag, attr: attr)
                 }
                 let remainder = String(stripped[slash...])
                 let (p, q) = splitQuery(remainder)
@@ -266,6 +290,42 @@ public struct CanvasReferenceResolver: Sendable {
             return resolvePath(p, query: q, original: value, tag: tag, attr: attr)
         }
         return nil
+    }
+
+    /// `true` when a rewritten reference in this position is an image
+    /// (drives `.image` vs `.file` on the discovered ref).
+    func isImageContext(tag: String, attr: String) -> Bool {
+        tag == "img" || tag == "source" || attr == "poster" || attr == "srcset"
+    }
+
+    // MARK: - Non-Canvas asset hosts (S3 / CloudFront / inst-fs)
+
+    /// Decide whether a fully-formed URL on a host we don't own should still be
+    /// pulled into the archive, per `remoteAssetPolicy`. Canvas RCE bodies
+    /// routinely embed `<img src>` straight at an upload bucket or CDN.
+    private func remoteAssetResolution(_ value: String, host: String,
+                                       tag: String, attr: String) -> Resolution {
+        let image = isImageContext(tag: tag, attr: attr)
+        let media = tag == "video" || tag == "audio"
+        let wanted: Bool
+        switch remoteAssetPolicy {
+        case .keepRemote:
+            wanted = false
+        case .localizeAll:
+            wanted = image || media
+        case .localizeCanvasAndKnownCDNs:
+            wanted = (image || media) && CanvasAssetHosts.isDownloadableAssetHost(host)
+        }
+        guard wanted else {
+            return Resolution(isInternal: false, ref: nil, rewrittenTarget: nil)
+        }
+        let planned = planner.remoteAsset(url: value)
+        return Resolution(
+            isInternal: false,
+            ref: DiscoveredAssetRef(kind: image ? .image : .media,
+                                    originalURL: value, canvasFileID: nil,
+                                    plannedRelativePath: planned),
+            rewrittenTarget: planned)
     }
 
     // MARK: - $TOKEN$ forms
@@ -342,7 +402,7 @@ public struct CanvasReferenceResolver: Sendable {
         // /files/:id[/download|/preview]
         if let idx = segs.firstIndex(of: "files"), idx + 1 < segs.count, let id = Int(segs[idx + 1]) {
             let planned = planner.file(id: id, displayName: nil, folderPath: nil)
-            let kind: DiscoveredAssetRef.Kind = (tag == "img" || attr == "poster") ? .image : .file
+            let kind: DiscoveredAssetRef.Kind = isImageContext(tag: tag, attr: attr) ? .image : .file
             return Resolution(
                 isInternal: true,
                 ref: DiscoveredAssetRef(kind: kind, originalURL: original,
@@ -380,7 +440,7 @@ public struct CanvasReferenceResolver: Sendable {
             case "files":
                 if let id = tail.first.flatMap(Int.init) {
                     let planned = planner.file(id: id, displayName: nil, folderPath: nil)
-                    let kind: DiscoveredAssetRef.Kind = (tag == "img" || attr == "poster") ? .image : .file
+                    let kind: DiscoveredAssetRef.Kind = isImageContext(tag: tag, attr: attr) ? .image : .file
                     return Resolution(
                         isInternal: true,
                         ref: DiscoveredAssetRef(kind: kind, originalURL: original,

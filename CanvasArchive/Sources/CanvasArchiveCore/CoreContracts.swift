@@ -90,6 +90,37 @@ public protocol CanvasAPIProviding: Sendable {
                       into destination: URL,
                       expectedETag: String?,
                       progress: (@Sendable (Double) -> Void)?) async throws -> DownloadedFile
+
+    /// Unauthenticated GET for a public / pre-signed asset URL — an
+    /// `<img src>` a Canvas body points straight at an Instructure S3 bucket
+    /// or CloudFront distribution. Sends NO `Authorization` header (a Canvas
+    /// bearer token makes S3 answer `400 SignatureDoesNotMatch`). Redirects
+    /// are followed normally. Has a default implementation.
+    func fetchRemoteAsset(_ url: URL) async throws -> (Data, HTTPURLResponse)
+}
+
+public extension CanvasAPIProviding {
+    func fetchRemoteAsset(_ url: URL) async throws -> (Data, HTTPURLResponse) {
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.setValue("*/*", forHTTPHeaderField: "Accept")
+        let data: Data
+        let resp: URLResponse
+        do {
+            (data, resp) = try await URLSession.shared.data(for: req)
+        } catch let e as URLError where e.code == .cancelled {
+            throw CanvasAPIError.cancelled
+        } catch {
+            throw CanvasAPIError.transport(underlying: error.localizedDescription)
+        }
+        guard let http = resp as? HTTPURLResponse else {
+            throw CanvasAPIError.transport(underlying: "non-HTTP response for \(url.absoluteString)")
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            throw CanvasAPIError.http(status: http.statusCode, url: url, body: nil)
+        }
+        return (data, http)
+    }
 }
 
 public struct DownloadedFile: Sendable {
