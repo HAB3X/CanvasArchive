@@ -155,11 +155,15 @@ struct DashboardView: View {
     /// stays put no matter what the course list does — deleting the course that
     /// is mid-download no longer makes the whole download UI vanish.
     @ViewBuilder private var globalSyncBar: some View {
-        if let coord = env.sync, coord.isRunning {
+        if let coord = env.sync, coord.isRunning || coord.queuedCourseCount > 0 {
             VStack(spacing: 4) {
                 HStack(spacing: Spacing.s) {
                     Text(coord.phase?.label ?? "Syncing…")
                         .font(.caption.weight(.medium))
+                    if coord.queuedCourseCount > 0 {
+                        Text("+\(coord.queuedCourseCount) queued")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     Spacer()
                     Text("\(Int((coord.progressFraction * 100).rounded()))%")
                         .font(.caption.monospacedDigit())
@@ -167,8 +171,8 @@ struct DashboardView: View {
                         Text("· \(Format.bytes(coord.bytesDownloaded))")
                             .font(.caption).foregroundStyle(.secondary)
                     }
-                    Button("Details") {
-                        NotificationCenter.default.post(name: .requestSync, object: nil)
+                    Button("Queue") {
+                        NotificationCenter.default.post(name: .requestDownloadQueue, object: nil)
                     }
                     .buttonStyle(.borderless).font(.caption)
                 }

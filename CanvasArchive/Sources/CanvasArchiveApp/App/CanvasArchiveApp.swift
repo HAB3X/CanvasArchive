@@ -46,6 +46,9 @@ struct CanvasArchiveApp: App {
                 Button("Quick Open…") { NotificationCenter.default.post(name: .requestQuickOpen, object: nil) }
                     .keyboardShortcut("k", modifiers: [.command])
                     .disabled(!env.isArchiveOpen)
+                Button("Download Queue") { NotificationCenter.default.post(name: .requestDownloadQueue, object: nil) }
+                    .keyboardShortcut("d", modifiers: [.command, .shift])
+                    .disabled(!env.isArchiveOpen)
             }
         }
         #endif
