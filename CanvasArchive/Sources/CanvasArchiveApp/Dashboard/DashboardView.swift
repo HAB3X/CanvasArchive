@@ -44,7 +44,7 @@ struct DashboardView: View {
     private enum Layout: String, CaseIterable { case grid, list }
     private var layout: Layout { Layout(rawValue: layoutRaw) ?? .grid }
 
-    private let columns = [GridItem(.adaptive(minimum: 260, maximum: 360), spacing: Spacing.l, alignment: .top)]
+    private let columns = [GridItem(.adaptive(minimum: 240, maximum: 340), spacing: Spacing.l, alignment: .top)]
 
     @AppStorage("dashboard.upcomingExpanded") private var upcomingExpanded = true
 
@@ -243,7 +243,12 @@ struct DashboardView: View {
                     if !isSelecting { addMoreCoursesCard }
                 }
                 .padding(Spacing.l)
+                // Pin the grid to the visible width and clip anything that
+                // would otherwise draw under the sidebar / past the right edge.
+                .frame(maxWidth: .infinity)
             }
+            .scrollClipDisabled(false)
+            .clipped()
         case .list:
             List {
                 ForEach(filteredCourses) { course in
