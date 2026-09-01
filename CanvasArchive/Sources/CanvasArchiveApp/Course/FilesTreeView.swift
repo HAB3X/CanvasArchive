@@ -119,6 +119,8 @@ struct FileFolderView: View {
     @AppStorage("files.sortMode") private var sortRaw = FileSortMode.name.rawValue
     @State private var activeKinds: Set<FileKind> = []
     @State private var selectedFileID: PersistentIdentifier?
+    @State private var saveOutcome: FolderSaveOutcome?
+    @State private var isSavingFolder = false
 
     private var sortMode: FileSortMode { FileSortMode(rawValue: sortRaw) ?? .name }
 
@@ -189,7 +191,25 @@ struct FileFolderView: View {
             }
         }
         .navigationTitle(title)
-        .toolbar { sortMenu }
+        .toolbar {
+            sortMenu
+            saveFolderButton
+        }
+        .alert(saveOutcome?.alertTitle ?? "Save Folder",
+               isPresented: Binding(get: { saveOutcome != nil },
+                                    set: { if !$0 { saveOutcome = nil } })) {
+            #if os(macOS)
+            if let dest = saveOutcome?.destination {
+                Button("Show in Finder") {
+                    PlatformBridge.revealInFileBrowser(dest)
+                    saveOutcome = nil
+                }
+            }
+            #endif
+            Button("OK", role: .cancel) { saveOutcome = nil }
+        } message: {
+            Text(saveOutcome?.message ?? "")
+        }
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -310,6 +330,93 @@ struct FileFolderView: View {
         }
     }
 
+    // MARK: Save folder to Downloads
+
+    @ToolbarContentBuilder private var saveFolderButton: some ToolbarContent {
+        ToolbarItem(placement: .automatic) {
+            Button {
+                saveFolderToDownloads()
+            } label: {
+                Label("Save Folder to Downloads", systemImage: "square.and.arrow.down.on.square")
+            }
+            .disabled(isSavingFolder || descendantFiles.isEmpty)
+            .help("Copy every downloaded file in this folder (including sub-folders) into ~/Downloads/\(title)/")
+        }
+    }
+
+    /// Every downloaded, on-disk file at or below this folder level.
+    private var descendantFiles: [FileNode] {
+        var out: [FileNode] = []
+        func walk(_ level: [FileNode]) {
+            for node in level {
+                if node.isFolder {
+                    walk(nodes.filter { $0.parentCanvasID == node.canvasID })
+                } else {
+                    out.append(node)
+                }
+            }
+        }
+        walk(children)
+        return out
+    }
+
+    private func saveFolderToDownloads() {
+        isSavingFolder = true
+        defer { isSavingFolder = false }
+
+        let fm = FileManager.default
+        let sources: [URL] = descendantFiles.compactMap { node in
+            guard node.asset?.downloadState == .complete,
+                  let rel = node.asset?.relativePath,
+                  let url = env.url(forRelativePath: rel),
+                  fm.fileExists(atPath: url.path) else { return nil }
+            return url
+        }
+
+        guard let downloads = try? fm.url(for: .downloadsDirectory, in: .userDomainMask,
+                                          appropriateFor: nil, create: true) else {
+            saveOutcome = FolderSaveOutcome(copied: 0, skipped: 0, total: sources.count,
+                                            destination: nil, failed: true)
+            return
+        }
+
+        let safeName = title.replacingOccurrences(of: "/", with: "-")
+        let destDir = downloads.appendingPathComponent(safeName.isEmpty ? "Files" : safeName,
+                                                       isDirectory: true)
+        try? fm.createDirectory(at: destDir, withIntermediateDirectories: true)
+
+        var copied = 0
+        var skipped = 0
+        for src in sources {
+            let srcSize = (try? src.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? -1
+            var candidate = destDir.appendingPathComponent(src.lastPathComponent)
+
+            // De-duplicate: an identical (same name + size) file already there
+            // counts as done; a name clash with different bytes is uniqued.
+            if fm.fileExists(atPath: candidate.path) {
+                let existingSize = (try? candidate.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? -2
+                if existingSize == srcSize {
+                    skipped += 1
+                    continue
+                }
+                let ext = src.pathExtension
+                let stem = src.deletingPathExtension().lastPathComponent
+                var n = 2
+                repeat {
+                    let name = ext.isEmpty ? "\(stem) \(n)" : "\(stem) \(n).\(ext)"
+                    candidate = destDir.appendingPathComponent(name)
+                    n += 1
+                } while fm.fileExists(atPath: candidate.path)
+            }
+
+            do { try fm.copyItem(at: src, to: candidate); copied += 1 }
+            catch { /* skip unreadable file, keep going */ }
+        }
+
+        saveOutcome = FolderSaveOutcome(copied: copied, skipped: skipped, total: sources.count,
+                                        destination: destDir, failed: false)
+    }
+
     // MARK: Kind filter chips
 
     private var kindFilterBar: some View {
@@ -332,6 +439,32 @@ struct FileFolderView: View {
             .padding(.horizontal, Spacing.l)
             .padding(.vertical, Spacing.s)
         }
+    }
+}
+
+// MARK: - Save-folder result
+
+struct FolderSaveOutcome: Identifiable {
+    let id = UUID()
+    let copied: Int
+    let skipped: Int
+    let total: Int
+    let destination: URL?
+    let failed: Bool
+
+    var alertTitle: String {
+        failed ? "Couldn't Save Folder" : "Saved to Downloads"
+    }
+
+    var message: String {
+        if failed {
+            return "The Downloads folder isn't writable. Grant Downloads access in the app's settings and try again."
+        }
+        if total == 0 { return "This folder has no downloaded files yet." }
+        var parts = ["Copied \(copied) of \(total) file\(total == 1 ? "" : "s")"]
+        if skipped > 0 { parts.append("\(skipped) already there") }
+        if let dest = destination { parts.append("→ \(dest.lastPathComponent)/") }
+        return parts.joined(separator: " · ")
     }
 }
 
