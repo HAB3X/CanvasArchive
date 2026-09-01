@@ -9,10 +9,13 @@
 //
 
 import SwiftUI
+import SwiftData
+import CanvasArchiveCore
 
 struct DownloadQueueView: View {
     @Environment(AppEnvironment.self) private var env
     @Environment(\.dismiss) private var dismiss
+    @Query(sort: \Course.name) private var courses: [Course]
 
     private var coord: SyncCoordinator? { env.sync }
 
@@ -33,6 +36,14 @@ struct DownloadQueueView: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        coord?.syncAll(courseCanvasIDs: courses.map(\.canvasID))
+                    } label: {
+                        Label("Queue All Courses", systemImage: "arrow.down.circle.fill")
+                    }
+                    .disabled(courses.isEmpty || coord == nil || !env.isAuthenticated)
+                }
                 if coord?.isRunning == true || (coord?.queuedCourseCount ?? 0) > 0 {
                     ToolbarItem(placement: .destructiveAction) {
                         Button("Cancel All", role: .destructive) { coord?.cancel() }

@@ -234,7 +234,7 @@ public struct CanvasReferenceResolver: Sendable {
     public init(canvasHost: String?,
                 baseCourseID: Int,
                 planner: any PathPlanning = DefaultPathPlanner(),
-                remoteAssetPolicy: ImageStrategy = .localizeCanvasAndKnownCDNs,
+                remoteAssetPolicy: ImageStrategy = .localizeAll,
                 fileIndex: [Int: FileNameHint] = [:]) {
         self.canvasHost = canvasHost?.lowercased()
         self.baseCourseID = baseCourseID

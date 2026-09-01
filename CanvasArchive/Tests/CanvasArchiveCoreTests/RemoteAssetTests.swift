@@ -52,15 +52,21 @@ struct RemoteAssetTests {
         #expect(res?.rewrittenTarget == nil)
     }
 
-    @Test("localizeAll policy pulls an <img> from an arbitrary host; default policy does not")
-    func localizeAllPolicy() {
+    @Test("default policy now pulls an <img> from any host; keepRemote is the opt-out")
+    func imageLocalizationDefaults() {
         let raw = "https://cdn.example.com/lecture/fig1.png"
-        let dflt = CanvasReferenceResolver(canvasHost: "lms.griffith.edu.au", baseCourseID: 1)
-        #expect(dflt.resolve(rawValue: raw, tag: "img", attr: "src")?.ref == nil)
 
-        let all = CanvasReferenceResolver(canvasHost: "lms.griffith.edu.au", baseCourseID: 1,
-                                         remoteAssetPolicy: .localizeAll)
-        #expect(all.resolve(rawValue: raw, tag: "img", attr: "src")?.ref?.kind == .image)
+        // Default is .localizeAll — an offline archive should render every image.
+        let dflt = CanvasReferenceResolver(canvasHost: "lms.griffith.edu.au", baseCourseID: 1)
+        #expect(dflt.resolve(rawValue: raw, tag: "img", attr: "src")?.ref?.kind == .image)
+
+        // .keepRemote leaves it untouched.
+        let keep = CanvasReferenceResolver(canvasHost: "lms.griffith.edu.au", baseCourseID: 1,
+                                           remoteAssetPolicy: .keepRemote)
+        #expect(keep.resolve(rawValue: raw, tag: "img", attr: "src")?.ref == nil)
+
+        // A plain <a> link on a non-asset host is still left alone regardless.
+        #expect(dflt.resolve(rawValue: "https://en.wikipedia.org/wiki/Beta", tag: "a", attr: "href")?.ref == nil)
     }
 
     @Test("A non-Canvas host that is not an asset host still leaves plain links alone")

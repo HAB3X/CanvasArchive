@@ -365,12 +365,13 @@ struct SyncSheet: View {
                 Button {
                     let all = mergedCourses.map(\.canvasID)
                     selected = Set(all)
-                    coord.quickSync(courseCanvasIDs: all)
+                    coord.syncAll(courseCanvasIDs: all)
+                    NotificationCenter.default.post(name: .requestDownloadQueue, object: nil)
                 } label: {
-                    Label("Sync & Download All", systemImage: "arrow.down.circle.fill")
+                    Label("Queue All Courses (\(mergedCourses.count))", systemImage: "arrow.down.circle.fill")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.borderedProminent)
                 .disabled(mergedCourses.isEmpty || !env.isAuthenticated)
             }
             .padding()

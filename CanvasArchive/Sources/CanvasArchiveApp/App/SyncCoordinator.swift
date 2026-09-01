@@ -331,6 +331,17 @@ final class SyncCoordinator: SyncProgressReporting {
         }
     }
 
+    /// Put every given course on the download list as its own entry: the first
+    /// starts now (when idle), the rest queue behind it and run one at a time.
+    /// Order preserved; already-queued / already-running courses are skipped.
+    func syncAll(courseCanvasIDs: [Int]) {
+        for id in courseCanvasIDs {
+            if pendingCourseIDs.contains(id) { continue }
+            if perCourse[id]?.stage == .active { continue }
+            quickSync(courseCanvasIDs: [id])
+        }
+    }
+
     /// Start the next queued course now that the previous run has ended —
     /// one at a time, so the queue order the user set is honored.
     private func drainPending() {

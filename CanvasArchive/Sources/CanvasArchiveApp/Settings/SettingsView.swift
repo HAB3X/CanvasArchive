@@ -367,6 +367,18 @@ struct MediaPreferencesControls: View {
             Text("Placeholder card + shortcut").tag(ExternalToolStrategy.placeholderCard)
             Text("Placeholder card only").tag(ExternalToolStrategy.placeholderOnly)
         }
+
+        Picker("Images in pages", selection: $prefs.images) {
+            Text("Download from any site").tag(ImageStrategy.localizeAll)
+            Text("Canvas + known CDNs only").tag(ImageStrategy.localizeCanvasAndKnownCDNs)
+            Text("Keep remote (don't download)").tag(ImageStrategy.keepRemote)
+        }
+        .help("\"Download from any site\" pulls every embedded image into the archive so pages render fully offline. \"Keep remote\" leaves image URLs as-is — they only load while online.")
+
+        Picker("Canvas Studio video", selection: $prefs.canvasStudio) {
+            Text("Download when the owner allows it").tag(StudioStrategy.downloadWhenPermitted)
+            Text("Embed / link only").tag(StudioStrategy.embedOnly)
+        }
     }
 }
 

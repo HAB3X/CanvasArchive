@@ -134,7 +134,7 @@ public struct MediaPreferences: Codable, Sendable, Hashable {
                 downloadCanvasMediaComments: Bool,
                 ytdlpHelperPath: String?,
                 keepSupersededRevisions: Bool,
-                images: ImageStrategy = .localizeCanvasAndKnownCDNs,
+                images: ImageStrategy = .localizeAll,
                 canvasStudio: StudioStrategy = .downloadWhenPermitted) {
         self.youtube = youtube
         self.externalTools = externalTools
@@ -153,7 +153,7 @@ public struct MediaPreferences: Codable, Sendable, Hashable {
         downloadCanvasMediaComments: true,
         ytdlpHelperPath: nil,
         keepSupersededRevisions: true,
-        images: .localizeCanvasAndKnownCDNs,
+        images: .localizeAll,
         canvasStudio: .downloadWhenPermitted
     )
 
