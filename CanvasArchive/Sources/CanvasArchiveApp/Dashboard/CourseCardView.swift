@@ -237,7 +237,7 @@ struct CourseCardView: View {
             } label: {
                 Label("Sync This Course", systemImage: "arrow.triangle.2.circlepath")
             }
-            .disabled(env.sync == nil || env.sync?.isRunning == true)
+            .disabled(env.sync == nil)
 
             Button {
                 showMediaOverride = true
@@ -279,7 +279,6 @@ struct CourseCardView: View {
             } label: {
                 Label("Redownload (Start Fresh)…", systemImage: "arrow.clockwise")
             }
-            .disabled(env.sync?.isRunning == true)
 
             Button(role: .destructive) {
                 showDeleteConfirm = true

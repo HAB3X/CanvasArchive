@@ -270,7 +270,7 @@ struct DashboardView: View {
                     .font(.callout).foregroundStyle(.secondary)
                 Spacer()
                 Button("Redownload…") { showBulkRedownloadConfirm = true }
-                    .disabled(selectedCourseIDs.isEmpty || env.sync?.isRunning == true)
+                    .disabled(selectedCourseIDs.isEmpty)
                 Button("Delete…", role: .destructive) { showBulkDeleteConfirm = true }
                     .disabled(selectedCourseIDs.isEmpty)
             }

@@ -113,6 +113,7 @@ extension Notification.Name {
     /// Posted by the Cmd+K menu command; observed by `RootView` to present
     /// the quick-open course jumper.
     static let requestQuickOpen = Notification.Name("app.canvasarchive.requestQuickOpen")
+    static let requestDownloadQueue = Notification.Name("app.canvasarchive.requestDownloadQueue")
 }
 
 #if os(macOS)

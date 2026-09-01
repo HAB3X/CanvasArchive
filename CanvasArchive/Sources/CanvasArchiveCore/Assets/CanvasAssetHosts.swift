@@ -33,6 +33,19 @@ public enum CanvasAssetHosts {
         // (e.g. du11hjcvx0uqb.cloudfront.net).
         if h.hasSuffix(".cloudfront.net") { return true }
 
+        // Canvas' per-tenant user-content domain — where the RCE serves pasted
+        // images and inline attachments (`ENV.files_domain`, e.g.
+        // `cluster200.canvas-user-content.com`). This is the common case for a
+        // decorative `<img>` in a page body and was the gap behind "the image
+        // shows as a broken box but the sync log has no failure".
+        if h == "canvas-user-content.com" || h.hasSuffix(".canvas-user-content.com") { return true }
+
+        // Instructure cloud gateway (rich-content service, LTI asset hosts).
+        if h == "inscloudgate.net" || h.hasSuffix(".inscloudgate.net") { return true }
+
+        // Any Instructure-operated S3 bucket, however the region/name is spelled.
+        if h.hasSuffix(".amazonaws.com") && (h.contains("instructure") || h.contains("canvas")) { return true }
+
         // inst-fs (Instructure File Service) nodes.
         if h.hasSuffix(".inscloud.net") || h.hasPrefix("inst-fs-") { return true }
 

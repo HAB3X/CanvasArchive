@@ -234,7 +234,7 @@ final class SyncCoordinator: SyncProgressReporting {
         bytesDownloaded = 0
         lastError = nil
         workTask = Task { [self, cancellation] in
-            defer { self.workTask = nil }
+            defer { self.workTask = nil; self.drainPending() }
             do {
                 let result = try await engine.run(plan: plan, cancellation: cancellation)
                 self.lastRun = result
@@ -250,9 +250,53 @@ final class SyncCoordinator: SyncProgressReporting {
         }
     }
 
-    /// Discover + plan + run for a single course, skipping the interactive review.
+    /// Ordered download queue. Courses asked for while a run is already in
+    /// flight land here (deduplicated, order preserved) and start — one course
+    /// at a time — the moment the current run ends. The user can reorder or
+    /// drop entries before they run.
+    @ObservationIgnored private var pendingCourseIDs: [Int] = []
+    /// View-facing snapshot of the queue (id + resolved name), in run order.
+    private(set) var queuedCourses: [CourseSyncStatus] = []
+    var queuedCourseCount: Int { pendingCourseIDs.count }
+
+    private func publishQueue() {
+        queuedCourses = pendingCourseIDs.map {
+            CourseSyncStatus(courseCanvasID: $0, courseName: name(for: $0), stage: .waiting)
+        }
+    }
+
+    /// Reorder a queued course (drag-and-drop from the queue list).
+    func moveQueued(fromOffsets: IndexSet, toOffset: Int) {
+        pendingCourseIDs.move(fromOffsets: fromOffsets, toOffset: toOffset)
+        publishQueue()
+    }
+
+    /// Drop a course from the queue before it runs.
+    func removeQueued(_ courseCanvasID: Int) {
+        pendingCourseIDs.removeAll { $0 == courseCanvasID }
+        perCourse[courseCanvasID] = nil
+        publishQueue()
+    }
+
+    /// Discover + plan + run for the given courses, skipping the interactive
+    /// review. When idle, the whole batch runs now (courses fan out inside one
+    /// engine run). When a run is already active, the courses are appended to
+    /// the queue and run one at a time as it drains.
     func quickSync(courseCanvasIDs: [Int]) {
-        guard workTask == nil, !courseCanvasIDs.isEmpty else { return }
+        let ids = courseCanvasIDs
+        guard !ids.isEmpty else { return }
+
+        if workTask != nil {
+            for id in ids where !pendingCourseIDs.contains(id) {
+                pendingCourseIDs.append(id)
+                if perCourse[id] == nil {
+                    perCourse[id] = CourseSyncStatus(courseCanvasID: id, courseName: name(for: id), stage: .waiting)
+                }
+            }
+            publishQueue()
+            return
+        }
+
         cancellation.reset()
         // Straight into the running view — no silent "planning" gap. Building
         // the plan is itself a full course crawl (can take a minute on a slow
@@ -265,7 +309,7 @@ final class SyncCoordinator: SyncProgressReporting {
         lastError = nil
         seedPerCourse(fromIDs: courseCanvasIDs)
         workTask = Task { [self, cancellation] in
-            defer { self.workTask = nil }
+            defer { self.workTask = nil; self.drainPending() }
             do {
                 self.phase = .fetchingMetadata
                 let plan = try await engine.plan(courseCanvasIDs: courseCanvasIDs)
@@ -287,7 +331,18 @@ final class SyncCoordinator: SyncProgressReporting {
         }
     }
 
+    /// Start the next queued course now that the previous run has ended —
+    /// one at a time, so the queue order the user set is honored.
+    private func drainPending() {
+        guard workTask == nil, !pendingCourseIDs.isEmpty else { return }
+        let next = pendingCourseIDs.removeFirst()
+        publishQueue()
+        quickSync(courseCanvasIDs: [next])
+    }
+
     func cancel() {
+        pendingCourseIDs.removeAll()
+        publishQueue()
         cancellation.cancel()
         workTask?.cancel()
     }
@@ -319,6 +374,8 @@ final class SyncCoordinator: SyncProgressReporting {
         currentPlan = nil
         plan = nil
         perCourse.removeAll()
+        pendingCourseIDs.removeAll()
+        publishQueue()
         lastError = nil
     }
 

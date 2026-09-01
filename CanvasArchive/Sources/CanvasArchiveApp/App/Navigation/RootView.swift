@@ -55,6 +55,7 @@ struct LoadedRootView: View {
     @State private var showSync = false
     @State private var showSettings = false
     @State private var showQuickOpen = false
+    @State private var showQueue = false
 
     @AppStorage("sync.autoSync") private var autoSyncEnabled = false
     @Query(sort: \Course.name) private var allCourses: [Course]
@@ -66,6 +67,7 @@ struct LoadedRootView: View {
             .onReceive(NotificationCenter.default.publisher(for: .requestSync)) { _ in showSync = true }
             .onReceive(NotificationCenter.default.publisher(for: .requestSignIn)) { _ in showSettings = true }
             .onReceive(NotificationCenter.default.publisher(for: .requestQuickOpen)) { _ in showQuickOpen = true }
+            .onReceive(NotificationCenter.default.publisher(for: .requestDownloadQueue)) { _ in showQueue = true }
             .sheet(isPresented: $showSync) {
                 SyncSheet().environment(env)
                     .modelContainer(env.modelContainer!)
@@ -80,6 +82,10 @@ struct LoadedRootView: View {
                     nav = .course(id)
                     compactPath = [id]
                 }
+            }
+            .sheet(isPresented: $showQueue) {
+                DownloadQueueView().environment(env)
+                    .modelContainer(env.modelContainer!)
             }
             .alert("Sign-In Expired",
                    isPresented: Binding(get: { env.credentialNeedsAttention },
