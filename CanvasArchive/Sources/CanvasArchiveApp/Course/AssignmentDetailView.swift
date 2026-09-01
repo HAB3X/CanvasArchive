@@ -200,6 +200,14 @@ struct AssignmentDetailView: View {
                     Text("Uploaded files").font(.caption).foregroundStyle(.secondary)
                     ForEach(sub.attachments) { AssetLinkButton(asset: $0) }
                 }
+
+                NavigationLink {
+                    SubmissionReceiptView(assignment: a)
+                } label: {
+                    Label("Full submission receipt", systemImage: "doc.text.magnifyingglass")
+                        .font(.callout)
+                }
+                .padding(.top, Spacing.xs)
             } else {
                 Text("No submission on record.").foregroundStyle(.secondary)
             }
