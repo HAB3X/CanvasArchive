@@ -242,7 +242,9 @@ struct ModuleItemDestination: View {
 
 /// Hosts one `ModuleItemDestination` at a time and steps `currentID` through
 /// `items` in place — no popping back to the module list just to open the
-/// next row.
+/// next row. `j` moves to the next item, `k` to the previous; both disable at
+/// the ends of the outline. Space is left unbound so it keeps scrolling the
+/// web view.
 struct ModuleItemPagerView: View {
     let items: [ModuleItem]
     let course: Course?
@@ -267,6 +269,7 @@ struct ModuleItemPagerView: View {
             HStack {
                 Button { step(by: -1) } label: { Label("Previous", systemImage: "chevron.left") }
                     .disabled(!canStep(by: -1))
+                    .keyboardShortcut("k", modifiers: [])
                 Spacer()
                 if let currentIndex {
                     Text("\(currentIndex + 1) of \(items.count)")
@@ -275,6 +278,7 @@ struct ModuleItemPagerView: View {
                 Spacer()
                 Button { step(by: 1) } label: { Label("Next", systemImage: "chevron.right") }
                     .disabled(!canStep(by: 1))
+                    .keyboardShortcut("j", modifiers: [])
             }
             .padding()
             .background(.bar)
