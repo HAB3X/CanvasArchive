@@ -26,6 +26,12 @@ struct CourseCardView: View {
     /// alignment then floats the shorter cells mid-row, visually colliding
     /// with the taller neighboring card instead of sitting flush beside it.
     static let cardHeight: CGFloat = 280
+    /// Fixed banner height. The banner MUST have a definite height: an
+    /// `.aspectRatio(_, .fill)` on the resizable image with only a width
+    /// constraint reports an inflated ideal width to `LazyVGrid`, which then
+    /// sizes columns past their `maximum` and the right-hand cards spill off
+    /// the window edge.
+    static let bannerHeight: CGFloat = 96
 
     @Environment(AppEnvironment.self) private var env
     @Environment(\.modelContext) private var modelContext
@@ -81,9 +87,11 @@ struct CourseCardView: View {
             VStack(alignment: .leading, spacing: 0) {
                 if let bannerURL {
                     LocalImageView(url: bannerURL)
-                        .aspectRatio(16.0/6.0, contentMode: .fill)
+                        .scaledToFill()
                         .frame(maxWidth: .infinity)
+                        .frame(height: Self.bannerHeight)
                         .clipped()
+                        .allowsHitTesting(false)
                 }
                 VStack(alignment: .leading, spacing: Spacing.s) {
                     HStack(alignment: .top) {
