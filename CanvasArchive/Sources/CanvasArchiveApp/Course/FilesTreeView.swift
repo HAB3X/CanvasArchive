@@ -115,8 +115,10 @@ struct FileFolderView: View {
     let title: String
     let nodes: [FileNode]
 
+    @Environment(AppEnvironment.self) private var env
     @AppStorage("files.sortMode") private var sortRaw = FileSortMode.name.rawValue
     @State private var activeKinds: Set<FileKind> = []
+    @State private var selectedFileID: PersistentIdentifier?
 
     private var sortMode: FileSortMode { FileSortMode(rawValue: sortRaw) ?? .name }
 
@@ -182,37 +184,7 @@ struct FileFolderView: View {
                     if availableKinds.count > 1 {
                         kindFilterBar
                     }
-                    List {
-                        if !folders.isEmpty {
-                            Section("Folders") {
-                                ForEach(folders) { folder in
-                                    NavigationLink {
-                                        FileFolderView(folderCanvasID: folder.canvasID,
-                                                       title: folder.name,
-                                                       nodes: nodes)
-                                    } label: {
-                                        FileRow(node: folder)
-                                    }
-                                }
-                            }
-                        }
-                        if !visibleFiles.isEmpty {
-                            Section(filesSectionTitle) {
-                                ForEach(visibleFiles) { file in
-                                    if let asset = file.asset {
-                                        AssetLinkButton(asset: asset, label: file.name)
-                                    } else {
-                                        FileRow(node: file)
-                                    }
-                                }
-                            }
-                        } else if !sortedFiles.isEmpty {
-                            Section("Files") {
-                                Text("No files match the selected kinds.")
-                                    .font(.callout).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
+                    fileList
                 }
             }
         }
@@ -222,6 +194,98 @@ struct FileFolderView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
     }
+
+    private var fileList: some View {
+        List(selection: $selectedFileID) {
+            if !folders.isEmpty {
+                Section("Folders") {
+                    ForEach(folders) { folder in
+                        NavigationLink {
+                            FileFolderView(folderCanvasID: folder.canvasID,
+                                           title: folder.name,
+                                           nodes: nodes)
+                        } label: {
+                            FileRow(node: folder)
+                        }
+                    }
+                }
+            }
+            if !visibleFiles.isEmpty {
+                Section(filesSectionTitle) {
+                    ForEach(visibleFiles) { file in
+                        fileRow(file)
+                    }
+                }
+            } else if !sortedFiles.isEmpty {
+                Section("Files") {
+                    Text("No files match the selected kinds.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+            }
+        }
+        #if os(macOS)
+        .onKeyPress(.space) {
+            quickLookSelection() ? .handled : .ignored
+        }
+        #endif
+    }
+
+    @ViewBuilder private func fileRow(_ file: FileNode) -> some View {
+        Group {
+            if let asset = file.asset {
+                AssetLinkButton(asset: asset, label: file.name)
+            } else {
+                FileRow(node: file)
+            }
+        }
+        #if os(macOS)
+        .tag(file.persistentModelID)
+        .contextMenu {
+            if canQuickLook(file) {
+                Button {
+                    quickLook(file)
+                } label: {
+                    Label("Quick Look", systemImage: "eye")
+                }
+            }
+        }
+        #endif
+    }
+
+    #if os(macOS)
+    /// Local URLs for every previewable file at this level, in display order.
+    private func quickLookURLs() -> [URL] {
+        visibleFiles
+            .compactMap { $0.asset?.relativePath }
+            .compactMap { env.url(forRelativePath: $0) }
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    private func canQuickLook(_ file: FileNode) -> Bool {
+        guard let rel = file.asset?.relativePath,
+              let url = env.url(forRelativePath: rel) else { return false }
+        return FileManager.default.fileExists(atPath: url.path)
+    }
+
+    private func quickLook(_ file: FileNode) {
+        guard let rel = file.asset?.relativePath,
+              let url = env.url(forRelativePath: rel) else { return }
+        let urls = quickLookURLs()
+        FilesQuickLookController.shared.present(urls, startingAt: urls.firstIndex(of: url) ?? 0)
+    }
+
+    /// Space-bar handler: toggles Quick Look for the selected file row.
+    private func quickLookSelection() -> Bool {
+        guard let id = selectedFileID,
+              let file = visibleFiles.first(where: { $0.persistentModelID == id }),
+              let rel = file.asset?.relativePath,
+              let url = env.url(forRelativePath: rel),
+              FileManager.default.fileExists(atPath: url.path) else { return false }
+        let urls = quickLookURLs()
+        FilesQuickLookController.shared.toggle(urls, startingAt: urls.firstIndex(of: url) ?? 0)
+        return true
+    }
+    #endif
 
     private var filesSectionTitle: String {
         activeKinds.isEmpty

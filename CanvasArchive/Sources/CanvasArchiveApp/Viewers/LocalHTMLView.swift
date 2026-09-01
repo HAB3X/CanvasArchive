@@ -16,7 +16,12 @@
 //     browser.
 //
 //  A small stylesheet is injected at document end for readable measure + dark
-//  mode, since we cannot edit the archived HTML to add a `<link>`.
+//  mode, since we cannot edit the archived HTML to add a `<link>`. That same
+//  path also carries the user's reader preferences (font size / width / theme —
+//  see `ReaderControls.swift`).
+//
+//  On top of that the view offers in-page find (⌘F), driven straight through
+//  `WKWebView.find(_:configuration:)`.
 //
 
 import SwiftUI
@@ -41,6 +46,26 @@ struct LocalHTMLView: View {
     let source: Source
     var readAccessRoot: URL?
 
+    // Reader preferences — shared keys with `ReaderControlsButton`, so a change
+    // made in the popover re-flows this view immediately.
+    @AppStorage(ReaderPrefs.fontKey) private var fontRaw = ReaderFontSize.medium.rawValue
+    @AppStorage(ReaderPrefs.widthKey) private var widthRaw = ReaderWidth.medium.rawValue
+    @AppStorage(ReaderPrefs.themeKey) private var themeRaw = ReaderTheme.system.rawValue
+
+    // In-page find.
+    @State private var findProxy = WebViewFindProxy()
+    @State private var showFind = false
+    @State private var findText = ""
+    @FocusState private var findFocused: Bool
+
+    private var readerStyle: ReaderStyle {
+        ReaderStyle(
+            fontPx: (ReaderFontSize(rawValue: fontRaw) ?? .medium).px,
+            maxWidthRem: (ReaderWidth(rawValue: widthRaw) ?? .medium).rem,
+            theme: ReaderTheme(rawValue: themeRaw) ?? .system
+        )
+    }
+
     var body: some View {
         switch source {
         case .none:
@@ -48,9 +73,121 @@ struct LocalHTMLView: View {
                            message: "This content has not been localized yet. Run a sync to make it available offline.",
                            systemImage: "arrow.down.doc")
         default:
-            WebView(source: source, readAccessRoot: readAccessRoot)
+            WebView(source: source,
+                    readAccessRoot: readAccessRoot,
+                    readerStyle: readerStyle,
+                    findProxy: findProxy)
                 .ignoresSafeArea(edges: .bottom)
+                .overlay(alignment: .top) {
+                    if showFind { findBar.padding(Spacing.s) }
+                }
+                .background { shortcutSink }
+                .toolbar {
+                    #if os(macOS)
+                    ToolbarItemGroup(placement: .automatic) { viewerControls }
+                    #else
+                    ToolbarItemGroup(placement: .topBarTrailing) { viewerControls }
+                    #endif
+                }
         }
+    }
+
+    // MARK: Toolbar
+
+    @ViewBuilder private var viewerControls: some View {
+        ReaderControlsButton()
+        Button {
+            toggleFind()
+        } label: {
+            Label("Find", systemImage: "magnifyingglass")
+        }
+    }
+
+    /// Zero-size buttons that exist only to register keyboard shortcuts.
+    private var shortcutSink: some View {
+        Button("Find") { toggleFind() }
+            .keyboardShortcut("f", modifiers: .command)
+            .opacity(0)
+            .frame(width: 0, height: 0)
+            .accessibilityHidden(true)
+    }
+
+    // MARK: Find bar
+
+    private var findBar: some View {
+        HStack(spacing: Spacing.s) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField("Find on page", text: $findText)
+                .textFieldStyle(.plain)
+                .focused($findFocused)
+                .onSubmit { findProxy.find(findText, forward: true) }
+                .frame(minWidth: 140, idealWidth: 200)
+
+            Button { findProxy.find(findText, forward: false) } label: {
+                Image(systemName: "chevron.up")
+            }
+            .keyboardShortcut("g", modifiers: [.command, .shift])
+            .disabled(findText.isEmpty)
+
+            Button { findProxy.find(findText, forward: true) } label: {
+                Image(systemName: "chevron.down")
+            }
+            .keyboardShortcut("g", modifiers: .command)
+            .disabled(findText.isEmpty)
+
+            Button("Done") { closeFind() }
+                .keyboardShortcut(.cancelAction)
+        }
+        .font(.callout)
+        .padding(.horizontal, Spacing.m)
+        .padding(.vertical, Spacing.s)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Radius.m))
+        .overlay(RoundedRectangle(cornerRadius: Radius.m).strokeBorder(Palette.cardStroke))
+        .shadow(radius: 6, y: 2)
+        .frame(maxWidth: 420)
+    }
+
+    private func toggleFind() {
+        showFind.toggle()
+        if showFind {
+            findFocused = true
+        } else {
+            closeFind()
+        }
+    }
+
+    private func closeFind() {
+        showFind = false
+        findFocused = false
+        findText = ""
+        findProxy.clearSelection()
+    }
+}
+
+// MARK: - Find bridge
+//
+// SwiftUI has no first-class find affordance for `WKWebView`, so a tiny
+// reference box carries the live web view out of the representable and lets the
+// SwiftUI-side search field call straight into `WKWebView.find(_:configuration:)`.
+
+final class WebViewFindProxy {
+    weak var webView: WKWebView?
+
+    @MainActor
+    func find(_ query: String, forward: Bool) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let webView, !trimmed.isEmpty else { return }
+        let config = WKFindConfiguration()
+        config.backwards = !forward
+        config.caseSensitive = false
+        config.wraps = true
+        webView.find(trimmed, configuration: config) { _ in }
+    }
+
+    @MainActor
+    func clearSelection() {
+        webView?.evaluateJavaScript("window.getSelection && window.getSelection().removeAllRanges();",
+                                    completionHandler: nil)
     }
 }
 
@@ -59,6 +196,8 @@ struct LocalHTMLView: View {
 private struct WebView: HTMLPlatformViewRepresentable {
     let source: LocalHTMLView.Source
     let readAccessRoot: URL?
+    let readerStyle: ReaderStyle
+    let findProxy: WebViewFindProxy
 
     #if os(macOS)
     @AppStorage("app.appearance") private var appearanceRaw = AppAppearance.system.rawValue
@@ -71,6 +210,7 @@ private struct WebView: HTMLPlatformViewRepresentable {
     func makeNSView(context: Context) -> WKWebView { makeWebView(context) }
     func updateNSView(_ webView: WKWebView, context: Context) {
         reload(webView, context)
+        applyReaderStyle(webView, context)
         // SwiftUI's `.preferredColorScheme` sets an environment value the
         // WKWebView (an AppKit view underneath a representable) never sees —
         // its `prefers-color-scheme` media query follows its own
@@ -84,7 +224,10 @@ private struct WebView: HTMLPlatformViewRepresentable {
     }
     #else
     func makeUIView(context: Context) -> WKWebView { makeWebView(context) }
-    func updateUIView(_ webView: WKWebView, context: Context) { reload(webView, context) }
+    func updateUIView(_ webView: WKWebView, context: Context) {
+        reload(webView, context)
+        applyReaderStyle(webView, context)
+    }
     #endif
 
     // MARK: Build
@@ -96,6 +239,7 @@ private struct WebView: HTMLPlatformViewRepresentable {
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
+        findProxy.webView = webView
         #if os(iOS)
         webView.scrollView.keyboardDismissMode = .interactive
         webView.isOpaque = false
@@ -104,6 +248,7 @@ private struct WebView: HTMLPlatformViewRepresentable {
     }
 
     private func reload(_ webView: WKWebView, _ context: Context) {
+        findProxy.webView = webView
         let key = cacheKey
         guard context.coordinator.loadedKey != key else { return }
         context.coordinator.loadedKey = key
@@ -117,6 +262,18 @@ private struct WebView: HTMLPlatformViewRepresentable {
         case .none:
             webView.load(URLRequest(url: URL(string: "about:blank")!))
         }
+    }
+
+    /// Push the current reader preferences into the page. Runs on every
+    /// `update…` so a preference change re-flows live; the coordinator also
+    /// re-runs it after each navigation (the DOM — and our `<style>` — is
+    /// replaced on load).
+    private func applyReaderStyle(_ webView: WKWebView, _ context: Context) {
+        let js = Self.readerStyleJS(readerStyle)
+        context.coordinator.readerStyleJS = js
+        guard context.coordinator.appliedReaderStyleJS != js else { return }
+        context.coordinator.appliedReaderStyleJS = js
+        webView.evaluateJavaScript(js, completionHandler: nil)
     }
 
     private var cacheKey: String {
@@ -166,10 +323,49 @@ private struct WebView: HTMLPlatformViewRepresentable {
         return WKUserScript(source: js, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
     }
 
+    /// Builds the JS that (re)writes a single `<style id="canvasarchive-reader">`
+    /// element carrying the user's font-size / width / theme choices. Layered
+    /// after the readability sheet with `!important`, so ordering does not
+    /// matter.
+    static func readerStyleJS(_ style: ReaderStyle) -> String {
+        let base = """
+        body { font-size: \(style.fontPx)px !important; max-width: \(fmt(style.maxWidthRem))rem !important; }
+        """
+        let themed: String
+        switch style.theme {
+        case .system:
+            themed = ""
+        case .sepia:
+            themed = """
+            :root { color-scheme: light !important; }
+            html, body { background: #f4ecd8 !important; color: #5b4636 !important; }
+            a { color: #1c5d5d !important; }
+            table, th, td { border-color: #cbb994 !important; }
+            pre, code { background: #ece1c8 !important; }
+            """
+        }
+        let css = base + "\n" + themed
+        return """
+        (function () {
+            var id = 'canvasarchive-reader';
+            var el = document.getElementById(id);
+            if (!el) { el = document.createElement('style'); el.id = id;
+                       (document.head || document.documentElement).appendChild(el); }
+            el.textContent = `\(css)`;
+        })();
+        """
+    }
+
+    private static func fmt(_ value: Double) -> String {
+        value.rounded() == value ? String(Int(value)) : String(value)
+    }
+
     // MARK: Coordinator
 
     final class Coordinator: NSObject, WKNavigationDelegate {
         var loadedKey: String?
+        var readerStyleJS: String = ""
+        var appliedReaderStyleJS: String?
 
         /// WebKit invokes navigation-delegate callbacks on the main thread, so
         /// `MainActor.assumeIsolated` is sound here (the method itself cannot be
@@ -183,6 +379,12 @@ private struct WebView: HTMLPlatformViewRepresentable {
             "html", "htm", "pdf", "png", "jpg", "jpeg", "gif", "svg", "webp", "bmp", "tif", "tiff",
             "mp4", "mov", "m4v", "txt", "md"
         ]
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            guard !readerStyleJS.isEmpty else { return }
+            appliedReaderStyleJS = readerStyleJS
+            webView.evaluateJavaScript(readerStyleJS, completionHandler: nil)
+        }
 
         func webView(_ webView: WKWebView,
                      decidePolicyFor navigationAction: WKNavigationAction,

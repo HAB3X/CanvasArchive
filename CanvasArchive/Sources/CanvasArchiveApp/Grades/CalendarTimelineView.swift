@@ -102,9 +102,60 @@ struct CalendarTimelineView: View {
         (rowsByDay[Calendar.current.startOfDay(for: selectedDay)] ?? []).sorted { $0.dueAt < $1.dueAt }
     }
 
+    // MARK: Lock / unlock markers
+    //
+    // Independent of the due-date `Row` pipeline: an assignment's `lockAt` /
+    // `unlockAt` are availability boundaries, not submission events, so they get
+    // their own glyph and tint in the agenda and a small badge on the day cell.
+
+    private enum MarkerKind {
+        case lock, unlock
+        var tint: Color { self == .lock ? Palette.warn : Palette.info }
+        var symbol: String { self == .lock ? "lock.fill" : "lock.open.fill" }
+        var label: String { self == .lock ? "Locks" : "Unlocks" }
+    }
+
+    private struct Marker: Identifiable {
+        let id: String
+        var courseID: PersistentIdentifier
+        var courseName: String
+        var title: String
+        var date: Date
+        var kind: MarkerKind
+    }
+
+    /// Suppressed while a submission-status filter is active — those filters are
+    /// about submissions, and lock/unlock markers aren't submissions.
+    private var markers: [Marker] {
+        guard statusFilter == nil else { return [] }
+        var out: [Marker] = []
+        for course in courses where course.outcome != .dropped {
+            for a in course.assignments {
+                let key = "\(a.persistentModelID)"
+                if let lock = a.lockAt {
+                    out.append(Marker(id: key + "#lock", courseID: course.persistentModelID,
+                                      courseName: course.name, title: a.name, date: lock, kind: .lock))
+                }
+                if let unlock = a.unlockAt {
+                    out.append(Marker(id: key + "#unlock", courseID: course.persistentModelID,
+                                      courseName: course.name, title: a.name, date: unlock, kind: .unlock))
+                }
+            }
+        }
+        return out.sorted { $0.date < $1.date }
+    }
+
+    private var markersByDay: [Date: [Marker]] {
+        Dictionary(grouping: markers) { Calendar.current.startOfDay(for: $0.date) }
+    }
+
+    private var selectedDayMarkers: [Marker] {
+        (markersByDay[Calendar.current.startOfDay(for: selectedDay)] ?? []).sorted { $0.date < $1.date }
+    }
+
     var body: some View {
         Group {
-            if rows.isEmpty {
+            if rows.isEmpty && markers.isEmpty {
                 EmptyStateView(title: "No Due Dates Yet",
                                message: "Assignments with a due date will show up here once courses are synced.",
                                systemImage: "calendar")
@@ -289,6 +340,7 @@ struct CalendarTimelineView: View {
         let isToday = cal.isDateInToday(date)
         let isSelected = cal.isDate(date, inSameDayAs: selectedDay)
         let dayRows = rowsByDay[cal.startOfDay(for: date)] ?? []
+        let dayMarkers = markersByDay[cal.startOfDay(for: date)] ?? []
         let maxDots = 3
 
         return Button {
@@ -308,6 +360,11 @@ struct CalendarTimelineView: View {
                             .font(.system(size: 8, weight: .semibold))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
+                    }
+                    if !dayMarkers.isEmpty {
+                        Image(systemName: dayMarkers.contains { $0.kind == .lock } ? "lock.fill" : "lock.open.fill")
+                            .font(.system(size: 7, weight: .bold))
+                            .foregroundStyle(dayMarkers.contains { $0.kind == .lock } ? Palette.warn : Palette.info)
                     }
                 }
                 .frame(height: 8)
@@ -329,16 +386,54 @@ struct CalendarTimelineView: View {
                 .font(.headline)
                 .lineLimit(1)
                 .truncationMode(.tail)
-            if selectedDayRows.isEmpty {
+            if selectedDayRows.isEmpty && selectedDayMarkers.isEmpty {
                 Text("Nothing due this day.")
                     .font(.callout).foregroundStyle(.secondary)
             } else {
                 ForEach(selectedDayRows) { row in
                     agendaRow(row)
                 }
+                ForEach(selectedDayMarkers) { marker in
+                    markerRow(marker)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// A lock / unlock availability boundary — deliberately styled apart from a
+    /// due-date `agendaRow` (lock glyph, dashed border, no submission badge).
+    private func markerRow(_ marker: Marker) -> some View {
+        Button {
+            openCourse(marker.courseID)
+        } label: {
+            HStack(alignment: .top, spacing: Spacing.m) {
+                Image(systemName: marker.kind.symbol)
+                    .foregroundStyle(marker.kind.tint)
+                    .frame(width: 20)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(marker.title)
+                        .font(.callout.weight(.medium)).foregroundStyle(.primary)
+                        .lineLimit(2).truncationMode(.tail)
+                    Text(marker.courseName)
+                        .font(.caption).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.tail)
+                }
+                Spacer(minLength: Spacing.s)
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(marker.date.formatted(date: .omitted, time: .shortened))
+                        .font(.caption).lineLimit(1)
+                    Badge(text: marker.kind.label, systemImage: marker.kind.symbol, tint: marker.kind.tint)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+            }
+            .padding(Spacing.s)
+            .background(marker.kind.tint.opacity(0.06), in: RoundedRectangle(cornerRadius: Radius.s))
+            .overlay(RoundedRectangle(cornerRadius: Radius.s)
+                .strokeBorder(marker.kind.tint.opacity(0.4), style: StrokeStyle(lineWidth: 1, dash: [4])))
+        }
+        .buttonStyle(.plain)
     }
 
     private func agendaRow(_ row: Row) -> some View {
