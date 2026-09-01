@@ -105,4 +105,74 @@ struct SmokeTests {
         #expect(m.downloadPermitted == false)
         #expect(m.canvasFileID == 99)
     }
+
+    // A real "3233AFE_3261 / 1.1 Investment Policy" page body: two Studio
+    // videos (only the first download-enabled by the instructor) and several
+    // inline `<img src=".../files/:id/preview">` figures central to the course.
+    private static let investmentBody = """
+    <p><iframe class="lti-embed" title="3233AFE_Week1_1.2" \
+    src="https://lms.griffith.edu.au/courses/30757/external_tools/retrieve?display=borderless&amp;\
+    url=https%3A%2F%2Fgriffith-prod.instructuremedia.com%2Flti%2Flaunch%3F\
+    custom_arc_display_download%3Dtrue%26custom_arc_launch_type%3Dbare_embed%26\
+    custom_arc_media_id%3D7ae2d9f8-04d5-4d95-9ed1-9691cf65f92b-35820%26custom_arc_start_at%3D0"></iframe></p>
+    <p><iframe class="lti-embed" title="CAPM in 3 minutes" \
+    src="https://lms.griffith.edu.au/courses/30757/external_tools/retrieve?display=borderless&amp;\
+    url=https%3A%2F%2Fgriffith-prod.instructuremedia.com%2Flti%2Flaunch%3F\
+    custom_arc_launch_type%3Dbare_embed%26\
+    custom_arc_media_id%3De6fac58f-7c04-4339-9aee-8e64959957f8-35809%26custom_arc_start_at%3D0"></iframe></p>
+    <p><img id="3422172" src="https://lms.griffith.edu.au/courses/30757/files/8705140/preview" \
+    alt="1.1 saa benchmark asset classes.png" \
+    data-api-endpoint="https://lms.griffith.edu.au/api/v1/courses/30757/files/8705140" \
+    data-api-returntype="File" loading="lazy"></p>
+    <p><img id="3422520" src="https://lms.griffith.edu.au/courses/30757/files/8704972/download" \
+    alt="1.1 investment objectives3.jpg" \
+    data-api-endpoint="https://lms.griffith.edu.au/api/v1/courses/30757/files/8704972" \
+    data-api-returntype="File" loading="lazy"></p>
+    """
+
+    @Test("Both Studio videos are found; only the instructor-enabled one is downloadable")
+    func investmentPageVideos() {
+        let matches = YouTubeAndMediaDetector(canvasHost: "lms.griffith.edu.au")
+            .matches(in: Self.investmentBody)
+        let studio = matches.compactMap { m -> (Bool, Int?)? in
+            if case .canvasMedia = m.classification { return (m.downloadPermitted, m.canvasFileID) }
+            return nil
+        }
+        #expect(studio.count == 2)
+        #expect(studio.contains { $0 == (true, 35820) })     // 1.2 Investment Policies — download on
+        #expect(studio.contains { $0 == (false, 35809) })    // CAPM re-host — download off → stays a card
+    }
+
+    @Test("Inline course figures on `/files/:id/preview` and `/download` resolve to downloadable image refs")
+    func investmentPageImages() throws {
+        let resolver = CanvasReferenceResolver(canvasHost: "lms.griffith.edu.au", baseCourseID: 30757)
+        for (raw, id) in [
+            ("https://lms.griffith.edu.au/courses/30757/files/8705140/preview", 8705140),
+            ("https://lms.griffith.edu.au/courses/30757/files/8704972/download", 8704972),
+        ] {
+            let res = try #require(resolver.resolve(rawValue: raw, tag: "img", attr: "src"))
+            #expect(res.isInternal)
+            let ref = try #require(res.ref)
+            #expect(ref.kind == .image)
+            #expect(ref.canvasFileID == id)
+            #expect(res.rewrittenTarget?.isEmpty == false)   // tag gets repointed to a local path
+        }
+    }
+
+    @Test("`instructure_file_link` anchors to PPTX / DOCX / XLSX resolve to downloadable file refs")
+    func workshopResourceDocLinks() throws {
+        // Verbatim from the "1.4 Workshop Resources" page body.
+        let resolver = CanvasReferenceResolver(canvasHost: "lms.griffith.edu.au", baseCourseID: 30757)
+        for (raw, id) in [
+            ("https://lms.griffith.edu.au/courses/30757/files/8705160?wrap=1", 8705160),  // Module 1 PowerPoint
+            ("https://lms.griffith.edu.au/courses/30757/files/8705189?wrap=1", 8705189),  // Workshop Exercises
+        ] {
+            let res = try #require(resolver.resolve(rawValue: raw, tag: "a", attr: "href"))
+            #expect(res.isInternal)
+            let ref = try #require(res.ref)
+            #expect(ref.kind == .file)
+            #expect(ref.canvasFileID == id)   // → downloaded via /files/<id>/download?download_frd=1
+            #expect(res.rewrittenTarget?.isEmpty == false)
+        }
+    }
 }
