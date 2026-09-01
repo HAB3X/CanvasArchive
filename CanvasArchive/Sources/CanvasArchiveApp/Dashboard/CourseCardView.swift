@@ -86,10 +86,19 @@ struct CourseCardView: View {
         Button(action: primaryAction) {
             VStack(alignment: .leading, spacing: 0) {
                 if let bannerURL {
-                    LocalImageView(url: bannerURL)
-                        .scaledToFill()
+                    // Canonical "hero image that never affects layout": a rigid
+                    // Color.clear takes exactly the cell width × bannerHeight,
+                    // the image rides in an overlay (overlays don't size the
+                    // parent) and is clipped to it. Anything else lets the
+                    // resizable image report an oversized width and the grid
+                    // cell grows past its column, overlapping the next card.
+                    Color.clear
                         .frame(maxWidth: .infinity)
                         .frame(height: Self.bannerHeight)
+                        .overlay {
+                            LocalImageView(url: bannerURL)
+                                .scaledToFill()
+                        }
                         .clipped()
                         .allowsHitTesting(false)
                 }
