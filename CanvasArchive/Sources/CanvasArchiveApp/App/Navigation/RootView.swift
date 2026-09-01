@@ -251,6 +251,8 @@ struct SyncSheet: View {
 
     @State private var selected: Set<Int> = []
     @State private var didSeedSelection = false
+    /// Feature 5 — expansion state of the post-sync "What changed" breakdown.
+    @State private var whatChangedExpanded = true
 
     private var coord: SyncCoordinator? { env.sync }
 
@@ -460,6 +462,38 @@ struct SyncSheet: View {
                 LabeledContent("Duration",
                                value: run.finishedAt.timeIntervalSince(run.startedAt)
                                 .formatted(.number.precision(.fractionLength(1))) + " s")
+            }
+
+            // Feature 5 — per-course "what changed". New/updated counts come
+            // from the plan lines when present; otherwise fall back to the
+            // items each course actually completed.
+            let breakdown = coord.orderedPerCourse
+            if !breakdown.isEmpty {
+                Section {
+                    DisclosureGroup(isExpanded: $whatChangedExpanded) {
+                        ForEach(breakdown) { status in
+                            let line = coord.currentPlan?.lines.first { $0.courseCanvasID == status.courseCanvasID }
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack {
+                                    Text(status.courseName)
+                                    Spacer()
+                                    if status.stage == .failed {
+                                        Text("failed").font(.caption2).foregroundStyle(Palette.bad)
+                                    }
+                                }
+                                if let line {
+                                    Text("\(line.newItems) new · \(line.updatedItems) updated · \(status.unitsCompleted) synced · \(Format.bytes(status.bytesDownloaded))")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                } else {
+                                    Text("\(status.unitsCompleted) of \(status.unitsTotal) items · \(Format.bytes(status.bytesDownloaded))")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    } label: {
+                        Text("What changed — \(breakdown.count) course\(breakdown.count == 1 ? "" : "s")")
+                    }
+                }
             }
         }
         .safeAreaInset(edge: .bottom) {
