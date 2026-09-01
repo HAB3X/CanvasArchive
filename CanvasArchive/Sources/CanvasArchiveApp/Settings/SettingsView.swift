@@ -10,9 +10,13 @@ import SwiftUI
 import SwiftData
 import UniformTypeIdentifiers
 import CanvasArchiveCore
+#if os(macOS)
+import AppKit
+#endif
 
 struct SettingsView: View {
     @Environment(AppEnvironment.self) private var env
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         Group {
@@ -25,6 +29,14 @@ struct SettingsView: View {
             }
         }
         .navigationTitle("Settings")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Done") { dismiss() }
+            }
+        }
     }
 }
 
@@ -42,9 +54,21 @@ private struct SettingsForm: View {
     @State private var showAuthSheet = false
     @State private var showHelperImporter = false
     @State private var storageUsed: Int64?
+    #if os(macOS)
+    @State private var isExporting = false
+    @State private var exportError: String?
+    #endif
+
+    @AppStorage("app.appearance") private var appearanceRaw = AppAppearance.system.rawValue
+    @AppStorage(GradeCountryPreference.key) private var gradeCountryRaw = GradeCountry.australia.rawValue
+    @AppStorage(TermSystemPreference.systemKey) private var termSystemRaw = TermSystem.trimester.rawValue
+    @AppStorage(TermSystemPreference.weeksKey) private var termWeeks = TermSystem.trimester.defaultWeeks
+    @AppStorage(TermSystemPreference.advancedKey) private var advancedTermMode = false
 
     var body: some View {
         Form {
+            appearanceSection
+            termsSection
             accountSection
             archiveSection
             syncSection
@@ -58,14 +82,66 @@ private struct SettingsForm: View {
         .task(id: env.archiveRoot) { await recomputeStorage() }
     }
 
+    // MARK: Appearance
+
+    @ViewBuilder private var appearanceSection: some View {
+        Section("Appearance") {
+            Picker("Theme", selection: $appearanceRaw) {
+                ForEach(AppAppearance.allCases) { Text($0.label).tag($0.rawValue) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+        }
+
+        Section {
+            Picker("Grading scale", selection: $gradeCountryRaw) {
+                ForEach(GradeCountry.allCases) { Text($0.displayName).tag($0.rawValue) }
+            }
+        } header: {
+            Text("Grades")
+        } footer: {
+            Text("Controls how course/GPA/WAM percentages are converted to a letter grade or classification everywhere in the app. These conversions are estimates — every institution tweaks its own bands, so treat this as a guide, not your official transcript figure.")
+        }
+    }
+
+    // MARK: Terms
+
+    @ViewBuilder private var termsSection: some View {
+        Section {
+            Picker("Term system", selection: $termSystemRaw) {
+                ForEach(TermSystem.allCases) { Text($0.label).tag($0.rawValue) }
+            }
+            .onChange(of: termSystemRaw) { _, newValue in
+                if let system = TermSystem(rawValue: newValue) { termWeeks = system.defaultWeeks }
+            }
+            Stepper(value: $termWeeks, in: 4...26) {
+                LabeledContent("Length") { Text("\(termWeeks) weeks") }
+            }
+            Toggle("Advanced: exact dates per term/course", isOn: $advancedTermMode)
+            if advancedTermMode {
+                NavigationLink {
+                    TermDatesView()
+                } label: {
+                    Label("Manage Term Dates", systemImage: "calendar.badge.clock")
+                }
+            }
+        } header: {
+            Text("Academic Terms")
+        } footer: {
+            Text("Used to work out when a course has finished, since Canvas often doesn't set a course end date itself. Without Advanced mode, a course's end is estimated as its start date plus this length. Turn on Advanced mode to set exact dates instead — per term here, or per individual course from its ••• menu.")
+        }
+    }
+
     // MARK: Account
 
     @ViewBuilder private var accountSection: some View {
         Section("Account") {
+            Button(env.isAuthenticated ? "Re-authenticate…" : "Sign In…") { showAuthSheet = true }
+                .font(.body.weight(.semibold))
             LabeledContent("Institution", value: archive.canvasBaseURL)
             LabeledContent("Signed in as", value: archive.accountLabel)
             HStack {
-                Text("Token")
+                Text("Credential")
                 Spacer()
                 if env.isAuthenticated {
                     Label("Stored in Keychain", systemImage: "checkmark.seal.fill")
@@ -75,9 +151,8 @@ private struct SettingsForm: View {
                         .foregroundStyle(.secondary).font(.callout)
                 }
             }
-            Toggle("Require Touch ID / password to use token", isOn: $requireBiometrics)
+            Toggle("Require Touch ID / password to use it", isOn: $requireBiometrics)
                 .help("Applied the next time you sign in.")
-            Button(env.isAuthenticated ? "Re-authenticate…" : "Sign In…") { showAuthSheet = true }
             if env.isAuthenticated {
                 Button("Sign Out", role: .destructive) { env.signOut() }
             }
@@ -97,6 +172,11 @@ private struct SettingsForm: View {
                            value: archive.exportBookmark == nil ? "Not set" : "Saved")
             LabeledContent("Storage used",
                            value: storageUsed.map(Format.bytes) ?? "Calculating…")
+            NavigationLink {
+                SyncLogView()
+            } label: {
+                Label("Sync Log", systemImage: "list.bullet.clipboard")
+            }
             if let root = env.archiveRoot {
                 Button {
                     if !PlatformBridge.revealInFileBrowser(root) {
@@ -110,15 +190,85 @@ private struct SettingsForm: View {
                     #endif
                 }
             }
+            #if os(macOS)
+            Button {
+                exportArchive()
+            } label: {
+                if isExporting {
+                    HStack(spacing: Spacing.s) {
+                        ProgressView().controlSize(.small)
+                        Text("Exporting…")
+                    }
+                } else {
+                    Label("Export Archive as ZIP…", systemImage: "square.and.arrow.up.on.square")
+                }
+            }
+            .disabled(isExporting || env.archiveRoot == nil)
+            if let exportError {
+                Label(exportError, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.red).font(.caption)
+            }
+            #endif
+
+            if let sync = env.sync {
+                Button {
+                    sync.verifyArchive()
+                } label: {
+                    if sync.isVerifying {
+                        HStack(spacing: Spacing.s) {
+                            ProgressView().controlSize(.small)
+                            Text("Verifying…")
+                        }
+                    } else {
+                        Label("Verify Archive Integrity", systemImage: "checkmark.shield")
+                    }
+                }
+                .disabled(sync.isVerifying || sync.isRunning)
+                .help("Checks every downloaded file is actually still on disk, without contacting Canvas. Anything missing is queued for the next sync to re-fetch.")
+
+                if let count = sync.lastVerifyResetCount {
+                    Label(count == 0 ? "Everything checked out." : "\(count) file(s) were missing — queued to re-download on the next sync.",
+                          systemImage: count == 0 ? "checkmark.circle" : "exclamationmark.triangle")
+                        .font(.caption)
+                        .foregroundStyle(count == 0 ? Palette.ok : Palette.warn)
+                }
+                if let error = sync.lastVerifyError {
+                    Label(error, systemImage: "xmark.circle").font(.caption).foregroundStyle(.red)
+                }
+            }
         }
     }
+
+    #if os(macOS)
+    private func exportArchive() {
+        guard let root = env.archiveRoot else { return }
+        let panel = NSSavePanel()
+        panel.title = "Export Archive"
+        panel.nameFieldStringValue = "\(archive.title.isEmpty ? "CanvasArchive" : archive.title).zip"
+        panel.allowedContentTypes = [.zip]
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+
+        exportError = nil
+        isExporting = true
+        Task {
+            do {
+                try await ArchiveExporter.exportZip(archiveRoot: root, to: destination)
+                isExporting = false
+                PlatformBridge.revealInFileBrowser(destination)
+            } catch {
+                isExporting = false
+                exportError = error.localizedDescription
+            }
+        }
+    }
+    #endif
 
     // MARK: Sync
 
     @ViewBuilder private var syncSection: some View {
         Section {
             Toggle("Automatic daily sync", isOn: $autoSync)
-                .help("Placeholder — background scheduling is not wired up yet.")
+                .help("Checks once an hour while the app is open and syncs if it's been 24+ hours since the last run. Won't sync while the app is quit — there's no background launch agent set up for that.")
             Toggle("Keep superseded file revisions",
                    isOn: $archive.mediaPreferences.keepSupersededRevisions)
             Stepper("Max concurrent downloads: \(maxConcurrentDownloads)",
@@ -222,9 +372,17 @@ struct MediaPreferencesControls: View {
 
 // MARK: - Auth sheet
 
-/// Collects a Canvas Personal Access Token + institution URL and hands them to
-/// `AppEnvironment.signIn`. The token is written straight to the Keychain and is
-/// never persisted anywhere else.
+private enum AuthSheetMode: String, CaseIterable, Identifiable {
+    case token = "Access Token"
+    case cookies = "Session Cookies"
+    var id: String { rawValue }
+}
+
+/// Collects either a Canvas Personal Access Token or a captured browser
+/// session (cookies + CSRF token), plus the institution URL, and hands them to
+/// `AppEnvironment.signIn`. Whichever credential is entered is written
+/// straight to the Keychain and never persisted anywhere else — nothing here
+/// is held longer than the call, and neither field is logged.
 private struct AuthSheet: View {
     let defaultBaseURL: URL?
     @Binding var requireBiometrics: Bool
@@ -232,14 +390,52 @@ private struct AuthSheet: View {
     @Environment(AppEnvironment.self) private var env
     @Environment(\.dismiss) private var dismiss
 
+    @State private var mode: AuthSheetMode = .token
     @State private var baseURLString = ""
     @State private var token = ""
+    @State private var canvasSession = ""
+    @State private var csrfToken = ""
+    @State private var extraCookies: [CookieField] = []
     @State private var error: String?
+    @State private var testState: ConnectionTestState = .idle
+    @State private var showCredentialHelp = false
 
     private var baseURL: URL? {
         let s = baseURLString.trimmingCharacters(in: .whitespaces)
         guard let url = URL(string: s), url.scheme == "https", url.host != nil else { return nil }
         return url
+    }
+
+    private var canSave: Bool {
+        guard baseURL != nil else { return false }
+        switch mode {
+        case .token:
+            return !token.isEmpty
+        case .cookies:
+            let hasNamedCookie = !canvasSession.trimmingCharacters(in: .whitespaces).isEmpty
+            let hasExtraCookie = extraCookies.contains {
+                !$0.name.trimmingCharacters(in: .whitespaces).isEmpty && !$0.value.trimmingCharacters(in: .whitespaces).isEmpty
+            }
+            return hasNamedCookie || hasExtraCookie
+        }
+    }
+
+    /// Everything typed into the Cookies section, combined into the
+    /// `name=value; name=value; …` shape `SessionCookieAuthenticator.Session`
+    /// parses — `canvas_session` first (it's the one Canvas actually requires),
+    /// then whatever rows were added under "Other cookies" (`cf_clearance`,
+    /// WAF/CDN cookies, anything institution-specific).
+    private var combinedCookieHeader: String {
+        var pairs: [String] = []
+        let session = canvasSession.trimmingCharacters(in: .whitespaces)
+        if !session.isEmpty { pairs.append("canvas_session=\(session)") }
+        for field in extraCookies {
+            let name = field.name.trimmingCharacters(in: .whitespaces)
+            let value = field.value.trimmingCharacters(in: .whitespaces)
+            guard !name.isEmpty, !value.isEmpty else { continue }
+            pairs.append("\(name)=\(value)")
+        }
+        return pairs.joined(separator: "; ")
     }
 
     var body: some View {
@@ -253,15 +449,24 @@ private struct AuthSheet: View {
                         .keyboardType(.URL)
                         #endif
                 }
+
                 Section {
-                    SecureField("Personal Access Token", text: $token)
-                } header: {
-                    Text("Access Token")
-                } footer: {
-                    Text("Create one in Canvas under Account → Settings → New Access Token. Paste it here; it is stored only in your Keychain.")
+                    Picker("Sign in with", selection: $mode) {
+                        ForEach(AuthSheetMode.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
                 }
+
+                switch mode {
+                case .token: tokenSection
+                case .cookies: cookiesSection
+                }
+
+                testConnectionSection
+
                 Section {
-                    Toggle("Require Touch ID / password to use this token", isOn: $requireBiometrics)
+                    Toggle("Require Touch ID / password to use this credential", isOn: $requireBiometrics)
                 }
                 if let error {
                     Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
@@ -274,27 +479,273 @@ private struct AuthSheet: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem {
+                    Button { showCredentialHelp = true } label: {
+                        Label("Help", systemImage: "questionmark.circle")
+                    }
+                }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { save() }
-                        .disabled(baseURL == nil || token.isEmpty)
+                    Button("Save") { save() }.disabled(!canSave)
                 }
             }
+            .sheet(isPresented: $showCredentialHelp) { CredentialHelpSheet() }
             .onAppear {
                 if baseURLString.isEmpty {
                     baseURLString = defaultBaseURL?.absoluteString ?? "https://"
                 }
+                prefillFromStoredCredentialIfNeeded()
+                #if os(macOS)
+                // Belt-and-suspenders on top of the app-launch activation fix
+                // (CanvasArchiveApp.swift): re-assert active/key status right
+                // as this sheet appears, so its text fields reliably get
+                // keyboard focus on click even if something upstream (a
+                // just-dismissed panel, a freshly-activated window) left the
+                // app not truly key at this exact moment.
+                NSApp.activate(ignoringOtherApps: true)
+                #endif
             }
         }
-        .frame(minWidth: 440, minHeight: 340)
+        .frame(minWidth: 480, minHeight: mode == .cookies ? 560 : 380)
+    }
+
+    @ViewBuilder private var tokenSection: some View {
+        Section {
+            SecureField("Personal Access Token", text: $token)
+        } header: {
+            Text("Access Token")
+        } footer: {
+            Text("Create one in Canvas under Account → Settings → New Access Token. Paste it here; it is stored only in your Keychain.")
+        }
+    }
+
+    @ViewBuilder private var cookiesSection: some View {
+        Section {
+            LabeledCookieField(label: "canvas_session", placeholder: "Session ID", text: $canvasSession)
+            LabeledCookieField(label: "_csrf_token", placeholder: "CSRF token (optional)", text: $csrfToken)
+        } header: {
+            Text("Cookies")
+        } footer: {
+            Text("In your browser's dev tools (Network tab → any request to this Canvas domain → the Cookie request header), find canvas_session and paste just its value here — not the whole header.")
+        }
+
+        Section {
+            ForEach($extraCookies) { $field in
+                HStack {
+                    BoxedTextField(placeholder: "Cookie name", text: $field.name)
+                        .frame(maxWidth: 160)
+                    BoxedTextField(placeholder: "Value", text: $field.value)
+                    Button {
+                        extraCookies.removeAll { $0.id == field.id }
+                    } label: {
+                        Image(systemName: "minus.circle.fill").foregroundStyle(.red)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            Button {
+                extraCookies.append(CookieField())
+            } label: {
+                Label("Add Cookie", systemImage: "plus.circle")
+            }
+        } header: {
+            Text("Other Cookies")
+        } footer: {
+            Text("Add a row per remaining cookie your institution's Canvas needs — e.g. cf_clearance, any TS… WAF cookie, or an institution-specific one. Everything here (and above) is stored only in your Keychain. Use this only for your own account.")
+        }
+    }
+
+    /// "Re-authenticate…" used to always open blank, forcing a from-scratch
+    /// re-paste even to fix one stale cookie. Prefill from whatever's already
+    /// in the Keychain so the existing values are visible/editable — same
+    /// data the app already trusted, just shown back to the user who put it
+    /// there. Guarded so a first-time "Sign In…" (nothing stored yet) still
+    /// opens blank, and so this doesn't clobber mid-edit state on a second
+    /// `.onAppear` (SwiftUI can re-fire it on some sheet-resize paths).
+    private func prefillFromStoredCredentialIfNeeded() {
+        guard token.isEmpty, canvasSession.isEmpty, extraCookies.isEmpty else { return }
+        guard let storedMode = env.currentAuthMode() else { return }
+        mode = storedMode == .bearerToken ? .token : .cookies
+        switch storedMode {
+        case .bearerToken:
+            token = env.currentStoredToken() ?? ""
+        case .sessionCookies:
+            guard let session = env.currentStoredCookieSession() else { return }
+            var cookies = session.cookies
+            canvasSession = cookies.removeValue(forKey: "canvas_session") ?? ""
+            csrfToken = session.csrfToken ?? cookies.removeValue(forKey: "_csrf_token") ?? ""
+            extraCookies = cookies.map { CookieField(name: $0.key, value: $0.value) }
+        }
     }
 
     private func save() {
         guard let baseURL else { return }
         do {
-            try env.signIn(token: token, baseURL: baseURL, requireBiometrics: requireBiometrics)
+            switch mode {
+            case .token:
+                try env.signIn(token: token, baseURL: baseURL, requireBiometrics: requireBiometrics)
+            case .cookies:
+                try env.signIn(rawCookieHeader: combinedCookieHeader,
+                               csrfToken: csrfToken.isEmpty ? nil : csrfToken,
+                               baseURL: baseURL,
+                               requireBiometrics: requireBiometrics)
+            }
             dismiss()
         } catch {
             self.error = error.localizedDescription
         }
+    }
+
+    // MARK: Test connection
+
+    @ViewBuilder private var testConnectionSection: some View {
+        Section {
+            Button {
+                Task { await testConnection() }
+            } label: {
+                if testState == .testing {
+                    HStack(spacing: Spacing.s) {
+                        ProgressView().controlSize(.small)
+                        Text("Testing…")
+                    }
+                } else {
+                    Text("Test Connection")
+                }
+            }
+            .disabled(!canSave || testState == .testing)
+
+            switch testState {
+            case .success(let count):
+                Label("Connected — found \(count) course\(count == 1 ? "" : "s").",
+                      systemImage: "checkmark.seal.fill")
+                    .foregroundStyle(Palette.ok)
+            case .failure(let message):
+                Label(message, systemImage: "xmark.seal.fill").foregroundStyle(.red)
+            case .idle, .testing:
+                EmptyView()
+            }
+        } footer: {
+            Text("Hits Canvas with whatever's currently in this form — nothing is saved to Keychain until you tap Save.")
+        }
+    }
+
+    /// Probes Canvas with the currently-typed credential without persisting
+    /// anything: `InMemoryCredentialStore` / `SessionCookieAuthenticator.init(session:)`
+    /// hold it only for this one call, so "Test Connection" is safe to hit
+    /// before "Save".
+    private func testConnection() async {
+        guard let baseURL else { return }
+        testState = .testing
+        let environment = CanvasEnvironment(baseURL: baseURL, keychainAccount: "connection-test")
+        let authenticator: any CanvasAuthenticator
+        switch mode {
+        case .token:
+            authenticator = BearerTokenAuthenticator(
+                store: InMemoryCredentialStore(seed: ["connection-test": token]),
+                account: "connection-test")
+        case .cookies:
+            let session = SessionCookieAuthenticator.Session(
+                rawCookieHeader: combinedCookieHeader,
+                csrfToken: csrfToken.isEmpty ? nil : csrfToken)
+            authenticator = SessionCookieAuthenticator(session: session)
+        }
+
+        do {
+            let courses = try await CanvasAPIService(environment: environment, authenticator: authenticator).fetchCourses()
+            testState = .success(courseCount: courses.count)
+        } catch {
+            testState = .failure(Self.describeTestFailure(error))
+        }
+    }
+
+    private static func describeTestFailure(_ error: Error) -> String {
+        guard let serviceError = error as? CanvasAPIServiceError else { return error.localizedDescription }
+        switch serviceError {
+        case .unauthorized:
+            return "Canvas rejected that credential. Double-check it hasn't expired."
+        case .http(let status, _):
+            return "Canvas returned HTTP \(status)."
+        case .transport(let message):
+            return "Network error: \(message)"
+        case .decoding:
+            return "Got a response, but not the JSON Canvas normally sends — check the base URL."
+        case .invalidURL, .nonHTTPResponse:
+            return "Couldn't reach that URL — check the institution address."
+        }
+    }
+}
+
+private enum ConnectionTestState: Equatable {
+    case idle
+    case testing
+    case success(courseCount: Int)
+    case failure(String)
+}
+
+/// One row in the "Other Cookies" list — a free-form name/value pair for
+/// whatever `canvas_session` and `_csrf_token` don't cover (`cf_clearance`,
+/// WAF/CDN cookies, institution-specific ones).
+private struct CookieField: Identifiable {
+    let id = UUID()
+    var name = ""
+    var value = ""
+}
+
+/// A named cookie field: the cookie's name as a fixed label (not editable —
+/// unlike an "Other Cookies" row, `canvas_session` and `_csrf_token` are
+/// always exactly those names) above a clearly boxed value field.
+private struct LabeledCookieField: View {
+    let label: String
+    let placeholder: String
+    @Binding var text: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label)
+                .font(.system(.caption, design: .monospaced))
+                .foregroundStyle(.secondary)
+            BoxedTextField(placeholder: placeholder, text: $text)
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+/// A visibly-boxed, borderable text field: a filled/outlined rounded
+/// rectangle so it unmistakably reads as "click here to type," a dimmed
+/// placeholder that only shows while `text` is empty (and is never
+/// confusable with real content, unlike a plain `TextField`'s built-in
+/// placeholder rendering in this app's dark theme), and a border that
+/// brightens on focus so it's obvious the click landed.
+private struct BoxedTextField: View {
+    let placeholder: String
+    @Binding var text: String
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 6)
+                .fill(Color.primary.opacity(0.06))
+            RoundedRectangle(cornerRadius: 6)
+                .strokeBorder(isFocused ? Color.accentColor : Color.primary.opacity(0.18),
+                             lineWidth: isFocused ? 2 : 1)
+            if text.isEmpty {
+                Text(placeholder)
+                    .foregroundStyle(.tertiary)
+                    .padding(.horizontal, 8)
+                    .allowsHitTesting(false)
+            }
+            TextField("", text: $text)
+                .textFieldStyle(.plain)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 7)
+                .focused($isFocused)
+                .autocorrectionDisabled()
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                #endif
+        }
+        .font(.system(.callout, design: .monospaced))
+        .frame(minHeight: 34)
+        .contentShape(Rectangle())
+        .onTapGesture { isFocused = true }
     }
 }

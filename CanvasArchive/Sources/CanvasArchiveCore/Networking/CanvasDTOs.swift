@@ -502,6 +502,7 @@ public struct CanvasAssignmentDTO: Decodable, Sendable {
     public var rubricSettings: CanvasRubricSettingsDTO?
     public var hasSubmittedSubmissions: Bool?
     public var submission: CanvasSubmissionDTO?     // when include[]=submission
+    public var assignmentGroupID: CanvasID?
 
     private enum CodingKeys: String, CodingKey {
         case id, name, description, rubric, published, submission
@@ -523,6 +524,21 @@ public struct CanvasAssignmentDTO: Decodable, Sendable {
         case lockExplanation = "lock_explanation"
         case rubricSettings = "rubric_settings"
         case hasSubmittedSubmissions = "has_submitted_submissions"
+        case assignmentGroupID = "assignment_group_id"
+    }
+}
+
+/// `GET /courses/:id/assignment_groups` — the weight (percentage of the
+/// course total) each group of assignments contributes to the final grade.
+public struct CanvasAssignmentGroupDTO: Decodable, Sendable {
+    public var id: CanvasID
+    public var name: String?
+    public var position: Int?
+    public var groupWeight: Double?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, position
+        case groupWeight = "group_weight"
     }
 }
 
@@ -781,6 +797,7 @@ public enum CanvasDTO {
     public typealias Page = CanvasPageDTO
     public typealias Assignment = CanvasAssignmentDTO
     public typealias AssignmentDate = CanvasAssignmentDateDTO
+    public typealias AssignmentGroup = CanvasAssignmentGroupDTO
     public typealias RubricCriterion = CanvasRubricCriterionDTO
     public typealias RubricRating = CanvasRubricRatingDTO
     public typealias RubricSettings = CanvasRubricSettingsDTO

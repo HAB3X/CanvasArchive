@@ -14,23 +14,88 @@ struct DashboardView: View {
     var openCourse: (PersistentIdentifier) -> Void
 
     @Environment(AppEnvironment.self) private var env
+    @Environment(\.modelContext) private var modelContext
     @Query(sort: \Course.name) private var courses: [Course]
 
     @AppStorage("dashboard.layout") private var layoutRaw = Layout.grid.rawValue
+    @AppStorage("dashboard.sort") private var sortRaw = SortMode.name.rawValue
+    @AppStorage(GradeCountryPreference.key) private var gradeCountryRaw = GradeCountry.australia.rawValue
     @State private var termFilter: String?
+
+    private enum SortMode: String, CaseIterable {
+        case name, gradeHighToLow, gradeLowToHigh, term
+        var label: String {
+            switch self {
+            case .name: "Name (A–Z)"
+            case .gradeHighToLow: "Grade (High to Low)"
+            case .gradeLowToHigh: "Grade (Low to High)"
+            case .term: "Term"
+            }
+        }
+    }
+    private var sortMode: SortMode { SortMode(rawValue: sortRaw) ?? .name }
+    private var gradeCountry: GradeCountry { GradeCountry(rawValue: gradeCountryRaw) ?? .australia }
+
+    @State private var isSelecting = false
+    @State private var selectedCourseIDs: Set<PersistentIdentifier> = []
+    @State private var showBulkRedownloadConfirm = false
+    @State private var showBulkDeleteConfirm = false
 
     private enum Layout: String, CaseIterable { case grid, list }
     private var layout: Layout { Layout(rawValue: layoutRaw) ?? .grid }
 
-    private let columns = [GridItem(.adaptive(minimum: 260, maximum: 360), spacing: Spacing.l)]
+    private let columns = [GridItem(.adaptive(minimum: 260, maximum: 360), spacing: Spacing.l, alignment: .top)]
 
     var body: some View {
+        VStack(spacing: 0) {
+            globalSyncBar
+            dashboardBody
+        }
+    }
+
+    /// Total-progress strip. Lives above the auth / empty / content switch so it
+    /// stays put no matter what the course list does — deleting the course that
+    /// is mid-download no longer makes the whole download UI vanish.
+    @ViewBuilder private var globalSyncBar: some View {
+        if let coord = env.sync, coord.isRunning {
+            VStack(spacing: 4) {
+                HStack(spacing: Spacing.s) {
+                    Text(coord.phase?.label ?? "Syncing…")
+                        .font(.caption.weight(.medium))
+                    Spacer()
+                    Text("\(Int((coord.progressFraction * 100).rounded()))%")
+                        .font(.caption.monospacedDigit())
+                    if coord.bytesDownloaded > 0 {
+                        Text("· \(Format.bytes(coord.bytesDownloaded))")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Button("Details") {
+                        NotificationCenter.default.post(name: .requestSync, object: nil)
+                    }
+                    .buttonStyle(.borderless).font(.caption)
+                }
+                ProgressView(value: coord.progressFraction)
+            }
+            .padding(.horizontal, Spacing.l)
+            .padding(.vertical, Spacing.s)
+            .background(.bar)
+        }
+    }
+
+    @ViewBuilder private var dashboardBody: some View {
         Group {
-            if courses.isEmpty {
+            if !env.isAuthenticated {
+                EmptyStateView(title: "Connect Your Canvas Account",
+                               message: "Add a Personal Access Token or your session cookies to start syncing courses into this archive.",
+                               systemImage: "person.crop.circle.badge.exclamationmark") {
+                    Button("Add Credentials…") {
+                        NotificationCenter.default.post(name: .requestSignIn, object: nil)
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            } else if courses.isEmpty {
                 EmptyStateView(title: "No Courses Yet",
-                               message: env.isAuthenticated
-                                    ? "Run a sync to pull your courses into this archive."
-                                    : "Sign in on the Settings screen, then run a sync.",
+                               message: "Run a sync to pull your courses into this archive.",
                                systemImage: "books.vertical") {
                     Button("Open Sync") {
                         NotificationCenter.default.post(name: .requestSync, object: nil)
@@ -43,6 +108,19 @@ struct DashboardView: View {
         }
         .navigationTitle("Dashboard")
         .toolbar { toolbar }
+        .safeAreaInset(edge: .bottom) { bulkActionBar }
+        .confirmationDialog("Redownload \(selectedCourseIDs.count) course(s) from scratch?",
+                            isPresented: $showBulkRedownloadConfirm, titleVisibility: .visible) {
+            Button("Redownload", role: .destructive) { bulkRedownload() }
+        } message: {
+            Text("Deletes everything currently downloaded for the selected courses and re-syncs them fresh from Canvas.")
+        }
+        .confirmationDialog("Delete \(selectedCourseIDs.count) course(s) from this archive?",
+                            isPresented: $showBulkDeleteConfirm, titleVisibility: .visible) {
+            Button("Delete", role: .destructive) { bulkDelete() }
+        } message: {
+            Text("Removes their pages, files, and everything downloaded from this archive.")
+        }
     }
 
     // MARK: Content
@@ -51,42 +129,89 @@ struct DashboardView: View {
         switch layout {
         case .grid:
             ScrollView {
-                syncBanner.padding([.horizontal, .top])
                 LazyVGrid(columns: columns, spacing: Spacing.l) {
                     ForEach(filteredCourses) { course in
-                        CourseCardView(course: course) { openCourse(course.persistentModelID) }
+                        CourseCardView(course: course,
+                                      onOpen: { openCourse(course.persistentModelID) },
+                                      isSelecting: isSelecting,
+                                      isSelected: selectedCourseIDs.contains(course.persistentModelID),
+                                      onToggleSelect: { toggleSelection(course) },
+                                      gradeCountry: gradeCountry)
                     }
+                    if !isSelecting { addMoreCoursesCard }
                 }
                 .padding(Spacing.l)
             }
         case .list:
             List {
-                syncBanner
                 ForEach(filteredCourses) { course in
-                    CourseCardView(course: course, style: .row) { openCourse(course.persistentModelID) }
+                    CourseCardView(course: course, style: .row,
+                                  onOpen: { openCourse(course.persistentModelID) },
+                                  isSelecting: isSelecting,
+                                  isSelected: selectedCourseIDs.contains(course.persistentModelID),
+                                  onToggleSelect: { toggleSelection(course) },
+                                  gradeCountry: gradeCountry)
                 }
+                if !isSelecting { addMoreCoursesRow }
             }
         }
     }
 
-    /// Slim in-place progress strip while a sync runs; otherwise nothing.
-    @ViewBuilder private var syncBanner: some View {
-        if let coord = env.sync, coord.isRunning {
-            HStack(spacing: Spacing.s) {
-                ProgressView(value: coord.progressFraction).frame(width: 120)
-                Text(coord.phase?.label ?? "Syncing…").font(.caption)
+    // MARK: Bulk selection
+
+    private func toggleSelection(_ course: Course) {
+        let id = course.persistentModelID
+        if selectedCourseIDs.contains(id) { selectedCourseIDs.remove(id) }
+        else { selectedCourseIDs.insert(id) }
+    }
+
+    @ViewBuilder private var bulkActionBar: some View {
+        if isSelecting {
+            HStack {
+                Text(selectedCourseIDs.isEmpty ? "Select courses…" : "\(selectedCourseIDs.count) selected")
+                    .font(.callout).foregroundStyle(.secondary)
                 Spacer()
-                Button("View") { NotificationCenter.default.post(name: .requestSync, object: nil) }
-                    .buttonStyle(.borderless)
+                Button("Redownload…") { showBulkRedownloadConfirm = true }
+                    .disabled(selectedCourseIDs.isEmpty || env.sync?.isRunning == true)
+                Button("Delete…", role: .destructive) { showBulkDeleteConfirm = true }
+                    .disabled(selectedCourseIDs.isEmpty)
             }
-            .padding(Spacing.s)
-            .background(Palette.info.opacity(0.1), in: RoundedRectangle(cornerRadius: Radius.s))
+            .padding()
+            .background(.bar)
         }
+    }
+
+    private func selectedCourses() -> [Course] {
+        courses.filter { selectedCourseIDs.contains($0.persistentModelID) }
+    }
+
+    private func bulkRedownload() {
+        let canvasIDs = selectedCourses().map { removeCourseData($0, layout: env.layout, modelContext: modelContext) }
+        try? modelContext.save()
+        selectedCourseIDs.removeAll()
+        isSelecting = false
+        env.sync?.quickSync(courseCanvasIDs: canvasIDs)
+    }
+
+    private func bulkDelete() {
+        for course in selectedCourses() {
+            removeCourseData(course, layout: env.layout, modelContext: modelContext)
+        }
+        try? modelContext.save()
+        selectedCourseIDs.removeAll()
+        isSelecting = false
     }
 
     // MARK: Toolbar
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
+        ToolbarItem(placement: .primaryAction) { degreeHeaderBadge }
+        ToolbarItem {
+            Button(isSelecting ? "Cancel" : "Select") {
+                isSelecting.toggle()
+                if !isSelecting { selectedCourseIDs.removeAll() }
+            }
+        }
         ToolbarItem {
             Menu {
                 Picker("Layout", selection: $layoutRaw) {
@@ -94,6 +219,13 @@ struct DashboardView: View {
                     Label("List", systemImage: "list.bullet").tag(Layout.list.rawValue)
                 }
                 .pickerStyle(.inline)
+
+                Divider()
+                Picker("Sort by", selection: $sortRaw) {
+                    ForEach(SortMode.allCases, id: \.rawValue) { mode in
+                        Text(mode.label).tag(mode.rawValue)
+                    }
+                }
 
                 if !terms.isEmpty {
                     Divider()
@@ -118,10 +250,88 @@ struct DashboardView: View {
 
     private var filteredCourses: [Course] {
         let base = termFilter.map { term in courses.filter { $0.term == term } } ?? courses
-        // Favorites first, then alphabetical.
-        return base.sorted { a, b in
-            if a.isFavorite != b.isFavorite { return a.isFavorite }
-            return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+        switch sortMode {
+        case .name:
+            // Favorites first, then alphabetical.
+            return base.sorted { a, b in
+                if a.isFavorite != b.isFavorite { return a.isFavorite }
+                return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+            }
+        case .gradeHighToLow:
+            return base.sorted { gradeSortKey($0) > gradeSortKey($1) }
+        case .gradeLowToHigh:
+            return base.sorted { gradeSortKey($0) < gradeSortKey($1) }
+        case .term:
+            return base.sorted { ($0.startAt ?? .distantPast) > ($1.startAt ?? .distantPast) }
         }
+    }
+
+    /// Ungraded courses sort to the very bottom regardless of direction —
+    /// "lowest grade" shouldn't mean "nothing graded yet."
+    private func gradeSortKey(_ course: Course) -> Double {
+        course.weightedPercentage ?? -1
+    }
+
+    // MARK: Degree-level header
+
+    private var globalWAM: Double? { DegreeRollup.wam(courses.courseMarks()) }
+    private var globalGPA: Double? { DegreeRollup.cumulativeGPA(courses.courseMarks(), country: gradeCountry) }
+
+    @ViewBuilder private var degreeHeaderBadge: some View {
+        if let wam = globalWAM {
+            HStack(spacing: Spacing.s) {
+                statPill(label: "WAM", value: wam.formatted(.number.precision(.fractionLength(1))))
+                if let gpa = globalGPA {
+                    statPill(label: "GPA", value: gpa.formatted(.number.precision(.fractionLength(2))))
+                }
+            }
+        }
+    }
+
+    /// Each degree-level stat is its own capsule so WAM and GPA read as two
+    /// distinct badges rather than merging into one undifferentiated block.
+    private func statPill(label: String, value: String) -> some View {
+        VStack(alignment: .center, spacing: 0) {
+            Text(label).font(.caption2).foregroundStyle(.secondary)
+            Text(value).font(.callout.weight(.semibold))
+        }
+        .padding(.horizontal, Spacing.s)
+        .padding(.vertical, Spacing.xs)
+        .background(Palette.cardBackground, in: Capsule())
+        .overlay(Capsule().stroke(Palette.cardStroke))
+    }
+
+    // MARK: "+ Add More Courses"
+
+    private var addMoreCoursesCard: some View {
+        Button {
+            NotificationCenter.default.post(name: .requestSync, object: nil)
+        } label: {
+            VStack(spacing: Spacing.s) {
+                Image(systemName: "plus.circle.fill").font(.system(size: 32)).foregroundStyle(Palette.info)
+                Text("Add / Sync More Courses")
+                    .font(.callout.weight(.medium))
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.85)
+            }
+            .padding(.horizontal, Spacing.m)
+            .frame(maxWidth: .infinity, minHeight: CourseCardView.cardHeight, maxHeight: CourseCardView.cardHeight)
+            .background(Palette.cardBackground, in: RoundedRectangle(cornerRadius: Radius.m))
+            .overlay(RoundedRectangle(cornerRadius: Radius.m)
+                .strokeBorder(Palette.cardStroke, style: StrokeStyle(lineWidth: 1, dash: [5])))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var addMoreCoursesRow: some View {
+        Button {
+            NotificationCenter.default.post(name: .requestSync, object: nil)
+        } label: {
+            Label("Add / Sync More Courses", systemImage: "plus.circle.fill")
+                .foregroundStyle(Palette.info)
+        }
+        .buttonStyle(.plain)
+        .padding(.vertical, Spacing.xs)
     }
 }

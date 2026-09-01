@@ -34,6 +34,14 @@ protocol SyncEngineProviding: Actor {
     /// Execute a plan. Progress is delivered through the `SyncProgressReporting`
     /// the engine was constructed with. `cancellation` is polled cooperatively.
     func run(plan: SyncPlan, cancellation: SyncCancellationToken) async throws -> SyncRunResult
+
+    /// Reconcile every downloaded asset's DB record against what's actually on
+    /// disk — catches a file deleted/corrupted outside the app (moved archive,
+    /// manual cleanup, a disk error) without requiring a full redownload;
+    /// anything missing is reset so the next sync re-fetches just that file.
+    /// Returns the count reset back to `.planned`.
+    @discardableResult
+    func verifyOnDisk() async throws -> Int
 }
 
 /// A course as returned by discovery, before it exists in the store.
@@ -152,6 +160,10 @@ final class SyncCoordinator: SyncProgressReporting {
     private(set) var lastRun: SyncRunResult?
     private(set) var lastError: String?
 
+    private(set) var isVerifying = false
+    private(set) var lastVerifyResetCount: Int?
+    private(set) var lastVerifyError: String?
+
     var isRunning: Bool { runState == .running }
 
     var orderedPerCourse: [CourseSyncStatus] {
@@ -269,6 +281,25 @@ final class SyncCoordinator: SyncProgressReporting {
     func cancel() {
         cancellation.cancel()
         workTask?.cancel()
+    }
+
+    /// Reconcile every downloaded asset against what's actually on disk —
+    /// doesn't touch Canvas at all, just checks local file integrity. Anything
+    /// missing/corrupted is reset to `.planned` so the *next* sync re-fetches
+    /// just that file, without a full redownload.
+    func verifyArchive() {
+        guard workTask == nil, !isVerifying else { return }
+        isVerifying = true
+        lastVerifyError = nil
+        lastVerifyResetCount = nil
+        Task { [self] in
+            defer { self.isVerifying = false }
+            do {
+                self.lastVerifyResetCount = try await engine.verifyOnDisk()
+            } catch {
+                self.lastVerifyError = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+            }
+        }
     }
 
     func reset() {

@@ -37,6 +37,9 @@ struct RootView: View {
 private enum RootNav: Hashable {
     case dashboard
     case search
+    case whatIf
+    case calendar
+    case stats
     case course(PersistentIdentifier)
 }
 
@@ -51,22 +54,44 @@ struct LoadedRootView: View {
     @State private var search = SearchModel()
     @State private var showSync = false
     @State private var showSettings = false
+    @State private var showQuickOpen = false
+
+    @AppStorage("sync.autoSync") private var autoSyncEnabled = false
+    @Query(sort: \Course.name) private var allCourses: [Course]
 
     var body: some View {
         shell
             .task { search.attach(index: env.searchIndex) }
+            .task { await autoSyncLoop() }
             .onReceive(NotificationCenter.default.publisher(for: .requestSync)) { _ in showSync = true }
+            .onReceive(NotificationCenter.default.publisher(for: .requestSignIn)) { _ in showSettings = true }
+            .onReceive(NotificationCenter.default.publisher(for: .requestQuickOpen)) { _ in showQuickOpen = true }
             .sheet(isPresented: $showSync) {
                 SyncSheet().environment(env)
                     .modelContainer(env.modelContainer!)
             }
-            #if os(iOS)
             .sheet(isPresented: $showSettings) {
                 NavigationStack { SettingsView() }
                     .environment(env)
                     .modelContainer(env.modelContainer!)
             }
-            #endif
+            .sheet(isPresented: $showQuickOpen) {
+                QuickOpenView(courses: allCourses) { id in
+                    nav = .course(id)
+                    compactPath = [id]
+                }
+            }
+            .alert("Sign-In Expired",
+                   isPresented: Binding(get: { env.credentialNeedsAttention },
+                                        set: { if !$0 { env.acknowledgeCredentialWarning() } })) {
+                Button("Update Credentials") {
+                    env.acknowledgeCredentialWarning()
+                    showSettings = true
+                }
+                Button("Later", role: .cancel) { env.acknowledgeCredentialWarning() }
+            } message: {
+                Text("Canvas no longer accepts your stored token or session cookies — they may have expired. Sign in again to keep syncing.")
+            }
     }
 
     @ViewBuilder private var shell: some View {
@@ -84,6 +109,9 @@ struct LoadedRootView: View {
             List(selection: $nav) {
                 Label("Dashboard", systemImage: "square.grid.2x2").tag(RootNav.dashboard)
                 Label("Search", systemImage: "magnifyingglass").tag(RootNav.search)
+                Label("What-If", systemImage: "chart.line.uptrend.xyaxis").tag(RootNav.whatIf)
+                Label("Calendar", systemImage: "calendar").tag(RootNav.calendar)
+                Label("Stats", systemImage: "chart.bar.xaxis").tag(RootNav.stats)
 
                 Section("Courses") {
                     CourseSidebarList()
@@ -109,6 +137,12 @@ struct LoadedRootView: View {
             DashboardView(openCourse: { self.nav = .course($0) })
         case .search:
             SearchResultsView(model: search)
+        case .whatIf:
+            DegreeWhatIfView()
+        case .calendar:
+            CalendarTimelineView(openCourse: { self.nav = .course($0) })
+        case .stats:
+            DegreeStatsView()
         case .course(let id):
             CourseHomeView(courseID: id)
         }
@@ -135,6 +169,40 @@ struct LoadedRootView: View {
         }
     }
 
+    // MARK: Auto-sync
+
+    /// "Automatic daily sync" was a Settings toggle wired to nothing. This is
+    /// honest about what it can actually be: a check on a timer *while the
+    /// app is running* — there's no signing/entitlement setup here for a real
+    /// background launch agent, so it can't sync while the app is quit. Runs
+    /// once an hour; the 24h gate is what makes it "daily" rather than
+    /// hourly.
+    private func autoSyncLoop() async {
+        while !Task.isCancelled {
+            checkAutoSyncIfDue()
+            try? await Task.sleep(for: .seconds(3600))
+        }
+    }
+
+    private func checkAutoSyncIfDue() {
+        // `quickSync` itself no-ops if another sync is already in flight, so
+        // this doesn't need to duplicate that guard — just skip while a
+        // sync is visibly running so we don't get counted as a second one.
+        guard autoSyncEnabled, env.isAuthenticated, let sync = env.sync, !sync.isRunning else { return }
+
+        let key = "sync.lastAutoSyncAt"
+        if let last = UserDefaults.standard.object(forKey: key) as? Date,
+           Date.now.timeIntervalSince(last) < 86400 {
+            return
+        }
+
+        let courseIDs = allCourses.filter(\.selectedForSync).map(\.canvasID)
+        guard !courseIDs.isEmpty else { return }
+
+        UserDefaults.standard.set(Date.now, forKey: key)
+        sync.quickSync(courseCanvasIDs: courseIDs)
+    }
+
     // MARK: Toolbar
 
     @ToolbarContentBuilder private var toolbarItems: some ToolbarContent {
@@ -145,7 +213,7 @@ struct LoadedRootView: View {
         }
         #if os(macOS)
         ToolbarItem(placement: .automatic) {
-            SettingsLink { Label("Settings", systemImage: "gearshape") }
+            Button { showSettings = true } label: { Label("Settings", systemImage: "gearshape") }
         }
         #else
         ToolbarItem(placement: .topBarLeading) {
@@ -162,6 +230,8 @@ private struct CourseSidebarList: View {
     var body: some View {
         ForEach(courses) { course in
             Label(course.name, systemImage: "book")
+                .lineLimit(1)
+                .truncationMode(.tail)
                 .tag(RootNav.course(course.persistentModelID))
         }
         if courses.isEmpty {
@@ -216,11 +286,29 @@ struct SyncSheet: View {
             summaryStep(run, coord: coord)
         } else if coord.isRunning {
             runningStep(coord)
+        } else if coord.runState == .planning {
+            // "Continue" / "Sync & Download All" was pressed: discovery + diff
+            // against Canvas can take a while. Block the picker so it doesn't
+            // look frozen.
+            busyStep("Analyzing your courses…",
+                     detail: "Checking Canvas for what's new since your last sync.")
         } else if let plan = coord.currentPlan {
             reviewStep(plan, coord: coord)
         } else {
             pickerStep(coord)
         }
+    }
+
+    private func busyStep(_ title: String, detail: String) -> some View {
+        VStack(spacing: Spacing.m) {
+            ProgressView().controlSize(.large)
+            Text(title).font(.headline)
+            Text(detail)
+                .font(.callout).foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+        }
+        .padding(Spacing.xl)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     // 1. Pick courses -----------------------------------------------------
@@ -258,12 +346,24 @@ struct SyncSheet: View {
             }
         }
         .safeAreaInset(edge: .bottom) {
-            HStack {
-                Text("\(selected.count) selected").foregroundStyle(.secondary)
-                Spacer()
-                Button("Continue") { coord.buildPlan(selected: Array(selected)) }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(selected.isEmpty)
+            VStack(spacing: Spacing.s) {
+                HStack {
+                    Text("\(selected.count) selected").foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Continue") { coord.buildPlan(selected: Array(selected)) }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(selected.isEmpty)
+                }
+                Button {
+                    let all = mergedCourses.map(\.canvasID)
+                    selected = Set(all)
+                    coord.quickSync(courseCanvasIDs: all)
+                } label: {
+                    Label("Sync & Download All", systemImage: "arrow.down.circle.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .disabled(mergedCourses.isEmpty || !env.isAuthenticated)
             }
             .padding()
             .background(.bar)

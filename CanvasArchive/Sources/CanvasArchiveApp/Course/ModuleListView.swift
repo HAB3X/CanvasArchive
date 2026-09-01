@@ -29,17 +29,29 @@ struct ModuleListView: View {
         allCourses.first { $0.canvasID == courseCanvasID }
     }
 
+    /// Every navigable item (module sub-headers excluded) across every
+    /// module, in the order they appear in the outline — what "Next"/
+    /// "Previous" step through, so browsing a module doesn't mean exiting
+    /// back to this list to pick the next item.
+    private var flatItems: [ModuleItem] {
+        modules
+            .sorted { $0.position < $1.position }
+            .flatMap { $0.items.sorted { $0.position < $1.position } }
+            .filter { $0.kind != .subHeader }
+    }
+
     var body: some View {
         if modules.isEmpty {
             EmptyStateView(title: "No Modules",
                            message: "This course has no modules, or they haven't been synced yet.",
                            systemImage: "square.stack.3d.up.slash")
         } else {
+            let items = flatItems
             List {
                 ForEach(modules) { module in
                     Section {
                         ForEach(module.items.sorted { $0.position < $1.position }) { item in
-                            ModuleItemRow(item: item, course: course)
+                            ModuleItemRow(item: item, course: course, allItems: items)
                         }
                     } header: {
                         ModuleHeader(module: module)
@@ -79,6 +91,7 @@ private struct ModuleHeader: View {
 private struct ModuleItemRow: View {
     let item: ModuleItem
     let course: Course?
+    let allItems: [ModuleItem]
 
     var body: some View {
         Group {
@@ -88,7 +101,8 @@ private struct ModuleItemRow: View {
                     .foregroundStyle(.secondary)
             } else {
                 NavigationLink {
-                    ModuleItemDestination(item: item, course: course)
+                    ModuleItemPagerView(items: allItems, course: course,
+                                        currentID: item.persistentModelID)
                 } label: {
                     rowLabel
                 }
@@ -211,6 +225,61 @@ struct ModuleItemDestination: View {
         EmptyStateView(title: "Linked \(kind.capitalized) Missing",
                        message: "The module points at a \(kind) that isn't in the archive yet. Run a sync.",
                        systemImage: "questionmark.folder")
+    }
+}
+
+// MARK: - Pager (Previous / Next across the whole module outline)
+
+/// Hosts one `ModuleItemDestination` at a time and steps `currentID` through
+/// `items` in place — no popping back to the module list just to open the
+/// next row.
+private struct ModuleItemPagerView: View {
+    let items: [ModuleItem]
+    let course: Course?
+    @State var currentID: PersistentIdentifier
+
+    private var currentIndex: Int? { items.firstIndex { $0.persistentModelID == currentID } }
+    private var currentItem: ModuleItem? { currentIndex.map { items[$0] } }
+
+    var body: some View {
+        Group {
+            if let currentItem {
+                ModuleItemDestination(item: currentItem, course: course)
+            } else {
+                EmptyStateView(title: "Item Unavailable", message: "", systemImage: "questionmark.folder")
+            }
+        }
+        .navigationTitle(currentItem?.title ?? "Module Item")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .safeAreaInset(edge: .bottom) {
+            HStack {
+                Button { step(by: -1) } label: { Label("Previous", systemImage: "chevron.left") }
+                    .disabled(!canStep(by: -1))
+                Spacer()
+                if let currentIndex {
+                    Text("\(currentIndex + 1) of \(items.count)")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button { step(by: 1) } label: { Label("Next", systemImage: "chevron.right") }
+                    .disabled(!canStep(by: 1))
+            }
+            .padding()
+            .background(.bar)
+        }
+    }
+
+    private func canStep(by delta: Int) -> Bool {
+        guard let idx = currentIndex else { return false }
+        let target = idx + delta
+        return target >= 0 && target < items.count
+    }
+
+    private func step(by delta: Int) {
+        guard let idx = currentIndex, canStep(by: delta) else { return }
+        currentID = items[idx + delta].persistentModelID
     }
 }
 

@@ -243,9 +243,20 @@ public actor IncrementalSyncEngine {
             priors[id] = readPriorState(courseCanvasID: id, in: context)
         }
 
-        // Fan out — bounded width, Sendable results only.
-        var results: [CourseSyncResult] = []
+        // Fan out — bounded width, Sendable results only. Each course's result
+        // is applied to the store and *committed* the moment it lands, rather
+        // than batched after the whole group finishes: on a multi-course sync
+        // the courses that finish first become browsable (pages open, files
+        // openable) while the rest are still downloading.
         var cancelled = false
+        var orphanDocIDs: [String] = []
+        var allIndexDocs: [IndexDocument] = []
+        var totalBytes: Int64 = 0
+        var itemsDiscovered = 0
+        var itemsUpdated = 0
+        var coursesApplied = 0
+        let courseCount = max(1, courseIDs.count)
+
         do {
             try await withThrowingTaskGroup(of: CourseSyncResult.self) { group in
                 var it = courseIDs.makeIterator()
@@ -256,8 +267,24 @@ public actor IncrementalSyncEngine {
                     inFlight += 1
                 }
                 while let result = try await group.next() {
-                    results.append(result)
                     inFlight -= 1
+
+                    // Apply + commit this course now.
+                    let prior = priors[result.courseCanvasID] ?? CoursePriorState(courseCanvasID: result.courseCanvasID)
+                    let applied = applyCourseResult(result, into: archive, prior: prior, ledger: ledger)
+                    orphanDocIDs.append(contentsOf: applied.orphanedIndexIDs)
+                    allIndexDocs.append(contentsOf: applied.indexDocs)
+                    totalBytes += applied.bytesDownloaded
+                    itemsDiscovered += applied.itemsDiscovered
+                    itemsUpdated += applied.itemsUpdated
+                    coursesApplied += 1
+                    do { try saveContext("apply course \(result.courseCanvasID)") }
+                    catch { await ledger.record(kind: "persist", canvasKey: String(result.courseCanvasID),
+                                                phase: .fetchingMetadata, error: error) }
+                    await report(.fetchingMetadata, courseID: result.courseCanvasID,
+                                 completed: coursesApplied, total: courseCount,
+                                 detail: "\(coursesApplied)/\(courseCount) courses saved")
+
                     if let id = it.next() {
                         let prior = priors[id] ?? CoursePriorState(courseCanvasID: id)
                         group.addTask { await self.syncCourse(courseID: id, prior: prior, ledger: ledger, cancellation: cancellation) }
@@ -274,24 +301,6 @@ public actor IncrementalSyncEngine {
             // and carry on with whatever completed.
             await ledger.record(kind: "course", canvasKey: "*", phase: .fetchingMetadata, error: error)
             cancelled = cancellation.isCancelled
-        }
-
-        // Apply every course result serially on the isolated context.
-        var orphanDocIDs: [String] = []
-        var allIndexDocs: [IndexDocument] = []
-        var totalBytes: Int64 = 0
-        var itemsDiscovered = 0
-        var itemsUpdated = 0
-
-        for result in results {
-            try? Task.checkCancellation()
-            let prior = priors[result.courseCanvasID] ?? CoursePriorState(courseCanvasID: result.courseCanvasID)
-            let applied = applyCourseResult(result, into: archive, prior: prior, ledger: ledger)
-            orphanDocIDs.append(contentsOf: applied.orphanedIndexIDs)
-            allIndexDocs.append(contentsOf: applied.indexDocs)
-            totalBytes += applied.bytesDownloaded
-            itemsDiscovered += applied.itemsDiscovered
-            itemsUpdated += applied.itemsUpdated
         }
 
         try saveContext("apply course results")
@@ -430,6 +439,7 @@ struct AssignmentDraft: Sendable {
     var section: HTMLSectionDraft
     var submission: SubmissionDraft?
     var rubric: [RubricCriterionDraft]
+    var assignmentGroupCanvasID: Int?
 }
 
 struct AnnouncementDraft: Sendable {
@@ -467,6 +477,14 @@ struct SubmissionDraft: Sendable {
     var late: Bool
     var excused: Bool
     var attachmentRefs: [DiscoveredAssetRef]
+    var comments: [SubmissionCommentDraft]
+}
+
+struct SubmissionCommentDraft: Sendable {
+    var canvasID: Int?
+    var authorName: String?
+    var comment: String
+    var createdAt: Date?
 }
 
 struct RubricCriterionDraft: Sendable {
@@ -590,12 +608,14 @@ struct CourseSyncResult: Sendable {
     var endAt: Date?
     var courseUpdatedAt: Date?
     var courseContentHash: String?
+    var bannerRelativePath: String?
 
     var syllabus: HTMLSectionDraft?
     var tabs: [TabDraft]
     var modules: [ModuleDraft]
     var pages: [PageDraft]
     var assignments: [AssignmentDraft]
+    var assignmentGroups: [AssignmentGroupRaw]
     var announcements: [AnnouncementDraft]
     var discussions: [DiscussionDraft]
     var folders: [FolderDraft]
@@ -977,6 +997,14 @@ struct AssignmentRaw: Sendable {
     var lockExplanation: String?
     var submission: SubmissionDraft?
     var rubric: [RubricCriterionDraft]
+    var assignmentGroupCanvasID: Int?
+}
+
+struct AssignmentGroupRaw: Sendable {
+    var canvasID: Int
+    var name: String
+    var weightPercent: Double
+    var position: Int
 }
 
 struct TopicRaw: Sendable {
@@ -1018,10 +1046,12 @@ struct CourseGraph: Sendable {
     var endAt: Date?
     var courseUpdatedAt: Date?
     var syllabusBody: String?
+    var imageDownloadURL: String?
     var tabs: [TabDraft]
     var modules: [ModuleDraft]
     var pages: [PageRaw]
     var assignments: [AssignmentRaw]
+    var assignmentGroups: [AssignmentGroupRaw]
     var topics: [TopicRaw]
     var folders: [FolderDraft]
     var files: [FileRaw]
@@ -1046,10 +1076,12 @@ extension IncrementalSyncEngine {
         var name = key, code = key
         var term: String?, defaultView: String?
         var startAt: Date?, endAt: Date?, courseUpdatedAt: Date?, syllabus: String?
+        var imageDownloadURL: String?
         if let (data, _) = await guarded("course", key, .fetchingMetadata, ledger, {
             try await api.data(for: canvasReq("courses/\(courseID)", [
                 canvasQ("include[]", "syllabus_body"),
-                canvasQ("include[]", "term")
+                canvasQ("include[]", "term"),
+                canvasQ("include[]", "course_image")
             ]))
         }), let dto = await guarded("course", key, .fetchingMetadata, ledger, {
             try makeDecoder().decode(CanvasDTO.Course.self, from: data)
@@ -1062,6 +1094,7 @@ extension IncrementalSyncEngine {
             endAt = dto.endAt
             courseUpdatedAt = dto.updatedAt
             syllabus = dto.syllabusBody
+            imageDownloadURL = dto.imageDownloadURL
         }
 
         // --- tabs ---
@@ -1161,6 +1194,32 @@ extension IncrementalSyncEngine {
             }
         }
 
+        // Some courses disable the Pages *index* (`GET .../pages` 404s
+        // "That page has been disabled for this course") while individual
+        // pages linked from a module remain reachable by slug — the same way
+        // Canvas's own web UI opens a module's page item without going
+        // through the pages tab. Fill in anything the list missed from every
+        // `.page`-kind module item's `pageURLSlug`, so a disabled index
+        // doesn't silently drop every page a module links to.
+        let seenPageSlugs = Set(pages.map(\.slug))
+        let linkedSlugs = Set(modules.flatMap(\.items).compactMap(\.pageURLSlug))
+            .subtracting(seenPageSlugs)
+        for slug in linkedSlugs.sorted() {
+            if cancellation.isCancelled { break }
+            guard let (data, _) = await guarded("page", slug, .fetchingMetadata, ledger, {
+                try await api.data(for: canvasReq("courses/\(courseID)/pages/\(slug)"))
+            }), let full = await guarded("page", slug, .fetchingMetadata, ledger, {
+                try makeDecoder().decode(CanvasDTO.Page.self, from: data)
+            }) else { continue }
+            pages.append(PageRaw(
+                slug: slug, canvasID: full.pageId, title: full.title ?? slug,
+                body: withPageBodies ? full.body : nil,
+                updatedAt: full.updatedAt, frontPage: full.frontPage ?? false,
+                lockedForUser: full.lockedForUser ?? false,
+                unlockAt: full.unlockAt, lockAt: nil, lockExplanation: full.lockExplanation
+            ))
+        }
+
         // --- assignments (+ self submission + rubric) ---
         var assignments: [AssignmentRaw] = []
         if let list = await guarded("assignment", key, .fetchingMetadata, ledger, {
@@ -1168,6 +1227,7 @@ extension IncrementalSyncEngine {
                 canvasQ("include[]", "submission"),
                 canvasQ("include[]", "all_dates"),
                 canvasQ("include[]", "rubric_assessment"),
+                canvasQ("include[]", "submission_comments"),
                 canvasQ("per_page", "100")
             ]), as: CanvasDTO.Assignment.self)
         }) {
@@ -1222,8 +1282,21 @@ extension IncrementalSyncEngine {
                     htmlURL: a.htmlUrl,
                     lockedForUser: a.lockedForUser ?? false,
                     lockExplanation: a.lockExplanation,
-                    submission: subDraft, rubric: rubric
+                    submission: subDraft, rubric: rubric,
+                    assignmentGroupCanvasID: a.assignmentGroupID?.int
                 ))
+            }
+        }
+
+        // --- assignment groups (weights) ---
+        var assignmentGroups: [AssignmentGroupRaw] = []
+        if let groups = await guarded("assignmentGroup", key, .fetchingMetadata, ledger, {
+            try await api.all(canvasReq("courses/\(courseID)/assignment_groups", [canvasQ("per_page", "100")]),
+                              as: CanvasDTO.AssignmentGroup.self)
+        }) {
+            assignmentGroups = groups.map {
+                AssignmentGroupRaw(canvasID: $0.id.int, name: $0.name ?? "",
+                                   weightPercent: $0.groupWeight ?? 0, position: $0.position ?? 0)
             }
         }
 
@@ -1304,11 +1377,46 @@ extension IncrementalSyncEngine {
             }
         }
 
+        // Mirrors the pages fallback above: some students get a 403 on the
+        // *folder/file browser* (`GET .../files`) — "user not authorised to
+        // perform that action" — while a file directly linked from a module
+        // item is still fetchable by id. Fill in anything the list missed.
+        let seenFileIDs = Set(files.map(\.canvasID))
+        let linkedFileIDs = Set(
+            modules.flatMap(\.items)
+                .filter { $0.kindRaw == "File" }
+                .compactMap(\.contentID)
+        ).subtracting(seenFileIDs)
+        for fileID in linkedFileIDs.sorted() {
+            if cancellation.isCancelled { break }
+            guard let (data, _) = await guarded("file", "\(fileID)", .fetchingMetadata, ledger, {
+                try await api.data(for: canvasReq("courses/\(courseID)/files/\(fileID)"))
+            }), let f = await guarded("file", "\(fileID)", .fetchingMetadata, ledger, {
+                try makeDecoder().decode(CanvasDTO.File.self, from: data)
+            }) else { continue }
+            let filename = f.filename ?? ""
+            let ext = URL(fileURLWithPath: filename).pathExtension
+            var disk = f.displayName ?? filename
+            if !ext.isEmpty, !disk.lowercased().hasSuffix("." + ext.lowercased()) {
+                disk += "." + ext
+            }
+            files.append(FileRaw(
+                canvasID: f.id.int, name: disk, folderId: f.folderId,
+                contentType: f.contentType, size: f.size ?? 0, url: f.url,
+                updatedAt: f.modifiedAt ?? f.updatedAt,
+                lockedForUser: f.lockedForUser ?? false,
+                hiddenForUser: f.hiddenForUser ?? false,
+                unlockAt: f.unlockAt, lockAt: f.lockAt, md5: f.md5
+            ))
+        }
+
         return CourseGraph(
             courseID: courseID, name: name, courseCode: code, term: term,
             defaultView: defaultView, startAt: startAt, endAt: endAt,
             courseUpdatedAt: courseUpdatedAt, syllabusBody: syllabus,
+            imageDownloadURL: imageDownloadURL,
             tabs: tabs, modules: modules, pages: pages, assignments: assignments,
+            assignmentGroups: assignmentGroups,
             topics: topics, folders: folders, files: files,
             folderFullNames: folderFullNames
         )
@@ -1326,12 +1434,16 @@ extension IncrementalSyncEngine {
                 plannedRelativePath: "submissions/\(att.id)-\(FileNaming.safeStem(att.displayName ?? ""))"
             )
         }
+        let comments = (s.submissionComments ?? []).map { c in
+            SubmissionCommentDraft(canvasID: c.id?.int, authorName: c.authorName,
+                                   comment: c.comment ?? "", createdAt: c.createdAt)
+        }
         return SubmissionDraft(
             canvasID: s.id?.int, submittedAt: s.submittedAt, workflowState: s.workflowState,
             score: s.score, grade: s.grade, gradedAt: s.gradedAt, bodyHTML: s.body,
             submissionType: s.submissionType, attempt: s.attempt,
             late: s.late ?? false, excused: s.excused ?? false,
-            attachmentRefs: attachments
+            attachmentRefs: attachments, comments: comments
         )
     }
 
@@ -1571,6 +1683,25 @@ extension IncrementalSyncEngine {
         var seen: [String: Set<String>] = [:]
         func mark(_ k: String, _ v: String) { seen[k, default: []].insert(v) }
 
+        // --- course banner image ---
+        // Not routed through the generic ref/asset-outcome pipeline: it's a
+        // course-level attribute (one small image, no incremental-diff
+        // bookkeeping needed), not a piece of page content, so a direct
+        // fetch-and-write is simpler than a `LocalAsset` round-trip.
+        var bannerRelativePath: String?
+        if let urlString = graph.imageDownloadURL, let imageURL = URL(string: urlString) {
+            if let (data, response) = await guarded("courseBanner", "banner", .downloadingAssets, ledger, {
+                try await api.data(for: CanvasRequest(absoluteURL: imageURL))
+            }) {
+                let ext = Self.inferredImageExtension(
+                    contentType: response.value(forHTTPHeaderField: "Content-Type"), url: imageURL)
+                let dest = courseDir.appendingPathComponent("banner.\(ext)")
+                if (try? data.write(to: dest, options: .atomic)) != nil {
+                    bannerRelativePath = layout.relativePath(for: dest)
+                }
+            }
+        }
+
         await report(.localizingHTML, courseID: courseID, detail: graph.name)
 
         // --- syllabus ---
@@ -1619,7 +1750,8 @@ extension IncrementalSyncEngine {
             assignmentDrafts.append(AssignmentDraft(
                 canvasID: a.canvasID, name: a.name, dueAt: a.dueAt, lockAt: a.lockAt, unlockAt: a.unlockAt,
                 pointsPossible: a.pointsPossible, submissionTypes: a.submissionTypes, htmlURL: a.htmlURL,
-                section: sec, submission: a.submission, rubric: a.rubric))
+                section: sec, submission: a.submission, rubric: a.rubric,
+                assignmentGroupCanvasID: a.assignmentGroupCanvasID))
         }
 
         // --- announcements + discussions ---
@@ -1690,7 +1822,7 @@ extension IncrementalSyncEngine {
         for f in graph.files {
             if cancellation.isCancelled { break }
             mark("file", String(f.canvasID))
-            let planned = Self.plannedFilePath(for: f, filesDir: filesDir,
+            let planned = Self.plannedFilePath(for: f, filesDir: filesDir, courseDir: courseDir,
                                                folderFullNames: graph.folderFullNames, layout: layout)
             let ep = prior.fileNodes[f.canvasID]
             let v = SyncDiff.decide(
@@ -1797,8 +1929,10 @@ extension IncrementalSyncEngine {
             courseCanvasID: courseID, name: graph.name, courseCode: code, term: graph.term,
             defaultView: graph.defaultView, startAt: graph.startAt, endAt: graph.endAt,
             courseUpdatedAt: graph.courseUpdatedAt, courseContentHash: courseContentHash,
+            bannerRelativePath: bannerRelativePath,
             syllabus: syllabus, tabs: graph.tabs, modules: graph.modules, pages: pageDrafts,
-            assignments: assignmentDrafts, announcements: announcementDrafts,
+            assignments: assignmentDrafts, assignmentGroups: graph.assignmentGroups,
+            announcements: announcementDrafts,
             discussions: discussionDrafts, folders: graph.folders, files: fileDrafts,
             assetOutcomes: assetOutcomes, placeholders: placeholders, bytesDownloaded: bytes,
             perItemFailures: batchFailures, seenKeys: seen)
@@ -1821,7 +1955,16 @@ extension IncrementalSyncEngine {
         return out
     }
 
-    nonisolated static func plannedFilePath(for f: FileRaw, filesDir: URL,
+    /// - Important: Returns a path **relative to `courseDir`**, matching
+    ///   `DiscoveredAssetRef.plannedRelativePath`'s contract
+    ///   (`AssetPipeline.downloadOne` does `courseDir.appendingPathComponent(ref.plannedRelativePath)`).
+    ///   `layout.relativePath(for:)` returns an *archive-root*-relative path
+    ///   (e.g. `"courses/Foo-123/files/Readings/x.pdf"`), so using it directly
+    ///   here and feeding the result into `plannedRelativePath` double-nests
+    ///   the course directory when `AssetPipeline` appends it onto `courseDir`
+    ///   a second time — strip the course-dir prefix back off before
+    ///   returning.
+    nonisolated static func plannedFilePath(for f: FileRaw, filesDir: URL, courseDir: URL,
                                             folderFullNames: [Int: String],
                                             layout: any ArchiveLayoutProviding) -> String {
         var dir = filesDir
@@ -1834,7 +1977,13 @@ extension IncrementalSyncEngine {
         let ext = nameURL.pathExtension
         let stem = FileNaming.safeStem(nameURL.deletingPathExtension().lastPathComponent)
         dir.appendPathComponent(ext.isEmpty ? stem : "\(stem).\(ext)")
-        return layout.relativePath(for: dir)
+
+        let fullRelative = layout.relativePath(for: dir)
+        let courseRelative = layout.relativePath(for: courseDir)
+        if fullRelative.hasPrefix(courseRelative + "/") {
+            return String(fullRelative.dropFirst(courseRelative.count + 1))
+        }
+        return fullRelative
     }
 
     nonisolated static func dedupeRefs(_ refs: [DiscoveredAssetRef]) -> [DiscoveredAssetRef] {
@@ -1853,8 +2002,19 @@ extension IncrementalSyncEngine {
         case .file: return .courseFile
         case .media: return .localizedVideo
         case .stylesheet, .script: return .viewerAsset
-        case .canvasObjectReference, .none: return .embeddedImage
+        case .canvasObjectReference, .internalDocumentLink, .none: return .embeddedImage
         }
+    }
+
+    nonisolated static func inferredImageExtension(contentType: String?, url: URL) -> String {
+        if let ct = contentType?.lowercased() {
+            if ct.contains("png") { return "png" }
+            if ct.contains("jpeg") || ct.contains("jpg") { return "jpg" }
+            if ct.contains("gif") { return "gif" }
+            if ct.contains("webp") { return "webp" }
+        }
+        let ext = url.pathExtension.lowercased()
+        return ["png", "jpg", "jpeg", "gif", "webp"].contains(ext) ? ext : "jpg"
     }
 }
 
@@ -1898,6 +2058,7 @@ extension IncrementalSyncEngine {
         course.defaultView = r.defaultView
         course.startAt = r.startAt
         course.endAt = r.endAt
+        if let banner = r.bannerRelativePath { course.bannerImageLocalPath = banner }
         var cMeta = course.syncMeta
         cMeta.state = .fresh
         cMeta.lastFetchedAt = now
@@ -1952,6 +2113,23 @@ extension IncrementalSyncEngine {
             }
         }
 
+        // ---- assignment groups (weights) ----
+        // Upserted before assignments so each assignment can link to its group
+        // in the same pass. Weight-only data — no HTML/asset localization, no
+        // separate sync-diff verdict needed; just kept current every run.
+        var groupsByCanvasID: [Int: AssignmentGroup] = [:]
+        for gd in r.assignmentGroups {
+            let group = course.assignmentGroups.first(where: { $0.canvasID == gd.canvasID }) ?? {
+                let g = AssignmentGroup(canvasID: gd.canvasID, name: gd.name,
+                                        weightPercent: gd.weightPercent, position: gd.position)
+                g.course = course; course.assignmentGroups.append(g); context.insert(g); return g
+            }()
+            group.name = gd.name
+            group.weightPercent = gd.weightPercent
+            group.position = gd.position
+            groupsByCanvasID[gd.canvasID] = group
+        }
+
         // ---- assignments (+ submission + rubric) ----
         for ad in r.assignments {
             let sec = ad.section
@@ -1966,6 +2144,7 @@ extension IncrementalSyncEngine {
             asg.pointsPossible = ad.pointsPossible
             asg.submissionTypes = ad.submissionTypes
             asg.htmlURL = ad.htmlURL
+            asg.assignmentGroup = ad.assignmentGroupCanvasID.flatMap { groupsByCanvasID[$0] }
             if sec.wroteFile { asg.localPath = sec.localRelativePath }
             applyLock(&asg.lockStatus, locked: sec.lockedForUser, unlockAt: sec.unlockAt,
                       lockAt: sec.lockAt, explanation: sec.lockExplanation)
@@ -2299,6 +2478,20 @@ extension IncrementalSyncEngine {
                 asset.originRole = LocalAsset.OriginRole.submissionUpload.rawValue
                 sub.attachments.append(asset)
             }
+        }
+
+        // Comments are small and effectively append-only on Canvas's side —
+        // simplest correct approach is replace-in-place rather than trying to
+        // diff by id (a comment has no local uniqueness constraint to diff on).
+        for old in sub.comments { context.delete(old) }
+        sub.comments = d.comments.map { c in
+            let row = SubmissionComment(comment: c.comment)
+            row.canvasID = c.canvasID
+            row.authorName = c.authorName
+            row.createdAt = c.createdAt
+            row.submission = sub
+            context.insert(row)
+            return row
         }
     }
 

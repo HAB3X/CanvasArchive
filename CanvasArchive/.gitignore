@@ -1,5 +1,6 @@
 .build/
 .swiftpm/
+CanvasArchive.app/
 *.xcodeproj/xcuserdata/
 DerivedData/
 .DS_Store

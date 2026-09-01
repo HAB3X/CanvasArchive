@@ -17,12 +17,16 @@ struct SyncStatusPill: View {
         HStack(spacing: Spacing.xs) {
             Image(systemName: state.symbolName)
             Text(label)
+                .lineLimit(1)
+                .truncationMode(.tail)
         }
         .font(.caption.weight(.medium))
         .padding(.horizontal, Spacing.s)
         .padding(.vertical, 3)
         .foregroundStyle(state.tint)
         .background(state.tint.opacity(0.15), in: Capsule())
+        .fixedSize(horizontal: false, vertical: true)
+        .layoutPriority(1)
         .accessibilityLabel("Sync status: \(label)")
     }
 

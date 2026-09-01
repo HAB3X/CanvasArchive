@@ -610,3 +610,44 @@ struct ParsedStartTag {
         return changed ? rebuilt : nil
     }
 }
+
+// MARK: - Charset
+
+extension HTMLParsing {
+    /// Guarantee the document declares UTF-8. Canvas rich-text bodies are UTF-8
+    /// on the wire and we write them back as UTF-8 bytes, but a `file://`
+    /// document with no `<meta charset>` makes WebKit fall back to Windows-1252,
+    /// which renders `“` / `—` / `’` as `â€œ` / `â€"` / `â€™` (mojibake).
+    /// Inserts `<meta charset="utf-8">` as the first thing in `<head>` unless a
+    /// charset is already declared. Idempotent.
+    public static func ensuringUTF8Charset(_ html: String) -> String {
+        // Already declared? (`<meta charset=…>` or `http-equiv content-type`).
+        if let head = html.range(of: "<head", options: .caseInsensitive) {
+            let headEnd = html.range(of: "</head", options: .caseInsensitive)?.lowerBound ?? html.endIndex
+            let headSlice = html[head.lowerBound..<headEnd].lowercased()
+            if headSlice.contains("charset") { return html }
+        } else if html.prefix(2048).lowercased().contains("charset") {
+            return html
+        }
+
+        let meta = "<meta charset=\"utf-8\">"
+
+        // Prepend inside an existing <head …> so it lands in the first bytes.
+        if let openHead = html.range(of: "<head", options: .caseInsensitive),
+           let gt = html[openHead.lowerBound...].firstIndex(of: ">") {
+            let after = html.index(after: gt)
+            return html.replacingCharacters(in: after..<after, with: "\n" + meta)
+        }
+        // No <head>: create one after <html …>, else before <body>, else lead.
+        if let htmlTag = html.range(of: "<html", options: .caseInsensitive),
+           let gt = html[htmlTag.lowerBound...].firstIndex(of: ">") {
+            let after = html.index(after: gt)
+            return html.replacingCharacters(in: after..<after, with: "\n<head>" + meta + "</head>")
+        }
+        if let body = html.range(of: "<body", options: .caseInsensitive) {
+            return html.replacingCharacters(in: body.lowerBound..<body.lowerBound,
+                                            with: "<head>" + meta + "</head>\n")
+        }
+        return "<head>" + meta + "</head>\n" + html
+    }
+}

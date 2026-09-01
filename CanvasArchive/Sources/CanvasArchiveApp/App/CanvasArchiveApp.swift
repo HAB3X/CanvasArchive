@@ -10,17 +10,27 @@
 
 import SwiftUI
 import CanvasArchiveCore
+#if os(macOS)
+import AppKit
+#endif
 
 @main
 struct CanvasArchiveApp: App {
 
     @State private var env = AppEnvironment()
+    @AppStorage("app.appearance") private var appearanceRaw = AppAppearance.system.rawValue
+    #if os(macOS)
+    @NSApplicationDelegateAdaptor(AppActivationDelegate.self) private var activationDelegate
+    #endif
+
+    private var appearance: AppAppearance { AppAppearance(rawValue: appearanceRaw) ?? .system }
 
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environment(env)
-                .task { env.restoreLastArchive() }
+                .task { await env.restoreLastArchive() }
+                .preferredColorScheme(appearance.colorScheme)
                 #if os(macOS)
                 .frame(minWidth: 900, minHeight: 600)
                 #endif
@@ -33,6 +43,9 @@ struct CanvasArchiveApp: App {
                 Button("Sync…") { NotificationCenter.default.post(name: .requestSync, object: nil) }
                     .keyboardShortcut("r", modifiers: [.command])
                     .disabled(!env.isArchiveOpen)
+                Button("Quick Open…") { NotificationCenter.default.post(name: .requestQuickOpen, object: nil) }
+                    .keyboardShortcut("k", modifiers: [.command])
+                    .disabled(!env.isArchiveOpen)
             }
         }
         #endif
@@ -41,16 +54,64 @@ struct CanvasArchiveApp: App {
         Settings {
             SettingsScene()
                 .environment(env)
+                .preferredColorScheme(appearance.colorScheme)
                 .frame(width: 620, height: 560)
         }
         #endif
     }
 }
 
+/// Explicit in-app Light/Dark/System override — independent of the Mac's own
+/// System Settings ▸ Appearance, since the app should offer its own switch
+/// rather than only inheriting the OS-wide one.
+enum AppAppearance: String, CaseIterable, Identifiable {
+    case system, light, dark
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .system: "System"
+        case .light: "Light"
+        case .dark: "Dark"
+        }
+    }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: nil
+        case .light: .light
+        case .dark: .dark
+        }
+    }
+}
+
+#if os(macOS)
+/// `swift run` (and even a bare double-clicked `.app` outside the usual Finder
+/// launch path) doesn't always hand this process keyboard focus the way a
+/// normal app launch would. Doing the activation call in `applicationDidFinishLaunching`
+/// — after AppKit's run loop and window machinery actually exist — is what
+/// makes it stick for every later window, including `.sheet`s and the
+/// `Settings` scene; calling it from the SwiftUI `App`'s `init()` runs too
+/// early to reliably affect key-window assignment for those.
+final class AppActivationDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+}
+#endif
+
 extension Notification.Name {
     /// Posted by the macOS menu command; observed by `RootView` to present the
     /// sync sheet.
     static let requestSync = Notification.Name("app.canvasarchive.requestSync")
+    /// Posted by the Dashboard's "no credentials yet" empty state; observed by
+    /// `RootView` to present Settings with the sign-in sheet front and center.
+    static let requestSignIn = Notification.Name("app.canvasarchive.requestSignIn")
+    /// Posted by the Cmd+K menu command; observed by `RootView` to present
+    /// the quick-open course jumper.
+    static let requestQuickOpen = Notification.Name("app.canvasarchive.requestQuickOpen")
 }
 
 #if os(macOS)

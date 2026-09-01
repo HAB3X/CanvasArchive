@@ -26,6 +26,9 @@ public final class Archive {
     @Relationship(deleteRule: .cascade, inverse: \SyncRun.archive)
     public var syncRuns: [SyncRun]
 
+    @Relationship(deleteRule: .cascade, inverse: \TermDefinition.archive)
+    public var termDefinitions: [TermDefinition]
+
     public init(id: UUID = UUID(),
                 title: String,
                 canvasBaseURL: String,
@@ -39,6 +42,7 @@ public final class Archive {
         self.mediaPreferencesData = (try? JSONEncoder().encode(mediaPreferences)) ?? Data()
         self.courses = []
         self.syncRuns = []
+        self.termDefinitions = []
     }
 
     public var mediaPreferences: MediaPreferences {
@@ -60,6 +64,7 @@ public final class Course {
     public var term: String?
     public var syllabusBodyHTML: String?          // from include[]=syllabus_body
     public var syllabusBodyLocalPath: String?     // rewritten, archive-relative
+    public var bannerImageLocalPath: String?      // downloaded course card image, archive-relative
     public var defaultView: String?               // "modules" | "syllabus" | "wiki" ...
     public var startAt: Date?
     public var endAt: Date?
@@ -67,8 +72,25 @@ public final class Course {
     public var selectedForSync: Bool
     public var syncMetaData: Data
 
+    /// User-set outcome — see `CourseOutcome`. Stored raw because SwiftData
+    /// enum-typed properties need a fixed non-optional default across schema
+    /// changes; `outcome` below is the typed accessor everything else uses.
+    public var outcomeRaw: String = CourseOutcome.active.rawValue
+
     /// Optional per-course override of the archive's `MediaPreferences`.
     public var mediaOverrideData: Data?
+
+    /// Per-course override of when the course runs, for institutions (like
+    /// Griffith's trimesters) where Canvas's own `startAt`/`endAt` are
+    /// unreliable or absent. `nil` falls back to the archive's `TermDefinition`
+    /// for `term`, which itself falls back to `startAt` + the configured term
+    /// length — see `CourseTimeline.resolve`.
+    public var customStartDate: Date?
+    public var customEndDate: Date?
+    /// Captured automatically the first time `customEndDate` is pushed later
+    /// than a previously-set value — i.e. an extension — so the original
+    /// deadline isn't lost. `nil` means never extended.
+    public var originalEndDate: Date?
 
     @Relationship(deleteRule: .nullify)
     public var archive: Archive?
@@ -81,6 +103,7 @@ public final class Course {
     @Relationship(deleteRule: .cascade, inverse: \Announcement.course) public var announcements: [Announcement]
     @Relationship(deleteRule: .cascade, inverse: \FileNode.course) public var fileTree: [FileNode]
     @Relationship(deleteRule: .cascade, inverse: \ExternalPlaceholder.course) public var placeholders: [ExternalPlaceholder]
+    @Relationship(deleteRule: .cascade, inverse: \AssignmentGroup.course) public var assignmentGroups: [AssignmentGroup]
 
     public init(canvasID: Int, name: String, courseCode: String) {
         self.canvasID = canvasID
@@ -88,14 +111,42 @@ public final class Course {
         self.courseCode = courseCode
         self.isFavorite = false
         self.selectedForSync = false
+        self.outcomeRaw = CourseOutcome.active.rawValue
         self.syncMetaData = Self.encode(SyncMeta())
         self.tabs = []; self.modules = []; self.pages = []; self.assignments = []
         self.discussions = []; self.announcements = []; self.fileTree = []; self.placeholders = []
+        self.assignmentGroups = []
     }
 
     public var syncMeta: SyncMeta {
         get { Self.decode(syncMetaData) }
         set { syncMetaData = Self.encode(newValue) }
+    }
+
+    public var outcome: CourseOutcome {
+        get { CourseOutcome(rawValue: outcomeRaw) ?? .active }
+        set { outcomeRaw = newValue.rawValue }
+    }
+
+    /// Excluded from GPA/WAM rollups (a dropped/withdrawn/audited unit),
+    /// same as before this became a 3-way `outcome`.
+    public var isDropped: Bool { outcome == .dropped }
+    /// Included in GPA/WAM rollups like any other graded course — a fail is
+    /// a real mark on the transcript, unlike a withdrawal.
+    public var isFailed: Bool { outcome == .failed }
+    /// User marked the unit as completed successfully. Not excluded from
+    /// rollups — if it carries a numeric mark that mark still counts; a
+    /// pass/fail unit with no percentage simply contributes nothing.
+    public var isPassed: Bool { outcome == .passed }
+
+    /// Pushes `customEndDate` out, capturing the prior value as
+    /// `originalEndDate` the first time this happens so the extension is
+    /// visible later rather than silently overwritten.
+    public func extendEndDate(to newDate: Date) {
+        if originalEndDate == nil, let existing = customEndDate {
+            originalEndDate = existing
+        }
+        customEndDate = newDate
     }
 
     public func effectiveMediaPreferences(archiveDefault: MediaPreferences) -> MediaPreferences {
@@ -107,6 +158,51 @@ public final class Course {
 
     static func encode(_ m: SyncMeta) -> Data { (try? JSONEncoder().encode(m)) ?? Data() }
     static func decode(_ d: Data) -> SyncMeta { (try? JSONDecoder().decode(SyncMeta.self, from: d)) ?? SyncMeta() }
+}
+
+public enum CourseOutcome: String, Codable, Sendable, CaseIterable {
+    case active, passed, dropped, failed
+
+    public var label: String {
+        switch self {
+        case .active: "Active"
+        case .passed: "Passed"
+        case .dropped: "Dropped / Withdrawn"
+        case .failed: "Failed"
+        }
+    }
+}
+
+/// Maps a Canvas `term` string (e.g. "Trimester 3 2024") to the dates it
+/// actually ran, for institutions whose Canvas courses don't reliably carry
+/// `startAt`/`endAt` themselves. One row per distinct term name seen in the
+/// archive; created on demand from Settings' term-dates editor, never by
+/// sync. A per-course override (`Course.customStartDate`/`customEndDate`)
+/// takes precedence over this when both are set — see `CourseTimeline`.
+@Model
+public final class TermDefinition {
+    #Unique<TermDefinition>([\.archive, \.name])
+
+    public var name: String
+    public var startDate: Date?
+    public var endDate: Date?
+    /// Captured automatically the first time `endDate` is pushed later than
+    /// a previously-set value — an extension applied at the whole-term level.
+    public var originalEndDate: Date?
+
+    @Relationship(deleteRule: .nullify)
+    public var archive: Archive?
+
+    public init(name: String) {
+        self.name = name
+    }
+
+    public func extendEndDate(to newDate: Date) {
+        if originalEndDate == nil, let existing = endDate {
+            originalEndDate = existing
+        }
+        endDate = newDate
+    }
 }
 
 /// Mirrors the Canvas course navigation menu (`/api/v1/courses/:id/tabs`) so the
@@ -242,15 +338,21 @@ public final class Assignment {
     public var htmlURL: String?
     public var syncMetaData: Data
 
+    /// User-set: the instructor granted a deadline extension, so a late
+    /// submission shouldn't read as an overdue/late penalty in the timeline.
+    public var hasApprovedExtension: Bool = false
+
     @Relationship(deleteRule: .nullify) public var course: Course?
     @Relationship(deleteRule: .cascade, inverse: \Submission.assignment) public var submission: Submission?
     @Relationship(deleteRule: .cascade, inverse: \RubricCriterion.assignment) public var rubric: [RubricCriterion]
     @Relationship(deleteRule: .cascade) public var assets: [LocalAsset]
     @Relationship(deleteRule: .nullify) public var lockStatus: LockStatus?
+    @Relationship(deleteRule: .nullify) public var assignmentGroup: AssignmentGroup?
 
     public init(canvasID: Int, name: String) {
         self.canvasID = canvasID; self.name = name
         self.submissionTypes = []
+        self.hasApprovedExtension = false
         self.syncMetaData = Course.encode(SyncMeta()); self.rubric = []; self.assets = []
     }
 
@@ -276,8 +378,23 @@ public final class Submission {
     @Relationship(deleteRule: .nullify) public var assignment: Assignment?
     /// The student's own uploaded attachments for this submission.
     @Relationship(deleteRule: .cascade) public var attachments: [LocalAsset]
+    /// Marker/instructor feedback thread (`include[]=submission_comments`).
+    @Relationship(deleteRule: .cascade, inverse: \SubmissionComment.submission) public var comments: [SubmissionComment]
 
-    public init() { self.late = false; self.excused = false; self.attachments = [] }
+    public init() { self.late = false; self.excused = false; self.attachments = []; self.comments = [] }
+}
+
+/// One entry in a submission's feedback thread — instructor or peer-review
+/// comments, from `submission_comments` on the submissions API.
+@Model
+public final class SubmissionComment {
+    public var canvasID: Int?
+    public var authorName: String?
+    public var comment: String
+    public var createdAt: Date?
+    @Relationship(deleteRule: .nullify) public var submission: Submission?
+
+    public init(comment: String) { self.comment = comment }
 }
 
 @Model
@@ -294,6 +411,27 @@ public final class RubricCriterion {
     public init(canvasID: String, descriptionText: String, points: Double, position: Int) {
         self.canvasID = canvasID; self.descriptionText = descriptionText
         self.points = points; self.position = position
+    }
+}
+
+/// `GET /courses/:id/assignment_groups?include[]=assignments` — the weight
+/// (percentage of the course total) each group of assignments contributes.
+/// Needed to compute a real weighted course percentage rather than a naive
+/// points-earned/points-possible ratio.
+@Model
+public final class AssignmentGroup {
+    public var canvasID: Int
+    public var name: String
+    public var weightPercent: Double     // e.g. 20.0 == 20% of the course total
+    public var position: Int
+
+    @Relationship(deleteRule: .nullify) public var course: Course?
+    @Relationship(deleteRule: .nullify, inverse: \Assignment.assignmentGroup) public var assignments: [Assignment]
+
+    public init(canvasID: Int, name: String, weightPercent: Double, position: Int) {
+        self.canvasID = canvasID; self.name = name
+        self.weightPercent = weightPercent; self.position = position
+        self.assignments = []
     }
 }
 
@@ -410,7 +548,7 @@ public final class LocalAsset {
     public enum OriginRole: String, Codable, Sendable {
         case courseFile, embeddedImage, htmlBody, syllabus
         case submissionUpload, discussionAttachment
-        case localizedVideo, mathAsset, viewerAsset, weblocShortcut
+        case localizedVideo, mathAsset, viewerAsset, weblocShortcut, courseBanner
     }
 
     public enum DownloadState: String, Codable, Sendable {

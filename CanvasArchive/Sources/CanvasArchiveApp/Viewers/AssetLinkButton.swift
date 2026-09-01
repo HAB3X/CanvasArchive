@@ -45,6 +45,30 @@ struct AssetLinkButton: View {
                         ToolbarItem(placement: .cancellationAction) {
                             Button("Done") { presented = false }
                         }
+                        if let url = fileURL {
+                            ToolbarItem(placement: .primaryAction) {
+                                Menu {
+                                    Button {
+                                        if !PlatformBridge.revealInFileBrowser(url) {
+                                            PlatformBridge.openInBrowser(url)
+                                        }
+                                    } label: {
+                                        #if os(macOS)
+                                        Label("Reveal in Finder", systemImage: "folder")
+                                        #else
+                                        Label("Show File", systemImage: "folder")
+                                        #endif
+                                    }
+                                    Button {
+                                        PlatformBridge.openInBrowser(url)
+                                    } label: {
+                                        Label("Open in Default App", systemImage: "arrow.up.forward.app")
+                                    }
+                                } label: {
+                                    Label("Export", systemImage: "square.and.arrow.up")
+                                }
+                            }
+                        }
                     }
             }
         }

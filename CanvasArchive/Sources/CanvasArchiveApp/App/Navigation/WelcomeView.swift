@@ -61,10 +61,12 @@ struct WelcomeView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .sheet(isPresented: $showingCreate) {
             CreateArchiveSheet { baseURL, label, dir in
-                do {
-                    try env.createArchive(baseURL: baseURL, label: label, exportDir: dir)
-                } catch {
-                    errorMessage = error.localizedDescription
+                Task {
+                    do {
+                        try await env.createArchive(baseURL: baseURL, label: label, exportDir: dir)
+                    } catch {
+                        errorMessage = error.localizedDescription
+                    }
                 }
             }
         }
@@ -74,8 +76,10 @@ struct WelcomeView: View {
             switch result {
             case .success(let urls):
                 guard let url = urls.first else { return }
-                do { try env.openArchive(at: url) }
-                catch { errorMessage = error.localizedDescription }
+                Task {
+                    do { try await env.openArchive(at: url) }
+                    catch { errorMessage = error.localizedDescription }
+                }
             case .failure(let error):
                 errorMessage = error.localizedDescription
             }

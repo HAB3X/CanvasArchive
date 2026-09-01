@@ -99,7 +99,13 @@ public actor AssetPipeline: AssetPipelining {
                                                     depthFromArchiveRoot: ctx.depthFromArchiveRoot)
         for r in mathResult.assetRefs { box.add(r) }
 
-        return HTMLLocalizationResult(html: mathResult.html,
+        // -- Pass 4: charset -------------------------------------------------
+        // Every localized page is written as UTF-8 bytes; without a declared
+        // charset WebKit renders a file:// doc as Windows-1252 (mojibake on
+        // smart quotes / dashes). Runs unconditionally, math or not.
+        let finalHTML = HTMLParsing.ensuringUTF8Charset(mathResult.html)
+
+        return HTMLLocalizationResult(html: finalHTML,
                                      assetRefs: box.refs,
                                      mediaOutcomes: outcomes)
     }
@@ -159,12 +165,42 @@ public actor AssetPipeline: AssetPipelining {
                 }
 
             case .canvasMedia:
-                let link = m.url.isEmpty ? fallbackURL.absoluteString : m.url
-                edits.append((m.range, Self.keepEmbed(original, fallbackURL: link,
-                                                      label: "Open media in Canvas")))
-                outcomes.append(.keptRemoteEmbed(url: URL(string: link) ?? fallbackURL))
+                // Unlike a YouTube iframe, a Canvas Studio/Kaltura media embed
+                // needs the viewer's own Canvas session to load at all — kept
+                // as a live `<iframe>` (`keepEmbed`) it renders as a large
+                // blank rectangle offline, with only a small link below it
+                // that's easy to miss. Replace the whole thing with a real,
+                // visible card instead, same as any other un-downloadable
+                // embed.
+                let outcome = spliceCard(builder: cardBuilder, match: m, vendor: .generic,
+                                         protectedContent: true, media: media,
+                                         courseDir: courseDir, edits: &edits)
+                outcomes.append(outcome)
 
             case let .externalLTI(vendor):
+                // `YTDLPVideoLocalizer` isn't YouTube-specific — it just runs
+                // `yt-dlp <url>`, which has extractors for Panopto/Zoom/Vimeo
+                // too. The YouTube toggle already means "download video
+                // content instead of leaving a link"; honor that here for any
+                // vendor yt-dlp can actually handle, falling back to the
+                // normal placeholder card on failure exactly like YouTube does.
+                if Self.isDownloadableVideoVendor(vendor), media.youtube == .downloadAndLocalize,
+                   let src = URL(string: m.url) {
+                    let key = "\(vendor.rawValue)-\(ContentHasher.hashHTML(m.url).prefix(16))"
+                    let rel = "media/video/\(PathSanitizer.component(key, maxLength: 64)).mp4"
+                    let dest = courseDir.appendingPathComponent(rel)
+                    do {
+                        _ = try await videoLocalizer.localize(sourceURL: src, into: dest,
+                                                              maxHeight: media.maxVideoHeight)
+                        let ref = prefixToCourseRoot + rel
+                        edits.append((m.range,
+                            "<video controls preload=\"metadata\" src=\"\(HTMLParsing.encodeAttribute(ref))\"></video>"))
+                        outcomes.append(.localizedVideo(relativePath: rel))
+                        continue
+                    } catch {
+                        // Fall through to the placeholder card below.
+                    }
+                }
                 let outcome = spliceCard(builder: cardBuilder, match: m, vendor: vendor,
                                          protectedContent: false, media: media,
                                          courseDir: courseDir, edits: &edits)
@@ -215,6 +251,17 @@ public actor AssetPipeline: AssetPipelining {
         return card.outcome
     }
 
+    /// Lecture-capture vendors `yt-dlp` has an extractor for. Gradescope/
+    /// Perusall/Ed aren't video hosts at all, so they're not here regardless
+    /// of the media preference — only vendors where "download it" is a
+    /// meaningful choice.
+    static func isDownloadableVideoVendor(_ vendor: ExternalVendor) -> Bool {
+        switch vendor {
+        case .panopto, .zoom, .vimeo: true
+        case .gradescope, .edx, .perusall, .youtube, .generic: false
+        }
+    }
+
     /// Keep a remote embed but make it archive-friendly: `loading="lazy"` on an
     /// `<iframe>`, plus a visible fallback link after the element.
     static func keepEmbed(_ element: String, fallbackURL: String, label: String) -> String {
@@ -248,6 +295,11 @@ public actor AssetPipeline: AssetPipelining {
         var byKey: [String: Job] = [:]
         var order: [String] = []
         for ref in refs {
+            // Already resolved to another record's own local copy — that
+            // record's own sync step writes its file. Downloading
+            // `originalURL` here (the Canvas API endpoint the link's
+            // `data-api-endpoint` carries) would overwrite it with raw JSON.
+            if ref.kind == .internalDocumentLink { continue }
             guard ref.canvasFileID != nil || isHTTPOnCanvasHost(ref.originalURL) else { continue }
             let key = ref.canvasFileID.map { "file:\($0)" } ?? "url:\(ref.originalURL)"
             if byKey[key] != nil {

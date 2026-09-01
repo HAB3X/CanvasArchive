@@ -152,7 +152,18 @@ public struct HTMLLocalizationResult: Sendable {
 }
 
 public struct DiscoveredAssetRef: Sendable, Hashable {
-    public enum Kind: String, Sendable { case image, file, stylesheet, script, media, canvasObjectReference }
+    public enum Kind: String, Sendable {
+        case image, file, stylesheet, script, media, canvasObjectReference
+        /// A link the rewriter already repointed at another archived
+        /// record's own local copy (a page/assignment/discussion/
+        /// announcement/module-item cross-reference) — that record's own
+        /// sync step is what writes its file. This ref exists only so the
+        /// resolver has something to return; it must never be handed to the
+        /// generic asset downloader, which would fetch `originalURL` (the
+        /// Canvas JSON API endpoint the link's `data-api-endpoint` carries)
+        /// and overwrite the real localized HTML with raw API JSON.
+        case internalDocumentLink
+    }
     public var kind: Kind
     public var originalURL: String              // as written in the source HTML
     public var canvasFileID: Int?              // parsed from /files/:id/... when present

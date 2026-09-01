@@ -60,11 +60,28 @@ private struct WebView: HTMLPlatformViewRepresentable {
     let source: LocalHTMLView.Source
     let readAccessRoot: URL?
 
+    #if os(macOS)
+    @AppStorage("app.appearance") private var appearanceRaw = AppAppearance.system.rawValue
+    private var appearance: AppAppearance { AppAppearance(rawValue: appearanceRaw) ?? .system }
+    #endif
+
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     #if os(macOS)
     func makeNSView(context: Context) -> WKWebView { makeWebView(context) }
-    func updateNSView(_ webView: WKWebView, context: Context) { reload(webView, context) }
+    func updateNSView(_ webView: WKWebView, context: Context) {
+        reload(webView, context)
+        // SwiftUI's `.preferredColorScheme` sets an environment value the
+        // WKWebView (an AppKit view underneath a representable) never sees —
+        // its `prefers-color-scheme` media query follows its own
+        // `NSView.effectiveAppearance`, which has to be set explicitly to
+        // honor an explicit Light/Dark override rather than just the OS.
+        switch appearance {
+        case .system: webView.appearance = nil
+        case .light: webView.appearance = NSAppearance(named: .aqua)
+        case .dark: webView.appearance = NSAppearance(named: .darkAqua)
+        }
+    }
     #else
     func makeUIView(context: Context) -> WKWebView { makeWebView(context) }
     func updateUIView(_ webView: WKWebView, context: Context) { reload(webView, context) }
@@ -157,6 +174,16 @@ private struct WebView: HTMLPlatformViewRepresentable {
         /// WebKit invokes navigation-delegate callbacks on the main thread, so
         /// `MainActor.assumeIsolated` is sound here (the method itself cannot be
         /// `@MainActor` — it satisfies a `nonisolated` protocol requirement).
+        /// Extensions WKWebView can actually render in place, continuing the
+        /// archive-browsing experience. Everything else — `.docx`, `.xlsx`,
+        /// `.pptx`, `.zip`, … — WKWebView would just fail to display (no
+        /// visible error, the click simply appears to do nothing), so those
+        /// get handed to the OS's default app instead.
+        private static let inlineRenderableExtensions: Set<String> = [
+            "html", "htm", "pdf", "png", "jpg", "jpeg", "gif", "svg", "webp", "bmp", "tif", "tiff",
+            "mp4", "mov", "m4v", "txt", "md"
+        ]
+
         func webView(_ webView: WKWebView,
                      decidePolicyFor navigationAction: WKNavigationAction,
                      decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
@@ -164,7 +191,16 @@ private struct WebView: HTMLPlatformViewRepresentable {
                 decisionHandler(.cancel); return
             }
             switch url.scheme?.lowercased() {
-            case "file", "about", nil:
+            case "file":
+                let ext = url.pathExtension.lowercased()
+                if navigationAction.navigationType == .linkActivated,
+                   !ext.isEmpty, !Self.inlineRenderableExtensions.contains(ext) {
+                    decisionHandler(.cancel)
+                    MainActor.assumeIsolated { PlatformBridge.openInBrowser(url) }
+                    return
+                }
+                decisionHandler(.allow)
+            case "about", nil:
                 decisionHandler(.allow)
             default:
                 decisionHandler(.cancel)

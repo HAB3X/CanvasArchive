@@ -34,6 +34,14 @@
 import Foundation
 import CryptoKit
 
+/// `Bundle.module` (this package's own resource bundle, holding `vendor/`) is
+/// package-internal by construction — this is the one public door to it, so
+/// `CanvasArchiveApp` can pass it to `installVendorAssets(from:)` without
+/// needing its own copy of the vendor payload.
+public enum CanvasArchiveCoreResources {
+    public static var bundle: Bundle { Bundle.module }
+}
+
 // MARK: - Errors
 
 public enum ArchiveLayoutError: Error, Sendable, CustomStringConvertible {

@@ -4,17 +4,35 @@
 //
 
 import SwiftUI
+import SwiftData
 import CanvasArchiveCore
 
 struct CourseCardView: View {
     let course: Course
     var style: Style = .card
     let onOpen: () -> Void
+    /// Multi-select mode (Dashboard bulk actions): when set, tapping the card
+    /// toggles `isSelected` via `onToggleSelect` instead of opening the course.
+    var isSelecting: Bool = false
+    var isSelected: Bool = false
+    var onToggleSelect: (() -> Void)? = nil
+    var gradeCountry: GradeCountry = GradeCountryPreference.current
 
     enum Style { case card, row }
 
+    /// Every grid card — course or the "Add More" placeholder — is pinned to
+    /// this exact height. Without it, a bannered card's intrinsic height
+    /// differs from a bannerless one, and LazyVGrid's default center
+    /// alignment then floats the shorter cells mid-row, visually colliding
+    /// with the taller neighboring card instead of sitting flush beside it.
+    static let cardHeight: CGFloat = 280
+
     @Environment(AppEnvironment.self) private var env
+    @Environment(\.modelContext) private var modelContext
     @State private var showMediaOverride = false
+    @State private var showDeleteConfirm = false
+    @State private var showRedownloadConfirm = false
+    @State private var showTimelineSheet = false
 
     var body: some View {
         Group {
@@ -26,63 +44,188 @@ struct CourseCardView: View {
         .sheet(isPresented: $showMediaOverride) {
             CourseMediaOverrideView(courseID: course.persistentModelID)
         }
+        .sheet(isPresented: $showTimelineSheet) {
+            CourseTimelineSheet(courseID: course.persistentModelID)
+        }
+        .confirmationDialog("Redownload \u{201C}\(course.name)\u{201D} from scratch?",
+                            isPresented: $showRedownloadConfirm, titleVisibility: .visible) {
+            Button("Redownload", role: .destructive) { redownloadCourse() }
+        } message: {
+            Text("Deletes everything currently downloaded for this course and re-syncs it fresh from Canvas — use this if something looks broken or incomplete.")
+        }
+        .confirmationDialog("Delete \u{201C}\(course.name)\u{201D} from this archive?",
+                            isPresented: $showDeleteConfirm, titleVisibility: .visible) {
+            Button("Delete Course", role: .destructive) { deleteCourse() }
+        } message: {
+            Text("Removes its pages, files, and everything downloaded from this archive. You'd need to sync it again from Canvas to get it back.")
+        }
+    }
+
+    // MARK: Delete / redownload
+
+    private func deleteCourse() {
+        removeCourseData(course, layout: env.layout, modelContext: modelContext)
+        try? modelContext.save()
+    }
+
+    private func redownloadCourse() {
+        let canvasID = removeCourseData(course, layout: env.layout, modelContext: modelContext)
+        try? modelContext.save()
+        env.sync?.quickSync(courseCanvasIDs: [canvasID])
     }
 
     // MARK: Card
 
     private var cardBody: some View {
-        Button(action: onOpen) {
-            VStack(alignment: .leading, spacing: Spacing.s) {
-                HStack(alignment: .top) {
-                    Text(course.name)
-                        .font(.cardTitle)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                    Spacer()
-                    menu
+        Button(action: primaryAction) {
+            VStack(alignment: .leading, spacing: 0) {
+                if let bannerURL {
+                    LocalImageView(url: bannerURL)
+                        .aspectRatio(16.0/6.0, contentMode: .fill)
+                        .frame(maxWidth: .infinity)
+                        .clipped()
                 }
-                Text(subtitle)
-                    .font(.cardCaption)
-                    .foregroundStyle(.secondary)
-                Spacer(minLength: Spacing.s)
-                HStack {
-                    SyncStatusPill(state: course.syncMeta.state,
-                                   lastSyncedAt: course.syncMeta.lastFetchedAt)
-                    Spacer()
-                    if course.isFavorite {
-                        Image(systemName: "star.fill").foregroundStyle(.yellow).font(.caption)
+                VStack(alignment: .leading, spacing: Spacing.s) {
+                    HStack(alignment: .top) {
+                        if isSelecting {
+                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(isSelected ? Palette.info : Color.secondary)
+                                .font(.title3)
+                        }
+                        Text(course.name)
+                            .font(.cardTitle)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: Spacing.xs)
+                        if !isSelecting { menu }
+                    }
+                    Text(subtitle)
+                        .font(.cardCaption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    HStack(spacing: Spacing.xs) {
+                        if let gradeText {
+                            Text(gradeText)
+                                .font(.callout.weight(.semibold))
+                                .foregroundStyle(Palette.info)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .minimumScaleFactor(0.85)
+                        }
+                        if course.outcome != .active {
+                            outcomeBadge
+                        }
+                    }
+                    Spacer(minLength: Spacing.s)
+                    HStack(spacing: Spacing.xs) {
+                        SyncStatusPill(state: course.syncMeta.state,
+                                       lastSyncedAt: course.syncMeta.lastFetchedAt)
+                        Spacer(minLength: Spacing.xs)
+                        if course.isFavorite {
+                            Image(systemName: "star.fill").foregroundStyle(.yellow).font(.caption)
+                        }
                     }
                 }
+                .padding(Spacing.l)
+                .frame(maxHeight: .infinity, alignment: .topLeading)
             }
-            .padding(Spacing.l)
-            .frame(maxWidth: .infinity, minHeight: 140, alignment: .topLeading)
+            .frame(maxWidth: .infinity, minHeight: Self.cardHeight, maxHeight: Self.cardHeight, alignment: .topLeading)
             .background(Palette.cardBackground, in: RoundedRectangle(cornerRadius: Radius.m))
             .overlay(RoundedRectangle(cornerRadius: Radius.m).stroke(Palette.cardStroke))
+            .clipShape(RoundedRectangle(cornerRadius: Radius.m))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+
+    private var outcomeBadge: some View {
+        let (text, color): (String, Color) = {
+            switch course.outcome {
+            case .active:  return ("Active", Color.secondary)
+            case .passed:  return ("Passed", Palette.ok)
+            case .dropped: return ("Dropped", Color.secondary)
+            case .failed:  return ("Failed", Palette.bad)
+            }
+        }()
+        return Text(text)
+            .font(.caption2.weight(.semibold))
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, Spacing.xs)
+            .padding(.vertical, 2)
+            .foregroundStyle(color)
+            .background(color.opacity(0.15), in: Capsule())
+    }
+
+    private func statusIcon(_ outcome: CourseOutcome) -> String {
+        switch outcome {
+        case .active: "checkmark.circle"
+        case .passed: "checkmark.seal"
+        case .dropped: "xmark.circle"
+        case .failed: "exclamationmark.triangle"
+        }
+    }
+
+    private var bannerURL: URL? {
+        guard let path = course.bannerImageLocalPath else { return nil }
+        return env.url(forRelativePath: path)
+    }
+
+    /// "78.4% · D · GPA 6.0" — `nil` until something in the course is graded.
+    private var gradeText: String? {
+        guard let percent = course.weightedPercentage else { return nil }
+        let letter = GradeScaleEngine.label(for: percent, country: gradeCountry)
+        var text = "\(percent.formatted(.number.precision(.fractionLength(1))))% · \(letter)"
+        if let gpa = course.gpaPoints(country: gradeCountry) {
+            text += " · GPA \(gpa.formatted(.number.precision(.fractionLength(1))))"
+        }
+        return text
     }
 
     // MARK: Row
 
     private var rowBody: some View {
         HStack(spacing: Spacing.m) {
-            Button(action: onOpen) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(course.name).font(.headline).lineLimit(1)
-                    Text(subtitle).font(.caption).foregroundStyle(.secondary)
+            Button(action: primaryAction) {
+                HStack(spacing: Spacing.m) {
+                    if isSelecting {
+                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(isSelected ? Palette.info : Color.secondary)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(course.name).font(.headline).lineLimit(1).truncationMode(.tail)
+                        Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 
+            if course.outcome != .active { outcomeBadge }
+            if let gradeText {
+                Text(gradeText)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Palette.info)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
             SyncStatusPill(state: course.syncMeta.state,
                            lastSyncedAt: course.syncMeta.lastFetchedAt,
                            showRelativeDate: false)
-            menu
+            if !isSelecting { menu }
         }
         .padding(.vertical, Spacing.xs)
+    }
+
+    private func primaryAction() {
+        if isSelecting {
+            onToggleSelect?()
+        } else {
+            onOpen()
+        }
     }
 
     // MARK: Menu
@@ -101,6 +244,11 @@ struct CourseCardView: View {
             } label: {
                 Label("Media Settings…", systemImage: "slider.horizontal.3")
             }
+            Button {
+                showTimelineSheet = true
+            } label: {
+                Label("Timeline & Dates…", systemImage: "calendar.badge.clock")
+            }
 
             Divider()
             Button {
@@ -108,6 +256,35 @@ struct CourseCardView: View {
             } label: {
                 Label(course.isFavorite ? "Remove Favorite" : "Add Favorite",
                       systemImage: course.isFavorite ? "star.slash" : "star")
+            }
+            Menu {
+                ForEach(CourseOutcome.allCases, id: \.rawValue) { outcome in
+                    Button {
+                        course.outcome = outcome
+                    } label: {
+                        if course.outcome == outcome {
+                            Label(outcome.label, systemImage: "checkmark")
+                        } else {
+                            Text(outcome.label)
+                        }
+                    }
+                }
+            } label: {
+                Label("Status: \(course.outcome.label)", systemImage: statusIcon(course.outcome))
+            }
+
+            Divider()
+            Button {
+                showRedownloadConfirm = true
+            } label: {
+                Label("Redownload (Start Fresh)…", systemImage: "arrow.clockwise")
+            }
+            .disabled(env.sync?.isRunning == true)
+
+            Button(role: .destructive) {
+                showDeleteConfirm = true
+            } label: {
+                Label("Delete Course…", systemImage: "trash")
             }
         } label: {
             Image(systemName: "ellipsis.circle")
@@ -122,4 +299,22 @@ struct CourseCardView: View {
             .filter { !$0.isEmpty }
             .joined(separator: " · ")
     }
+}
+
+/// Removes a course's on-disk folder and its SwiftData row (cascades to every
+/// page/assignment/discussion/file/module under it) — shared by the per-card
+/// menu (one course) and the Dashboard's multi-select bulk actions (many).
+/// Caller saves the context and, for a redownload, kicks off the resync;
+/// batching those lets a bulk operation do one save/one sync call instead of
+/// one each per course. Returns the Canvas course id, read before deletion
+/// since `course` isn't safe to touch afterward.
+@discardableResult
+func removeCourseData(_ course: Course, layout: (any ArchiveLayoutProviding)?, modelContext: ModelContext) -> Int {
+    let canvasID = course.canvasID
+    if let layout {
+        let dir = layout.courseDirectory(courseCode: course.courseCode, canvasID: canvasID)
+        try? FileManager.default.removeItem(at: dir)
+    }
+    modelContext.delete(course)
+    return canvasID
 }

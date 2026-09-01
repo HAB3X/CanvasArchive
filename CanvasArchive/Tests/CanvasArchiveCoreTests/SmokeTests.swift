@@ -43,4 +43,30 @@ struct SmokeTests {
         )
         #expect(env.apiRoot.absoluteString == "https://canvas.school.edu/api/v1")
     }
+
+    // MARK: - Charset (mojibake fix)
+
+    @Test("ensuringUTF8Charset injects a charset when none is declared")
+    func charsetInjected() {
+        let out = HTMLParsing.ensuringUTF8Charset("<html><head><title>x</title></head><body>“hi”</body></html>")
+        #expect(out.lowercased().contains("<meta charset=\"utf-8\">"))
+        // Lands inside <head>, before the title.
+        let headStart = out.range(of: "<head", options: .caseInsensitive)!.lowerBound
+        let meta = out.range(of: "meta charset", options: .caseInsensitive)!.lowerBound
+        let title = out.range(of: "<title", options: .caseInsensitive)!.lowerBound
+        #expect(headStart < meta && meta < title)
+    }
+
+    @Test("ensuringUTF8Charset is a no-op when a charset is already present")
+    func charsetIdempotent() {
+        let src = "<html><head><meta charset=\"UTF-8\"><title>x</title></head><body>y</body></html>"
+        #expect(HTMLParsing.ensuringUTF8Charset(src) == src)
+    }
+
+    @Test("ensuringUTF8Charset creates a head for a bare fragment")
+    func charsetBareFragment() {
+        let out = HTMLParsing.ensuringUTF8Charset("<p>plain Canvas rich-text body</p>")
+        #expect(out.contains("<meta charset=\"utf-8\">"))
+        #expect(out.contains("<p>plain Canvas rich-text body</p>"))
+    }
 }

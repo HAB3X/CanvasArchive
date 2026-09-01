@@ -300,7 +300,7 @@ public struct CanvasReferenceResolver: Sendable {
             if segs.count >= 2, segs[0] == "pages" {
                 let planned = planner.page(slug: segs[1])
                 return Resolution(isInternal: true,
-                                  ref: DiscoveredAssetRef(kind: .file, originalURL: value,
+                                  ref: DiscoveredAssetRef(kind: .internalDocumentLink, originalURL: value,
                                                           canvasFileID: nil, plannedRelativePath: planned),
                                   rewrittenTarget: planned)
             }
@@ -359,23 +359,23 @@ public struct CanvasReferenceResolver: Sendable {
             case "pages":
                 guard let slug = tail.first else { break }
                 let planned = planner.page(slug: slug)
-                return internalDoc(kind: .file, original: original, planned: planned)
+                return internalDoc(kind: .internalDocumentLink, original: original, planned: planned)
             case "assignments":
                 guard let id = tail.first.flatMap(Int.init) else { break }
                 let planned = planner.assignment(id: id, slug: nil)
-                return internalDoc(kind: .file, original: original, planned: planned)
+                return internalDoc(kind: .internalDocumentLink, original: original, planned: planned)
             case "discussion_topics":
                 guard let id = tail.first.flatMap(Int.init) else { break }
                 let planned = planner.discussion(id: id, slug: nil)
-                return internalDoc(kind: .file, original: original, planned: planned)
+                return internalDoc(kind: .internalDocumentLink, original: original, planned: planned)
             case "announcements":
                 guard let id = tail.first.flatMap(Int.init) else { break }
                 let planned = planner.announcement(id: id, slug: nil)
-                return internalDoc(kind: .file, original: original, planned: planned)
+                return internalDoc(kind: .internalDocumentLink, original: original, planned: planned)
             case "modules":
                 if tail.first == "items", let id = tail.dropFirst().first.flatMap(Int.init) {
                     let planned = planner.moduleItem(id: id)
-                    return internalDoc(kind: .file, original: original, planned: planned)
+                    return internalDoc(kind: .internalDocumentLink, original: original, planned: planned)
                 }
             case "files":
                 if let id = tail.first.flatMap(Int.init) {

@@ -15,7 +15,7 @@ import CanvasArchiveCore
 // MARK: - Section model
 
 enum CourseSection: String, CaseIterable, Identifiable, Hashable {
-    case home, modules, syllabus, announcements, discussions, assignments, files, pages
+    case home, modules, syllabus, announcements, discussions, assignments, whatIf, files, pages
 
     var id: String { rawValue }
 
@@ -27,6 +27,7 @@ enum CourseSection: String, CaseIterable, Identifiable, Hashable {
         case .announcements: "Announcements"
         case .discussions: "Discussions"
         case .assignments: "Assignments"
+        case .whatIf: "What-If"
         case .files: "Files"
         case .pages: "Pages"
         }
@@ -40,12 +41,15 @@ enum CourseSection: String, CaseIterable, Identifiable, Hashable {
         case .announcements: "megaphone"
         case .discussions: "bubble.left.and.bubble.right"
         case .assignments: "square.and.pencil"
+        case .whatIf: "chart.line.uptrend.xyaxis"
         case .files: "folder"
         case .pages: "doc.richtext"
         }
     }
 
-    /// Canvas `tabs` ids (`/api/v1/courses/:id/tabs`) that map here.
+    /// Canvas `tabs` ids (`/api/v1/courses/:id/tabs`) that map here. Empty
+    /// for `.whatIf` — it's an app-generated screen, not a Canvas nav tab, so
+    /// its visibility is decided purely by `hasArchivedContent` instead.
     var canvasTabIDs: Set<String> {
         switch self {
         case .home: ["home"]
@@ -54,6 +58,7 @@ enum CourseSection: String, CaseIterable, Identifiable, Hashable {
         case .announcements: ["announcements"]
         case .discussions: ["discussions"]
         case .assignments: ["assignments"]
+        case .whatIf: []
         case .files: ["files"]
         case .pages: ["pages", "wiki"]
         }
@@ -150,6 +155,8 @@ struct CourseHomeView: View {
             DiscussionsListView(courseCanvasID: course.canvasID)
         case .assignments:
             AssignmentListView(courseCanvasID: course.canvasID)
+        case .whatIf:
+            CourseWhatIfView(courseID: course.persistentModelID)
         case .files:
             FilesTreeView(courseCanvasID: course.canvasID)
         case .pages:
@@ -173,7 +180,30 @@ struct CourseHomeView: View {
         guard !course.tabs.isEmpty else { return CourseSection.allCases }   // not yet synced
         let visibleIDs = Set(course.tabs.filter { !$0.isHidden }.map(\.canvasID))
         return CourseSection.allCases.filter { section in
-            section == .home || !section.canvasTabIDs.isDisjoint(with: visibleIDs)
+            section == .home
+                || !section.canvasTabIDs.isDisjoint(with: visibleIDs)
+                || hasArchivedContent(section, course: course)
+        }
+    }
+
+    /// Some institutions hide a default tab from the student nav (Griffith
+    /// swaps "Assignments"/"Files" for custom-branded LTI equivalents like
+    /// "Marks") without disabling the underlying content — the Assignments
+    /// API still serves it, and we still archive it. Hiding the tab here too
+    /// would make real, downloaded content unreachable in the app, so a
+    /// section with content always stays visible regardless of what the
+    /// institution's own nav bar shows.
+    private func hasArchivedContent(_ section: CourseSection, course: Course) -> Bool {
+        switch section {
+        case .home: true
+        case .modules: !course.modules.isEmpty
+        case .syllabus: !(course.syllabusBodyLocalPath ?? "").isEmpty
+        case .announcements: !course.announcements.isEmpty
+        case .discussions: !course.discussions.isEmpty
+        case .assignments: !course.assignments.isEmpty
+        case .whatIf: !course.assignments.isEmpty
+        case .files: !course.fileTree.isEmpty
+        case .pages: !course.pages.isEmpty
         }
     }
 }

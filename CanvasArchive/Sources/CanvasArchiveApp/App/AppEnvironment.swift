@@ -30,8 +30,8 @@ import CanvasArchiveCore
 /// being written by sibling agents.
 struct AppServices: Sendable {
     var makeLayout: @Sendable (_ archiveRoot: URL) -> any ArchiveLayoutProviding
-    var makeAPIClient: @Sendable (_ environment: CanvasEnvironment) -> any CanvasAPIProviding
-    var makeIndex: @Sendable (_ searchIndexURL: URL) -> any FullTextIndexing
+    var makeAPIClient: @Sendable (_ environment: CanvasEnvironment, _ authenticator: any CanvasAuthenticator) -> any CanvasAPIProviding
+    var makeIndex: @Sendable (_ searchIndexURL: URL) async -> any FullTextIndexing
     var makeSyncEngine: @Sendable (_ deps: SyncEngineDependencies) -> any SyncEngineProviding
 
     struct SyncEngineDependencies: Sendable {
@@ -40,26 +40,79 @@ struct AppServices: Sendable {
         var index: any FullTextIndexing
         var container: ModelContainer
         var reporter: any SyncProgressReporting
+        var mediaPreferences: MediaPreferences = .default
     }
 
     /// App-local stand-ins. Everything conforms to the real protocols; the sync
-    /// engine + API client are inert until the Core implementations replace them.
+    /// engine is inert until `IncrementalSyncEngine` is wired in here.
     static let previewStub = AppServices(
         makeLayout: { AppArchiveLayout(root: $0) },
-        makeAPIClient: { StubCanvasAPIClient(environment: $0) },
-        makeIndex: { StubFullTextIndex(url: $0) },
+        makeAPIClient: { environment, _ in StubCanvasAPIClient(environment: environment) },
+        makeIndex: { url in StubFullTextIndex(url: url) },
         makeSyncEngine: { StubSyncEngine(reporter: $0.reporter) }
     )
 
-    /// TODO: point these at `CanvasArchiveCore` once the initializers exist, e.g.
-    ///   makeLayout:      { ArchiveLayout(root: $0) }
-    ///   makeAPIClient:   { CanvasAPIClient(environment: $0, tokenStore: KeychainTokenStore()) }
-    ///   makeIndex:       { FTS5Index(url: $0) }
-    ///   makeSyncEngine:  { IncrementalSyncEngine(api: $0.api, layout: $0.layout,
-    ///                                            index: $0.index, container: $0.container,
-    ///                                            reporter: $0.reporter) }
-    /// (with an adapter if `IncrementalSyncEngine` does not adopt `SyncEngineProviding`).
-    static let live = previewStub
+    /// The real Canvas stack: `CanvasAPIClient` (whichever `CanvasAuthenticator`
+    /// `AppEnvironment.signIn` built — Bearer PAT or captured session cookies),
+    /// Core's `ArchiveLayout`, `AssetPipeline`, `IncrementalSyncEngine` — actual
+    /// content sync (modules/pages/files/downloads persisted into SwiftData) —
+    /// and `FTS5Index` for real full-text search. `CoreSyncEngineAdapter`
+    /// bridges the engine's Core-shaped `plan`/`run` to the
+    /// `SyncEngineProviding` surface the app's `SyncCoordinator` drives.
+    /// `FTS5Index.init` can throw (a corrupt/locked SQLite file); fall back to
+    /// the inert stub rather than leaving the archive unopenable — sync still
+    /// works, only in-app search is affected.
+    static let live = AppServices(
+        makeLayout: { ArchiveLayout(root: $0) },
+        makeAPIClient: { environment, authenticator in
+            CanvasAPIClient(environment: environment, authenticator: authenticator)
+        },
+        makeIndex: liveIndex,
+        makeSyncEngine: liveSyncEngine
+    )
+
+    private static func liveIndex(url: URL) async -> any FullTextIndexing {
+        if let real = try? await FTS5Index(url: url) { return real }
+        return StubFullTextIndex(url: url)
+    }
+
+    private static func liveSyncEngine(_ deps: SyncEngineDependencies) -> any SyncEngineProviding {
+        guard let api = deps.api else {
+            return StubSyncEngine(reporter: deps.reporter)   // not signed in yet
+        }
+        let pipeline = AssetPipeline(api: api, layout: deps.layout, videoLocalizer: videoLocalizer(for: deps))
+        let engine = IncrementalSyncEngine(api: api,
+                                           pipeline: pipeline,
+                                           layout: deps.layout,
+                                           index: deps.index,
+                                           container: deps.container,
+                                           progress: deps.reporter,
+                                           media: deps.mediaPreferences)
+        return CoreSyncEngineAdapter(engine: engine)
+    }
+
+    /// `AssetPipeline`'s default is `DisabledVideoLocalizer` — video download
+    /// only actually happens when the user has pointed Settings ▸ Media ▸
+    /// "yt-dlp helper" at a real executable.
+    private static func videoLocalizer(for deps: SyncEngineDependencies) -> any VideoLocalizing {
+        #if os(macOS)
+        guard let path = deps.mediaPreferences.ytdlpHelperPath, !path.isEmpty else {
+            return DisabledVideoLocalizer()
+        }
+        return YTDLPVideoLocalizer(helperPath: path)
+        #else
+        return DisabledVideoLocalizer()
+        #endif
+    }
+}
+
+/// Which credential kind is on file for an account — persisted (UserDefaults,
+/// not Keychain: it names a slot, it isn't a secret) so `restoreSessionIfPossible`
+/// knows whether to rebuild a `BearerTokenAuthenticator` or a
+/// `SessionCookieAuthenticator` without probing both Keychain services.
+enum AuthMode: String, Sendable {
+    case bearerToken
+    case sessionCookies
 }
 
 // MARK: - AppEnvironment
@@ -68,12 +121,14 @@ enum AppEnvironmentError: LocalizedError {
     case notAnArchive(URL)
     case noArchiveOpen
     case archiveRecordMissing
+    case emptyCookiePaste
 
     var errorDescription: String? {
         switch self {
         case .notAnArchive(let url): "No CanvasArchive metadata store was found in \(url.lastPathComponent)."
         case .noArchiveOpen: "No archive is open."
         case .archiveRecordMissing: "The archive folder has no Archive record."
+        case .emptyCookiePaste: "That didn't look like a Cookie header — paste the full value copied from your browser's dev tools (\"name=value; name=value; …\")."
         }
     }
 }
@@ -93,6 +148,12 @@ final class AppEnvironment {
     private(set) var apiClient: (any CanvasAPIProviding)?
     private(set) var sync: SyncCoordinator?
 
+    /// Set after the launch-time credential probe (`restoreSessionIfPossible`)
+    /// gets an auth failure back from Canvas — the stored token/cookies are
+    /// there, but Canvas no longer accepts them. Drives the "please
+    /// re-authenticate" prompt.
+    private(set) var credentialNeedsAttention = false
+
     /// Surfaced so views can show inline errors without a throwing call site.
     var lastError: String?
 
@@ -102,18 +163,20 @@ final class AppEnvironment {
     // Collaborators ------------------------------------------------------
     private let services: AppServices
     private let keychain = KeychainTokenStore()
+    private let cookieStore = KeychainCredentialStore(service: "app.canvasarchive.cookies")
     private var securityScopedRoot: URL?
 
     private let lastArchiveBookmarkKey = "app.canvasarchive.lastArchiveBookmark"
+    private func authModeKey(for account: String) -> String { "app.canvasarchive.authMode.\(account)" }
 
-    init(services: AppServices = .previewStub) {
+    init(services: AppServices = .live) {
         self.services = services
     }
 
     // MARK: Archive lifecycle
 
     /// Open an existing archive folder (must already contain a metadata store).
-    func openArchive(at folder: URL) throws {
+    func openArchive(at folder: URL) async throws {
         let scoped = folder.startAccessingSecurityScopedResource()
         defer { if !scoped { /* not scoped (e.g. app container) — fine */ } }
 
@@ -121,6 +184,11 @@ final class AppEnvironment {
         guard FileManager.default.fileExists(atPath: layout.metadataStoreURL.path) else {
             if scoped { folder.stopAccessingSecurityScopedResource() }
             throw AppEnvironmentError.notAnArchive(folder)
+        }
+        // Idempotent (checks `.vendor-version`) — catches an archive created
+        // before vendor install was wired in, or a pinned-version bump.
+        if let realLayout = layout as? ArchiveLayout {
+            try? realLayout.installVendorAssets(from: CanvasArchiveCoreResources.bundle)
         }
 
         let container = try CanvasArchiveSchema.container(at: layout.metadataStoreURL)
@@ -130,13 +198,13 @@ final class AppEnvironment {
             throw AppEnvironmentError.archiveRecordMissing
         }
 
-        adopt(container: container, layout: layout, archive: archive, root: folder, scoped: scoped)
+        await adopt(container: container, layout: layout, archive: archive, root: folder, scoped: scoped)
         persistLastArchiveBookmark(for: folder)
         restoreSessionIfPossible(account: archive.id.uuidString)
     }
 
     /// Create a brand-new archive rooted at `exportDir`.
-    func createArchive(baseURL: URL, label: String, exportDir: URL) throws {
+    func createArchive(baseURL: URL, label: String, exportDir: URL) async throws {
         let scoped = exportDir.startAccessingSecurityScopedResource()
         let layout = services.makeLayout(exportDir)
 
@@ -148,8 +216,12 @@ final class AppEnvironment {
                     layout.root.appending(path: "courses", directoryHint: .isDirectory)] {
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         }
-        // TODO: copy the vendored KaTeX/MathJax + viewer chrome from
-        // `Bundle.module` of CanvasArchiveCore into `layout.vendorDirectory`.
+        // Offline KaTeX/MathJax + viewer chrome, so exported pages render math
+        // and navigate correctly with zero network access. Best-effort: a
+        // missing/stale vendor payload shouldn't block creating the archive.
+        if let realLayout = layout as? ArchiveLayout {
+            try? realLayout.installVendorAssets(from: CanvasArchiveCoreResources.bundle)
+        }
 
         let container = try CanvasArchiveSchema.container(at: layout.metadataStoreURL)
         let context = ModelContext(container)
@@ -167,12 +239,12 @@ final class AppEnvironment {
         context.insert(archive)
         try context.save()
 
-        adopt(container: container, layout: layout, archive: archive, root: exportDir, scoped: scoped)
+        await adopt(container: container, layout: layout, archive: archive, root: exportDir, scoped: scoped)
         persistLastArchiveBookmark(for: exportDir)
     }
 
     /// Re-open whatever archive was open last launch, if the bookmark resolves.
-    func restoreLastArchive() {
+    func restoreLastArchive() async {
         guard modelContainer == nil,
               let data = UserDefaults.standard.data(forKey: lastArchiveBookmarkKey)
         else { return }
@@ -187,7 +259,7 @@ final class AppEnvironment {
                                  relativeTo: nil,
                                  bookmarkDataIsStale: &stale)
         else { return }
-        do { try openArchive(at: url) }
+        do { try await openArchive(at: url) }
         catch { lastError = error.localizedDescription }
     }
 
@@ -216,22 +288,113 @@ final class AppEnvironment {
     func signIn(token: String, baseURL: URL, requireBiometrics: Bool) throws {
         guard let account = currentAccountKey() else { throw AppEnvironmentError.noArchiveOpen }
         try keychain.save(token: token, account: account, requireBiometrics: requireBiometrics)
+        try? cookieStore.delete(account: account)   // clear any stale session from a prior cookie sign-in
+        UserDefaults.standard.set(AuthMode.bearerToken.rawValue, forKey: authModeKey(for: account))
 
+        adoptBaseURLIfNeeded(baseURL)
+        let environment = CanvasEnvironment(baseURL: baseURL, keychainAccount: account)
+        let authenticator = BearerTokenAuthenticator(store: KeychainCredentialStore(service: "app.canvasarchive.token"),
+                                                     account: account)
+        apiClient = services.makeAPIClient(environment, authenticator)
+        rebuildSyncStack()
+    }
+
+    /// Sign in with a captured browser session instead of a Personal Access
+    /// Token — for institutions where a student can't self-issue one.
+    /// `rawCookieHeader` is whatever was copied from the browser's dev tools
+    /// (`"canvas_session=...; _csrf_token=...; ..."`); `csrfToken` overrides
+    /// the `_csrf_token` cookie value if Canvas ever needs a distinct one.
+    /// Stored in the Keychain as a JSON blob, same access-control posture as
+    /// the PAT path — never held anywhere else.
+    func signIn(rawCookieHeader: String, csrfToken: String?, baseURL: URL, requireBiometrics: Bool) throws {
+        guard let account = currentAccountKey() else { throw AppEnvironmentError.noArchiveOpen }
+        let session = SessionCookieAuthenticator.Session(rawCookieHeader: rawCookieHeader, csrfToken: csrfToken)
+        guard !session.cookies.isEmpty else { throw AppEnvironmentError.emptyCookiePaste }
+
+        let encoded = try JSONEncoder().encode(session)
+        try cookieStore.save(String(decoding: encoded, as: UTF8.self), account: account)
+        try? keychain.deleteToken(account: account)   // clear any stale PAT from a prior token sign-in
+        UserDefaults.standard.set(AuthMode.sessionCookies.rawValue, forKey: authModeKey(for: account))
+
+        adoptBaseURLIfNeeded(baseURL)
+        let environment = CanvasEnvironment(baseURL: baseURL, keychainAccount: account)
+        let authenticator = SessionCookieAuthenticator(store: cookieStore, account: account)
+        apiClient = services.makeAPIClient(environment, authenticator)
+        rebuildSyncStack()
+    }
+
+    func signOut() {
+        if let account = currentAccountKey() {
+            try? keychain.deleteToken(account: account)
+            try? cookieStore.delete(account: account)
+            UserDefaults.standard.removeObject(forKey: authModeKey(for: account))
+        }
+        apiClient = nil
+        credentialNeedsAttention = false
+        rebuildSyncStack()
+    }
+
+    /// Dismiss the "please re-authenticate" prompt — called whether the user
+    /// acts on it (opens Settings) or just dismisses it. It reappears on the
+    /// next launch-time probe if the credential is still bad.
+    func acknowledgeCredentialWarning() {
+        credentialNeedsAttention = false
+    }
+
+    // MARK: Re-authenticate prefill
+
+    /// Which credential kind is currently on file, so "Re-authenticate…" can
+    /// open the matching tab instead of always defaulting to Access Token.
+    func currentAuthMode() -> AuthMode? {
+        guard let account = currentAccountKey() else { return nil }
+        return UserDefaults.standard.string(forKey: authModeKey(for: account)).flatMap(AuthMode.init(rawValue:))
+    }
+
+    /// The PAT currently in the Keychain for this archive's account, if any —
+    /// read back so "Re-authenticate…" can show what's already there instead
+    /// of a blank field. Never leaves this process; same Keychain item
+    /// `signIn(token:...)` writes.
+    func currentStoredToken() -> String? {
+        guard let account = currentAccountKey() else { return nil }
+        return try? keychain.readToken(account: account)
+    }
+
+    /// The session cookies currently in the Keychain for this archive's
+    /// account, if any — same purpose as `currentStoredToken()` for the
+    /// cookie sign-in path.
+    func currentStoredCookieSession() -> SessionCookieAuthenticator.Session? {
+        guard let account = currentAccountKey(),
+              let raw = try? cookieStore.read(account: account),
+              let data = raw.data(using: .utf8)
+        else { return nil }
+        return try? JSONDecoder().decode(SessionCookieAuthenticator.Session.self, from: data)
+    }
+
+    // MARK: Credential validation
+
+    /// Cheap authenticated probe (current user) run after the launch-time
+    /// session restore. A `401`/expired-credential error flips
+    /// `credentialNeedsAttention` so the UI can prompt the user to update it;
+    /// any other failure (offline, Canvas hiccup, rate limit) is left alone —
+    /// only an actual auth rejection should trigger a "please re-sign-in" nag.
+    private func validateStoredCredential() async {
+        guard let apiClient else { return }
+        do {
+            _ = try await apiClient.data(for: CanvasRequest(path: "users/self"))
+            credentialNeedsAttention = false
+        } catch CanvasAPIError.notAuthenticated, CanvasAPIError.unauthorizedStrippedRedirect {
+            credentialNeedsAttention = true
+        } catch {
+            // Network/rate-limit/etc. — not evidence the credential itself is bad.
+        }
+    }
+
+    private func adoptBaseURLIfNeeded(_ baseURL: URL) {
         if let archive = currentArchiveRecord(), archive.canvasBaseURL != baseURL.absoluteString {
             archive.canvasBaseURL = baseURL.absoluteString
             try? modelContainer?.mainContext.save()
             canvasBaseURL = baseURL
         }
-
-        let env = CanvasEnvironment(baseURL: baseURL, keychainAccount: account)
-        apiClient = services.makeAPIClient(env)
-        rebuildSyncStack()
-    }
-
-    func signOut() {
-        if let account = currentAccountKey() { try? keychain.deleteToken(account: account) }
-        apiClient = nil
-        rebuildSyncStack()
     }
 
     // MARK: File resolution
@@ -254,7 +417,7 @@ final class AppEnvironment {
                        layout: any ArchiveLayoutProviding,
                        archive: Archive,
                        root: URL,
-                       scoped: Bool) {
+                       scoped: Bool) async {
         if let previous = securityScopedRoot, previous != root {
             previous.stopAccessingSecurityScopedResource()
         }
@@ -266,7 +429,7 @@ final class AppEnvironment {
         self.archiveID = archive.persistentModelID
         self.archiveTitle = archive.title
         self.canvasBaseURL = URL(string: archive.canvasBaseURL)
-        self.searchIndex = services.makeIndex(layout.searchIndexURL)
+        self.searchIndex = await services.makeIndex(layout.searchIndexURL)
         rebuildSyncStack()
     }
 
@@ -277,13 +440,15 @@ final class AppEnvironment {
         }
         let services = self.services
         let api = self.apiClient
+        let media = currentArchiveRecord()?.mediaPreferences ?? .default
         // The coordinator builds the engine with *itself* as the progress reporter.
         sync = SyncCoordinator { reporter in
             services.makeSyncEngine(.init(api: api,
                                           layout: layout,
                                           index: index,
                                           container: container,
-                                          reporter: reporter))
+                                          reporter: reporter,
+                                          mediaPreferences: media))
         }
     }
 
@@ -292,14 +457,29 @@ final class AppEnvironment {
     }
 
     private func restoreSessionIfPossible(account: String) {
-        // A silent probe: try to read the token. If it is ACL-gated this may
-        // prompt — acceptable on explicit "open archive", but a future refinement
-        // is a non-prompting existence check + lazy unlock on first API use.
-        guard let token = try? keychain.readToken(account: account), !token.isEmpty,
-              let base = canvasBaseURL else { return }
-        let env = CanvasEnvironment(baseURL: base, keychainAccount: account)
-        apiClient = services.makeAPIClient(env)
+        // A silent probe: try to read the credential. If it is ACL-gated this
+        // may prompt — acceptable on explicit "open archive", but a future
+        // refinement is a non-prompting existence check + lazy unlock on
+        // first API use.
+        guard let base = canvasBaseURL else { return }
+        let mode = UserDefaults.standard.string(forKey: authModeKey(for: account))
+            .flatMap(AuthMode.init(rawValue:)) ?? .bearerToken
+
+        let authenticator: any CanvasAuthenticator
+        switch mode {
+        case .bearerToken:
+            guard let token = try? keychain.readToken(account: account), !token.isEmpty else { return }
+            authenticator = BearerTokenAuthenticator(store: KeychainCredentialStore(service: "app.canvasarchive.token"),
+                                                     account: account)
+        case .sessionCookies:
+            guard (try? cookieStore.read(account: account)) != nil else { return }
+            authenticator = SessionCookieAuthenticator(store: cookieStore, account: account)
+        }
+
+        let environment = CanvasEnvironment(baseURL: base, keychainAccount: account)
+        apiClient = services.makeAPIClient(environment, authenticator)
         rebuildSyncStack()
+        Task { await validateStoredCredential() }
     }
 
     private func persistLastArchiveBookmark(for url: URL) {
@@ -421,5 +601,90 @@ actor StubSyncEngine: SyncEngineProviding {
                              itemsDiscovered: 0, itemsUpdated: 0, bytesDownloaded: 0,
                              requestCount: 0, failureCount: 0,
                              wasCancelled: cancellation.isCancelled)
+    }
+
+    func verifyOnDisk() async throws -> Int { 0 }
+}
+
+/// Bridges the real `IncrementalSyncEngine` (Core-shaped `plan`/`run`,
+/// `CanvasDTO.Course` discovery, its own `SyncCancellationToken` type) to the
+/// app-layer `SyncEngineProviding` surface `SyncCoordinator` drives.
+///
+/// `plan()` and `run()` are necessarily sequential on one adapter instance —
+/// `run` re-executes the Core `SyncPlanSummary` `plan()` produced (its own
+/// `generatedAt`/staleness check needs the exact object, not a
+/// reconstruction), stashed in `lastCorePlan`. That matches how
+/// `SyncCoordinator` actually drives this: build a plan, then run *that*
+/// plan, one at a time, never interleaved across two in-flight plans.
+actor CoreSyncEngineAdapter: SyncEngineProviding {
+    private let engine: IncrementalSyncEngine
+    private var lastCorePlan: CanvasArchiveCore.SyncPlanSummary?
+
+    init(engine: IncrementalSyncEngine) {
+        self.engine = engine
+    }
+
+    func discoverCourses() async throws -> [DiscoveredCourse] {
+        let courses = try await engine.discoverCourses()
+        return courses.map { dto in
+            DiscoveredCourse(canvasID: dto.id.int,
+                             name: dto.name ?? "Untitled Course",
+                             courseCode: dto.courseCode ?? "",
+                             term: dto.term?.name)
+        }
+    }
+
+    func plan(courseCanvasIDs: [Int]) async throws -> SyncPlan {
+        let corePlan = try await engine.plan(courseCanvasIDs: courseCanvasIDs)
+        lastCorePlan = corePlan
+        return SyncPlan(
+            courseCanvasIDs: corePlan.courseCanvasIDs,
+            lines: corePlan.plans.map { coursePlan in
+                SyncPlan.Line(courseCanvasID: coursePlan.courseCanvasID,
+                              courseName: coursePlan.courseName,
+                              newItems: coursePlan.items.filter { $0.action == .create }.count,
+                              updatedItems: coursePlan.items.filter { $0.action == .updateRevision }.count,
+                              assetCount: coursePlan.newAssetCount + coursePlan.updatedAssetCount,
+                              estimatedBytes: coursePlan.downloadEstimate)
+            },
+            totalNewItems: corePlan.items(.create),
+            totalUpdatedItems: corePlan.items(.updateRevision),
+            totalAssets: corePlan.plans.reduce(0) { $0 + $1.newAssetCount + $1.updatedAssetCount },
+            estimatedBytes: corePlan.totalDownloadsEstimate)
+    }
+
+    func run(plan: SyncPlan, cancellation: SyncCancellationToken) async throws -> SyncRunResult {
+        guard let corePlan = lastCorePlan, corePlan.courseCanvasIDs == plan.courseCanvasIDs else {
+            throw SyncError.planRejected(reason: "no matching plan on hand — call plan(courseCanvasIDs:) again")
+        }
+        lastCorePlan = nil
+
+        // Bridge the app's poll-based cancellation flag onto Core's own
+        // `SyncCancellationToken` type (same shape, different module — the
+        // engine's `init` requires its own type, not the app's).
+        let coreToken = CanvasArchiveCore.SyncCancellationToken()
+        let bridge = Task {
+            while !cancellation.isCancelled {
+                if Task.isCancelled { return }
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+            coreToken.cancel()
+        }
+        defer { bridge.cancel() }
+
+        let summary = try await engine.run(plan: corePlan, cancellation: coreToken)
+        return SyncRunResult(startedAt: summary.startedAt,
+                             finishedAt: summary.finishedAt,
+                             itemsDiscovered: summary.itemsDiscovered,
+                             itemsUpdated: summary.itemsUpdated,
+                             bytesDownloaded: summary.bytesDownloaded,
+                             requestCount: summary.requestCount,
+                             failureCount: summary.failures.count,
+                             wasCancelled: summary.wasCancelled)
+    }
+
+    @discardableResult
+    func verifyOnDisk() async throws -> Int {
+        try await engine.verifyOnDisk()
     }
 }

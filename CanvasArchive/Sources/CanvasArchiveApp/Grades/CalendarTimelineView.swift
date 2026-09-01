@@ -1,0 +1,314 @@
+//
+//  CalendarTimelineView.swift
+//  CanvasArchiveApp
+//
+//  A real month-grid calendar (Outlook/Teams-style), not a flat list: pick a
+//  month, dots on each day mark assignments due that day (colored by
+//  submission status), tap a day to see its agenda below the grid.
+//  Submission status: on-time / late / pending / overdue / extended,
+//  respecting a per-assignment "approved extension" flag so a late-but-
+//  excused submission doesn't read as a penalty.
+//
+
+import SwiftUI
+import SwiftData
+import CanvasArchiveCore
+
+struct CalendarTimelineView: View {
+    var openCourse: (PersistentIdentifier) -> Void
+
+    @Query(sort: \Course.name) private var courses: [Course]
+    @State private var statusFilter: SubmissionStatus?
+    @State private var displayedMonth = Calendar.current.date(from: Calendar.current.dateComponents([.year, .month], from: .now)) ?? .now
+    @State private var selectedDay = Calendar.current.startOfDay(for: .now)
+
+    private enum SubmissionStatus: String, CaseIterable {
+        case onTime = "Submitted On-Time"
+        case late = "Submitted Late"
+        case extended = "Extended"
+        case pending = "Pending / Upcoming"
+        case overdue = "Overdue"
+
+        var tint: Color {
+            switch self {
+            case .onTime: Palette.ok
+            case .late: Palette.bad
+            case .extended: Palette.info
+            case .pending: Palette.neutral
+            case .overdue: Palette.warn
+            }
+        }
+        var symbol: String {
+            switch self {
+            case .onTime: "checkmark.circle.fill"
+            case .late: "exclamationmark.circle.fill"
+            case .extended: "calendar.badge.clock"
+            case .pending: "clock"
+            case .overdue: "exclamationmark.triangle.fill"
+            }
+        }
+    }
+
+    private struct Row: Identifiable {
+        var id: PersistentIdentifier { assignmentID }
+        var assignmentID: PersistentIdentifier
+        var courseID: PersistentIdentifier
+        var courseName: String
+        var title: String
+        var dueAt: Date
+        var status: SubmissionStatus
+    }
+
+    private var rows: [Row] {
+        var out: [Row] = []
+        for course in courses where course.outcome != .dropped {
+            for a in course.assignments {
+                guard let due = a.dueAt else { continue }
+                out.append(Row(assignmentID: a.persistentModelID, courseID: course.persistentModelID,
+                               courseName: course.name, title: a.name, dueAt: due,
+                               status: status(for: a, dueAt: due)))
+            }
+        }
+        return out.sorted { $0.dueAt < $1.dueAt }
+    }
+
+    private func status(for assignment: Assignment, dueAt: Date) -> SubmissionStatus {
+        if let sub = assignment.submission, sub.submittedAt != nil {
+            if sub.late {
+                return assignment.hasApprovedExtension ? .extended : .late
+            }
+            return .onTime
+        }
+        if assignment.hasApprovedExtension { return .extended }
+        return dueAt < .now ? .overdue : .pending
+    }
+
+    private var filteredRows: [Row] {
+        guard let statusFilter else { return rows }
+        return rows.filter { $0.status == statusFilter }
+    }
+
+    private var rowsByDay: [Date: [Row]] {
+        Dictionary(grouping: filteredRows) { Calendar.current.startOfDay(for: $0.dueAt) }
+    }
+
+    private var selectedDayRows: [Row] {
+        (rowsByDay[Calendar.current.startOfDay(for: selectedDay)] ?? []).sorted { $0.dueAt < $1.dueAt }
+    }
+
+    var body: some View {
+        Group {
+            if rows.isEmpty {
+                EmptyStateView(title: "No Due Dates Yet",
+                               message: "Assignments with a due date will show up here once courses are synced.",
+                               systemImage: "calendar")
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Spacing.l) {
+                        monthHeader
+                        monthGrid
+                        Divider()
+                        agendaSection
+                    }
+                    .padding(Spacing.l)
+                }
+            }
+        }
+        .navigationTitle("Calendar")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .toolbar {
+            ToolbarItem {
+                Menu {
+                    Picker("Status", selection: $statusFilter) {
+                        Text("All").tag(SubmissionStatus?.none)
+                        ForEach(SubmissionStatus.allCases, id: \.self) { s in
+                            Text(s.rawValue).tag(SubmissionStatus?.some(s))
+                        }
+                    }
+                } label: {
+                    Label("Filter", systemImage: "line.3.horizontal.decrease.circle")
+                }
+            }
+        }
+    }
+
+    // MARK: Month header
+
+    private var monthHeader: some View {
+        HStack(spacing: Spacing.s) {
+            Text(displayedMonth.formatted(.dateTime.month(.wide).year()))
+                .font(.title3.weight(.semibold))
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: Spacing.s)
+            Button("Today") { jumpToToday() }
+                .buttonStyle(.bordered)
+                .lineLimit(1)
+            HStack(spacing: 0) {
+                Button { changeMonth(by: -1) } label: { Image(systemName: "chevron.left") }
+                    .padding(.horizontal, Spacing.s)
+                Button { changeMonth(by: 1) } label: { Image(systemName: "chevron.right") }
+                    .padding(.horizontal, Spacing.s)
+            }
+            .buttonStyle(.borderless)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func changeMonth(by delta: Int) {
+        if let d = Calendar.current.date(byAdding: .month, value: delta, to: displayedMonth) {
+            displayedMonth = d
+        }
+    }
+
+    private func jumpToToday() {
+        displayedMonth = Calendar.current.date(from: Calendar.current.dateComponents([.year, .month], from: .now)) ?? .now
+        selectedDay = Calendar.current.startOfDay(for: .now)
+    }
+
+    // MARK: Month grid
+
+    private let dayCellHeight: CGFloat = 64
+    private let gridColumns = Array(repeating: GridItem(.flexible(), spacing: 4), count: 7)
+
+    private var weekdaySymbols: [String] {
+        let cal = Calendar.current
+        let symbols = cal.shortWeekdaySymbols
+        let offset = cal.firstWeekday - 1
+        return Array(symbols[offset...] + symbols[..<offset])
+    }
+
+    /// `nil` entries are leading/trailing blanks so the grid always shows
+    /// complete weeks.
+    private var daysInGrid: [Date?] {
+        let cal = Calendar.current
+        guard let range = cal.range(of: .day, in: .month, for: displayedMonth),
+              let firstOfMonth = cal.date(from: cal.dateComponents([.year, .month], from: displayedMonth))
+        else { return [] }
+        let firstOfMonthWeekday = cal.component(.weekday, from: firstOfMonth)
+        let leadingBlanks = (firstOfMonthWeekday - cal.firstWeekday + 7) % 7
+        var days: [Date?] = Array(repeating: nil, count: leadingBlanks)
+        for offset in range {
+            if let date = cal.date(byAdding: .day, value: offset - 1, to: firstOfMonth) {
+                days.append(date)
+            }
+        }
+        while days.count % 7 != 0 { days.append(nil) }
+        return days
+    }
+
+    private var monthGrid: some View {
+        VStack(spacing: Spacing.xs) {
+            HStack(spacing: 4) {
+                ForEach(weekdaySymbols, id: \.self) { symbol in
+                    Text(symbol)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            LazyVGrid(columns: gridColumns, spacing: 4) {
+                ForEach(Array(daysInGrid.enumerated()), id: \.offset) { _, date in
+                    if let date {
+                        dayCell(date)
+                    } else {
+                        Color.clear.frame(height: dayCellHeight)
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func dayCell(_ date: Date) -> some View {
+        let cal = Calendar.current
+        let isToday = cal.isDateInToday(date)
+        let isSelected = cal.isDate(date, inSameDayAs: selectedDay)
+        let dayRows = rowsByDay[cal.startOfDay(for: date)] ?? []
+        let maxDots = 3
+
+        return Button {
+            selectedDay = cal.startOfDay(for: date)
+        } label: {
+            VStack(spacing: 3) {
+                Text("\(cal.component(.day, from: date))")
+                    .font(.caption.weight(isToday ? .bold : .regular))
+                    .foregroundStyle(isToday ? Palette.info : .primary)
+                    .lineLimit(1)
+                HStack(spacing: 2) {
+                    ForEach(Array(dayRows.prefix(maxDots).enumerated()), id: \.offset) { _, row in
+                        Circle().fill(row.status.tint).frame(width: 5, height: 5)
+                    }
+                    if dayRows.count > maxDots {
+                        Text("+\(dayRows.count - maxDots)")
+                            .font(.system(size: 8, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                .frame(height: 8)
+            }
+            .frame(maxWidth: .infinity, minHeight: dayCellHeight, maxHeight: dayCellHeight)
+            .background(isSelected ? Palette.info.opacity(0.18) : (isToday ? Palette.info.opacity(0.08) : Color.clear),
+                       in: RoundedRectangle(cornerRadius: Radius.s))
+            .overlay(RoundedRectangle(cornerRadius: Radius.s)
+                .stroke(isSelected ? Palette.info : Color.clear, lineWidth: 1.5))
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: Agenda (selected day)
+
+    @ViewBuilder private var agendaSection: some View {
+        VStack(alignment: .leading, spacing: Spacing.s) {
+            Text(selectedDay.formatted(date: .complete, time: .omitted))
+                .font(.headline)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            if selectedDayRows.isEmpty {
+                Text("Nothing due this day.")
+                    .font(.callout).foregroundStyle(.secondary)
+            } else {
+                ForEach(selectedDayRows) { row in
+                    agendaRow(row)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func agendaRow(_ row: Row) -> some View {
+        Button {
+            openCourse(row.courseID)
+        } label: {
+            HStack(alignment: .top, spacing: Spacing.m) {
+                Image(systemName: row.status.symbol)
+                    .foregroundStyle(row.status.tint)
+                    .frame(width: 20)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(row.title)
+                        .font(.callout.weight(.medium)).foregroundStyle(.primary)
+                        .lineLimit(2).truncationMode(.tail)
+                    Text(row.courseName)
+                        .font(.caption).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.tail)
+                }
+                Spacer(minLength: Spacing.s)
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(row.dueAt.formatted(date: .omitted, time: .shortened))
+                        .font(.caption).lineLimit(1)
+                    Badge(text: row.status.rawValue, tint: row.status.tint)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+            }
+            .padding(Spacing.s)
+            .background(Palette.cardBackground, in: RoundedRectangle(cornerRadius: Radius.s))
+        }
+        .buttonStyle(.plain)
+    }
+}

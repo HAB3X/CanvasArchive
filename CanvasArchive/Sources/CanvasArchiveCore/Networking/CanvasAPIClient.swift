@@ -12,9 +12,11 @@ import Foundation
 //     Canvas host for S3 / CloudFront / inst-fs / R2 (see RedirectStripper.swift).
 //   * `TokenBucketRateLimiter` gating every send and folding every response's
 //     `X-Rate-Limit-*` headers back in, with clamped `Retry-After` backoff.
-//   * `KeychainTokenStore` read lazily once, then cached in-memory for the life
-//     of the client (a `TokenProvider` actor serialises the first read so a
-//     biometric-gated item prompts at most once).
+//   * A `CanvasAuthenticator` (see CanvasAuthentication.swift) attaches the auth
+//     headers on every request — `BearerTokenAuthenticator` (PAT, the default)
+//     or `SessionCookieAuthenticator` (captured browser session) are
+//     interchangeable here; each caches its credential behind its own actor so
+//     a biometric-gated Keychain item prompts at most once per client lifetime.
 //   * `CanvasEnvironment` for the API root.
 //
 // `Sendable` (not `@unchecked`): every stored property is itself `Sendable`.
@@ -69,12 +71,12 @@ public final class CanvasAPIClient: CanvasAPIProviding, Sendable {
     private let session: URLSession
     private let limiter: TokenBucketRateLimiter
     private let delegate: AuthStrippingSessionDelegate
-    private let tokenProvider: TokenProvider
+    private let authenticator: any CanvasAuthenticator
 
     // MARK: Init
 
     public init(environment: CanvasEnvironment,
-                tokenStore: KeychainTokenStore = KeychainTokenStore(),
+                authenticator: (any CanvasAuthenticator)? = nil,
                 configuration: Configuration = .default,
                 rateLimiter: TokenBucketRateLimiter? = nil) {
         self.environment = environment
@@ -85,14 +87,14 @@ public final class CanvasAPIClient: CanvasAPIProviding, Sendable {
         let sessionConfig = URLSessionConfiguration.default
         CanvasAPIClient.apply(configuration, to: sessionConfig)
         self.session = URLSession(configuration: sessionConfig, delegate: delegate, delegateQueue: nil)
-        self.tokenProvider = TokenProvider(store: tokenStore, account: environment.keychainAccount)
+        self.authenticator = authenticator ?? CanvasAPIClient.defaultAuthenticator(environment: environment)
     }
 
     /// Test seam: supply a `URLSessionConfiguration` (e.g. one carrying a stub
     /// `URLProtocol`). The auth-stripping delegate is still installed.
     public init(environment: CanvasEnvironment,
                 sessionConfiguration: URLSessionConfiguration,
-                tokenStore: KeychainTokenStore = KeychainTokenStore(),
+                authenticator: (any CanvasAuthenticator)? = nil,
                 configuration: Configuration = .default,
                 rateLimiter: TokenBucketRateLimiter? = nil) {
         self.environment = environment
@@ -102,7 +104,16 @@ public final class CanvasAPIClient: CanvasAPIProviding, Sendable {
         self.delegate = delegate
         CanvasAPIClient.apply(configuration, to: sessionConfiguration)
         self.session = URLSession(configuration: sessionConfiguration, delegate: delegate, delegateQueue: nil)
-        self.tokenProvider = TokenProvider(store: tokenStore, account: environment.keychainAccount)
+        self.authenticator = authenticator ?? CanvasAPIClient.defaultAuthenticator(environment: environment)
+    }
+
+    /// Default: Bearer PAT from the Keychain, scoped to this environment's
+    /// account key — unchanged behavior for every existing call site. Pass an
+    /// explicit `authenticator:` (e.g. `SessionCookieAuthenticator`) to opt
+    /// into the browser-session flow instead.
+    private static func defaultAuthenticator(environment: CanvasEnvironment) -> any CanvasAuthenticator {
+        BearerTokenAuthenticator(store: KeychainCredentialStore(service: "app.canvasarchive.token"),
+                                 account: environment.keychainAccount)
     }
 
     deinit {
@@ -228,14 +239,11 @@ public final class CanvasAPIClient: CanvasAPIProviding, Sendable {
                                  cachePolicy: .reloadRevalidatingCacheData,
                                  timeoutInterval: timeout)
         request.httpMethod = "GET"
-        let token: String
         do {
-            token = try await tokenProvider.token()
+            return try await authenticator.authorize(request)
         } catch {
             throw CanvasAPIError.notAuthenticated
         }
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        return request
     }
 
     /// Issue a GET with throttle + bounded retry. Non-2xx becomes a
@@ -277,7 +285,7 @@ public final class CanvasAPIClient: CanvasAPIProviding, Sendable {
                 return (data, http)
 
             case 401:
-                await tokenProvider.invalidate()
+                await authenticator.invalidateCachedCredential()
                 throw CanvasAPIError.notAuthenticated
 
             case 403 where TokenBucketRateLimiter.isRateLimitBody(data, response: http):
@@ -399,14 +407,21 @@ public final class CanvasAPIClient: CanvasAPIProviding, Sendable {
             throw CanvasAPIError.http(status: http.statusCode, url: downloadURL, body: nil)
         }
 
-        // Canvas can answer a dead file link with a 200 + HTML error page.
-        if let contentType = http.value(forHTTPHeaderField: "Content-Type")?
+        // Canvas can answer a dead file link with a 200 + HTML error/login page.
+        // But it also mislabels genuine binaries — Office docs in particular,
+        // and more so behind a CDN/WAF — as `text/html`. A real file response
+        // always carries `Content-Disposition: attachment; filename=…`; an error
+        // page never does. Only reject when BOTH signals point at an HTML page.
+        let contentType = http.value(forHTTPHeaderField: "Content-Type")?
             .lowercased()
             .split(separator: ";").first
             .map(String.init)?
-            .trimmingCharacters(in: .whitespaces),
-           contentType == "text/html",
-           !["htm", "html"].contains(destination.pathExtension.lowercased()) {
+            .trimmingCharacters(in: .whitespaces)
+        let hasAttachmentDisposition = (http.value(forHTTPHeaderField: "Content-Disposition") ?? "")
+            .lowercased().contains("attachment")
+        if contentType == "text/html",
+           !hasAttachmentDisposition,
+           !["htm", "html", "xhtml"].contains(destination.pathExtension.lowercased()) {
             byteStream.task.cancel()
             throw CanvasAPIError.http(status: http.statusCode,
                                      url: downloadURL,
@@ -532,32 +547,6 @@ public final class CanvasAPIClient: CanvasAPIProviding, Sendable {
     private static func fileSize(_ url: URL) -> Int64 {
         let values = try? url.resourceValues(forKeys: [.fileSizeKey])
         return Int64(values?.fileSize ?? 0)
-    }
-}
-
-// MARK: - Token provider
-
-/// Serialises the first Keychain read (so a biometric-gated token prompts once)
-/// and caches the value for the client's lifetime.
-private actor TokenProvider {
-    private let store: KeychainTokenStore
-    private let account: String
-    private var cached: String?
-
-    init(store: KeychainTokenStore, account: String) {
-        self.store = store
-        self.account = account
-    }
-
-    func token() throws -> String {
-        if let cached { return cached }
-        let value = try store.readToken(account: account)
-        cached = value
-        return value
-    }
-
-    func invalidate() {
-        cached = nil
     }
 }
 

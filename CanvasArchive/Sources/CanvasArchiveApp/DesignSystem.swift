@@ -139,12 +139,15 @@ struct Badge: View {
         HStack(spacing: Spacing.xs) {
             if let systemImage { Image(systemName: systemImage) }
             Text(text)
+                .lineLimit(1)
+                .truncationMode(.tail)
         }
         .font(.caption.weight(.medium))
         .padding(.horizontal, Spacing.s)
         .padding(.vertical, Spacing.xxs)
         .foregroundStyle(tint)
         .background(tint.opacity(0.15), in: Capsule())
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -160,8 +163,12 @@ struct SectionHeader<Accessory: View>: View {
 
     var body: some View {
         HStack {
-            Text(title).font(.sectionHeader).foregroundStyle(.secondary)
-            Spacer()
+            Text(title)
+                .font(.sectionHeader)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: Spacing.s)
             accessory
         }
         .padding(.vertical, Spacing.xs)

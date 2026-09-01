@@ -178,7 +178,7 @@ public struct ExternalToolCardBuilder: Sendable {
         let badge = HTMLParsing.encodeText(vendor.badge)
         let href = HTMLParsing.encodeAttribute(launchURL)
         let note = protectedContent
-            ? "This is protected \(HTMLParsing.encodeText(vendor.displayName)) content. It streams from the vendor and cannot be saved into the offline archive."
+            ? "\(HTMLParsing.encodeText(vendor.displayName)) streams this from the vendor with its own access control, so the archive keeps a link to it rather than a saved copy. Open it in a browser while you still have access."
             : "This \(HTMLParsing.encodeText(vendor.displayName)) activity runs on the vendor's servers and is not part of the offline archive."
 
         // Inline styles only — no dependency on viewer.css being present.
