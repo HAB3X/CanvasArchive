@@ -165,17 +165,33 @@ public actor AssetPipeline: AssetPipelining {
                 }
 
             case .canvasMedia:
-                // Unlike a YouTube iframe, a Canvas Studio/Kaltura media embed
-                // needs the viewer's own Canvas session to load at all — kept
-                // as a live `<iframe>` (`keepEmbed`) it renders as a large
-                // blank rectangle offline, with only a small link below it
-                // that's easy to miss. Replace the whole thing with a real,
-                // visible card instead, same as any other un-downloadable
-                // embed.
-                let outcome = spliceCard(builder: cardBuilder, match: m, vendor: .generic,
-                                         protectedContent: true, media: media,
-                                         courseDir: courseDir, edits: &edits)
-                outcomes.append(outcome)
+                // Canvas Studio embed whose owner enabled downloading, and the
+                // user asked for localization: pull the .mp4 into the archive
+                // through Canvas's own media-sources API + the auth-stripping
+                // downloader. This is the institution's own media platform with
+                // the content owner's explicit save permission — not a
+                // third-party DRM stream.
+                //
+                // Anything else — a Kaltura/Studio embed with no download
+                // permission, "embed / link only", or any failure along the way
+                // — falls back to the visible placeholder card, since a live
+                // `<iframe>` renders as a blank rectangle offline.
+                if m.downloadPermitted, media.youtube == .downloadAndLocalize,
+                   let fileID = m.canvasFileID,
+                   let rel = await localizeCanvasStudio(fileID: fileID,
+                                                        title: m.title,
+                                                        courseDir: courseDir,
+                                                        maxHeight: media.maxVideoHeight) {
+                    let ref = prefixToCourseRoot + rel
+                    edits.append((m.range,
+                        "<video controls preload=\"metadata\" src=\"\(HTMLParsing.encodeAttribute(ref))\"></video>"))
+                    outcomes.append(.localizedVideo(relativePath: rel))
+                } else {
+                    let outcome = spliceCard(builder: cardBuilder, match: m, vendor: .generic,
+                                             protectedContent: true, media: media,
+                                             courseDir: courseDir, edits: &edits)
+                    outcomes.append(outcome)
+                }
 
             case let .externalLTI(vendor):
                 // `YTDLPVideoLocalizer` isn't YouTube-specific — it just runs
@@ -249,6 +265,76 @@ public actor AssetPipeline: AssetPipelining {
             try? Data(card.urlContents.utf8).write(to: urlSibling, options: .atomic)
         }
         return card.outcome
+    }
+
+    /// Fetch a Canvas Studio video's media sources and stream the best rendition
+    /// (≤ `maxHeight`, else the smallest) into `media/video/` under `courseDir`.
+    /// Returns the course-relative path on success, `nil` on any failure —
+    /// callers fall back to a placeholder card.
+    ///
+    /// Only reached when the embed carried `custom_arc_display_download=true`;
+    /// `fileID` is the trailing integer of `custom_arc_media_id`, which Canvas
+    /// treats as a file/attachment id. The download goes through
+    /// `api.downloadFile`, so `Authorization` is stripped on the S3/CDN redirect
+    /// the media URL 302s to.
+    private func localizeCanvasStudio(fileID: Int,
+                                     title: String?,
+                                     courseDir: URL,
+                                     maxHeight: Int) async -> String? {
+        struct Source: Decodable {
+            var url: String?
+            var contentType: String?
+            var height: Int?
+            enum CodingKeys: String, CodingKey { case url, height; case contentType = "content_type" }
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                url = try? c.decode(String.self, forKey: .url)
+                contentType = try? c.decode(String.self, forKey: .contentType)
+                if let i = try? c.decode(Int.self, forKey: .height) { height = i }
+                else if let s = try? c.decode(String.self, forKey: .height) { height = Int(s) }
+            }
+        }
+        struct MediaObject: Decodable { var mediaSources: [Source]?
+            enum CodingKeys: String, CodingKey { case mediaSources = "media_sources" } }
+
+        // Canvas has moved this around; try the modern attachment route and the
+        // bare `/media_attachments/:id/media_sources` fallback.
+        let base = api.environment.baseURL
+        let requests: [CanvasRequest] = [
+            CanvasRequest(path: "media_attachments/\(fileID)"),
+            CanvasRequest(absoluteURL: base.appendingPathComponent("media_attachments/\(fileID)/media_sources"))
+        ]
+        var sources: [Source] = []
+        for req in requests {
+            guard let (data, resp) = try? await api.data(for: req),
+                  (200..<300).contains(resp.statusCode) else { continue }
+            if let obj = try? JSONDecoder().decode(MediaObject.self, from: data),
+               let s = obj.mediaSources, !s.isEmpty { sources = s; break }
+            if let arr = try? JSONDecoder().decode([Source].self, from: data), !arr.isEmpty {
+                sources = arr; break
+            }
+        }
+        let ranked = sources.compactMap { s -> (url: URL, height: Int)? in
+            guard let u = s.url, let parsed = URL(string: u) else { return nil }
+            return (parsed, s.height ?? 0)
+        }
+        guard !ranked.isEmpty else { return nil }
+        let underCap = ranked.filter { $0.height > 0 && $0.height <= maxHeight }
+        let chosen = underCap.max { $0.height < $1.height }
+            ?? ranked.min { $0.height < $1.height }!
+
+        let stem = PathSanitizer.component(title ?? "studio-\(fileID)", maxLength: 60)
+        let rel = "media/video/\(stem).mp4"
+        let dest = courseDir.appendingPathComponent(rel)
+        try? FileManager.default.createDirectory(at: dest.deletingLastPathComponent(),
+                                                 withIntermediateDirectories: true)
+        do {
+            _ = try await api.downloadFile(canvasFileID: fileID, downloadURL: chosen.url,
+                                           into: dest, expectedETag: nil, progress: nil)
+            return rel
+        } catch {
+            return nil
+        }
     }
 
     /// Lecture-capture vendors `yt-dlp` has an extractor for. Gradescope/

@@ -46,6 +46,15 @@ public struct YouTubeAndMediaDetector: Sendable {
         public var tagName: String
         /// Best-effort human label (title attr, link text-ish, or vendor name).
         public var title: String?
+        /// Canvas Studio embeds carry `custom_arc_display_download=true` when the
+        /// content owner has enabled downloading. Only then does the pipeline
+        /// try to pull the `.mp4` into the archive (and still only if the media
+        /// preference asks for localization).
+        public var downloadPermitted: Bool = false
+        /// The Canvas file / attachment id for a Studio embed (the trailing
+        /// integer of `custom_arc_media_id`), used to fetch its media sources
+        /// and stream the file with the normal auth-stripping downloader.
+        public var canvasFileID: Int? = nil
     }
 
     public let canvasHost: String?
@@ -120,6 +129,28 @@ public struct YouTubeAndMediaDetector: Sendable {
         if let cls = youTubeClassification(for: src) {
             return Match(classification: cls, url: canonicalYouTubeURL(cls),
                          range: range, tagName: tag.name, title: title)
+        }
+
+        // Canvas Studio embed: `…/external_tools/retrieve?display=…&url=<encoded
+        // instructuremedia LTI launch>`. The launch's own query carries
+        // `custom_arc_media_id=<uuid>-<attachmentID>` and, when the owner allows
+        // saving, `custom_arc_display_download=true`.
+        if lower.contains("external_tools/retrieve"), lower.contains("instructuremedia") {
+            // Page bodies carry `&amp;` in attribute values; decode before the
+            // query parse or the `url=` param reads as `amp;url`.
+            let decoded = HTMLParsing.decodeEntities(src)
+            let inner = URLComponents(string: decoded)?
+                .queryItems?.first(where: { $0.name == "url" })?.value
+            let innerItems = inner.flatMap { URLComponents(string: $0)?.queryItems } ?? []
+            let arcMediaID = innerItems.first(where: { $0.name == "custom_arc_media_id" })?.value
+            let permits = (innerItems.first(where: { $0.name == "custom_arc_display_download" })?
+                .value ?? "").lowercased() == "true"
+            let attachmentID = arcMediaID
+                .flatMap { $0.split(separator: "-").last.map(String.init) }
+                .flatMap { Int($0) }
+            return Match(classification: .canvasMedia(mediaID: arcMediaID),
+                         url: src, range: range, tagName: tag.name, title: title,
+                         downloadPermitted: permits, canvasFileID: attachmentID)
         }
 
         // Canvas media.
