@@ -541,27 +541,44 @@ public actor AssetPipeline: AssetPipelining {
     }
 
     /// Locate the course directory that contains `htmlDir` and measure the two
-    /// depths the rewriter needs. Assumes course directories are direct children
-    /// of `layout.root` (which is what `courseDirectory(courseCode:canvasID:)`
-    /// produces). Falls back to treating `htmlDir` as its own base if it is not
-    /// under `root`.
+    /// depths the rewriter needs.
+    ///
+    /// The on-disk scheme is `<root>/courses/<courseDir>/<section>/…` — the
+    /// course folder sits *two* segments below the archive root, under a
+    /// `courses/` wrapper (see `ArchiveLayout.coursesRoot`). Trimming back to
+    /// only one segment below root (the old behaviour) made every rewritten
+    /// relative asset link one `../` too deep, so localized `<img>` / file
+    /// links resolved above the folder that actually holds the bytes.
     func courseContext(for htmlDir: URL) -> CourseContext {
-        let rootComps = layout.root.standardizedFileURL.pathComponents
+        Self.courseContext(root: layout.root, htmlDir: htmlDir)
+    }
+
+    /// Pure form of `courseContext(for:)` — see that method's doc. Extracted so
+    /// the `../` arithmetic can be unit-tested without an actor instance.
+    nonisolated static func courseContext(root: URL, htmlDir: URL) -> CourseContext {
+        let rootComps = root.standardizedFileURL.pathComponents
         let dir = htmlDir.standardizedFileURL
         let dirComps = dir.pathComponents
 
         let underRoot = dirComps.count > rootComps.count
             && Array(dirComps.prefix(rootComps.count)) == rootComps
-        let depthFromRoot = underRoot ? dirComps.count - rootComps.count : 1
+        guard underRoot else {
+            return CourseContext(courseDir: dir, depthWithinCourse: 0, depthFromArchiveRoot: 1)
+        }
+        let depthFromRoot = dirComps.count - rootComps.count
 
+        // Course dir = `<root>/courses/<courseDir>` → rootComps + 2 components.
+        // If `htmlDir` is already at or above that level, use it as-is.
+        let courseDepth = rootComps.count + 2
         var courseDir = dir
-        while courseDir.standardizedFileURL.pathComponents.count > rootComps.count + 1 {
+        while courseDir.standardizedFileURL.pathComponents.count > courseDepth {
             courseDir = courseDir.deletingLastPathComponent()
         }
-        let depthWithin = max(0, dirComps.count - courseDir.standardizedFileURL.pathComponents.count)
+        let courseComps = courseDir.standardizedFileURL.pathComponents.count
+        let depthWithin = max(0, dirComps.count - courseComps)
 
-        return CourseContext(courseDir: underRoot ? courseDir : dir,
-                             depthWithinCourse: underRoot ? depthWithin : 0,
+        return CourseContext(courseDir: courseDir,
+                             depthWithinCourse: depthWithin,
                              depthFromArchiveRoot: depthFromRoot)
     }
 
