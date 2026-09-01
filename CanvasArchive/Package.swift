@@ -12,7 +12,10 @@ let package = Package(
     ],
     products: [
         .library(name: "CanvasArchiveCore", targets: ["CanvasArchiveCore"]),
-        .library(name: "CanvasArchiveApp", targets: ["CanvasArchiveApp"])
+        // Executable so `swift run CanvasArchiveApp` opens the SwiftUI app for
+        // click-testing on macOS without an Xcode project. Ship builds still go
+        // through the Xcode app target (see README §6).
+        .executable(name: "CanvasArchiveApp", targets: ["CanvasArchiveApp"])
     ],
     targets: [
         .target(
@@ -30,7 +33,7 @@ let package = Package(
                 .swiftLanguageMode(.v6)
             ]
         ),
-        .target(
+        .executableTarget(
             name: "CanvasArchiveApp",
             dependencies: ["CanvasArchiveCore"],
             swiftSettings: [
