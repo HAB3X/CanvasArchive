@@ -1,0 +1,124 @@
+import Testing
+import Foundation
+@testable import CanvasArchiveCore
+
+// =============================================================================
+// YouTubeStudioTests.swift
+//
+// Focused coverage for the hardened Canvas Studio (instructuremedia) embed
+// detection in `YouTubeAndMediaDetector`:
+//
+//   * a direct `*.instructuremedia.com` iframe with no `external_tools/retrieve`
+//     wrapper
+//   * a bare-UUID `custom_arc_media_id` (no trailing `-<digits>`), where
+//     `canvasFileID` cannot be derived but the id must still survive on
+//     `studioMediaID`
+//   * the classic wrapper + `<uuid>-<int>` id — both `canvasFileID` and
+//     `studioMediaID` populated
+// =============================================================================
+
+@Suite("Canvas Studio embed detection")
+struct YouTubeStudioTests {
+
+    private func firstCanvasMedia(in body: String,
+                                  host: String = "lms.griffith.edu.au")
+        -> YouTubeAndMediaDetector.Match? {
+        YouTubeAndMediaDetector(canvasHost: host)
+            .matches(in: body)
+            .first { if case .canvasMedia = $0.classification { return true } else { return false } }
+    }
+
+    @Test("A direct *.instructuremedia.com iframe src is parsed without a retrieve wrapper")
+    func directInstructureMediaHost() throws {
+        let mediaID = "8f1b100a-4ea0-4137-965b-87ec05fd2163-24621"
+        let body = """
+        <p><iframe class="lti-embed" title="Module 1-2" \
+        src="https://griffith-prod.instructuremedia.com/lti/launch?\
+        custom_arc_media_id=\(mediaID)&amp;custom_arc_display_download=true&amp;\
+        custom_arc_launch_type=bare_embed" width="720" height="420"></iframe></p>
+        """
+        let m = try #require(firstCanvasMedia(in: body))
+        guard case .canvasMedia(let cls) = m.classification else {
+            Issue.record("expected .canvasMedia, got \(m.classification)"); return
+        }
+        #expect(cls == mediaID)
+        #expect(m.downloadPermitted == true)
+        #expect(m.canvasFileID == 24621)
+        #expect(m.studioMediaID == mediaID)
+    }
+
+    @Test("A direct instructuremedia iframe still parses without the lti-embed class")
+    func directInstructureMediaNoClassHint() throws {
+        let mediaID = "8f1b100a-4ea0-4137-965b-87ec05fd2163-24621"
+        let body = """
+        <iframe src="https://griffith-prod.instructuremedia.com/lti/launch?\
+        custom_arc_media_id=\(mediaID)&amp;custom_arc_display_download=true"></iframe>
+        """
+        let m = try #require(firstCanvasMedia(in: body))
+        #expect(m.canvasFileID == 24621)
+        #expect(m.studioMediaID == mediaID)
+        #expect(m.downloadPermitted == true)
+    }
+
+    @Test("A bare-UUID media id keeps studioMediaID but yields no canvasFileID")
+    func bareUUIDMediaID() throws {
+        let mediaID = "e6fac58f-7c04-4339-9aee-8e64959957f8"
+        let body = """
+        <p><iframe class="lti-embed" title="CAPM in 3 minutes" \
+        src="https://lms.griffith.edu.au/courses/30757/external_tools/retrieve?display=borderless&amp;\
+        url=https%3A%2F%2Fgriffith-prod.instructuremedia.com%2Flti%2Flaunch%3F\
+        custom_arc_launch_type%3Dbare_embed%26\
+        custom_arc_media_id%3D\(mediaID)%26custom_arc_start_at%3D0"></iframe></p>
+        """
+        let m = try #require(firstCanvasMedia(in: body))
+        guard case .canvasMedia(let cls) = m.classification else {
+            Issue.record("expected .canvasMedia, got \(m.classification)"); return
+        }
+        #expect(cls == mediaID)
+        #expect(m.canvasFileID == nil)
+        #expect(m.studioMediaID == mediaID)
+        #expect(m.downloadPermitted == false)
+    }
+
+    @Test("The classic retrieve wrapper + <uuid>-<int> id populates both canvasFileID and studioMediaID")
+    func wrapperWithTrailingInteger() throws {
+        let mediaID = "7ae2d9f8-04d5-4d95-9ed1-9691cf65f92b-35820"
+        let body = """
+        <p><iframe class="lti-embed" title="3233AFE_Week1_1.2" \
+        src="https://lms.griffith.edu.au/courses/30757/external_tools/retrieve?display=borderless&amp;\
+        url=https%3A%2F%2Fgriffith-prod.instructuremedia.com%2Flti%2Flaunch%3F\
+        custom_arc_display_download%3Dtrue%26custom_arc_launch_type%3Dbare_embed%26\
+        custom_arc_media_id%3D\(mediaID)%26custom_arc_start_at%3D0"></iframe></p>
+        """
+        let m = try #require(firstCanvasMedia(in: body))
+        guard case .canvasMedia(let cls) = m.classification else {
+            Issue.record("expected .canvasMedia, got \(m.classification)"); return
+        }
+        #expect(cls == mediaID)
+        #expect(m.canvasFileID == 35820)
+        #expect(m.studioMediaID == mediaID)
+        #expect(m.downloadPermitted == true)
+    }
+
+    @Test("parseArcMedia derives the attachment id only from an all-digit trailing run")
+    func parseArcMediaHelper() {
+        let withInt = YouTubeAndMediaDetector.parseArcMedia(fromLaunchQueryItems: [
+            URLQueryItem(name: "custom_arc_media_id", value: "abc-def-99"),
+            URLQueryItem(name: "custom_arc_display_download", value: "true"),
+        ])
+        #expect(withInt.mediaID == "abc-def-99")
+        #expect(withInt.permitted == true)
+        #expect(withInt.attachmentID == 99)
+
+        let bareUUID = YouTubeAndMediaDetector.parseArcMedia(fromLaunchQueryItems: [
+            URLQueryItem(name: "custom_arc_media_id", value: "e6fac58f-7c04-4339-9aee-8e64959957f8"),
+        ])
+        #expect(bareUUID.mediaID == "e6fac58f-7c04-4339-9aee-8e64959957f8")
+        #expect(bareUUID.permitted == false)
+        #expect(bareUUID.attachmentID == nil)
+
+        let none = YouTubeAndMediaDetector.parseArcMedia(fromLaunchQueryItems: [])
+        #expect(none.mediaID == nil)
+        #expect(none.attachmentID == nil)
+    }
+}

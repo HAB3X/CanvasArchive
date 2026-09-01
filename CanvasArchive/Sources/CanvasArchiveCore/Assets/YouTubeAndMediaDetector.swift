@@ -54,7 +54,13 @@ public struct YouTubeAndMediaDetector: Sendable {
         /// The Canvas file / attachment id for a Studio embed (the trailing
         /// integer of `custom_arc_media_id`), used to fetch its media sources
         /// and stream the file with the normal auth-stripping downloader.
+        /// `nil` for a bare-UUID media id that carries no `-<digits>` suffix.
         public var canvasFileID: Int? = nil
+        /// The raw `custom_arc_media_id` of a Canvas Studio embed, kept verbatim
+        /// (a bare `<uuid>` on newer embeds, or `<uuid>-<attachmentID>` on older
+        /// ones). Always populated when a Studio launch is recognised, even when
+        /// `canvasFileID` cannot be derived.
+        public var studioMediaID: String? = nil
     }
 
     public let canvasHost: String?
@@ -131,26 +137,26 @@ public struct YouTubeAndMediaDetector: Sendable {
                          range: range, tagName: tag.name, title: title)
         }
 
-        // Canvas Studio embed: `…/external_tools/retrieve?display=…&url=<encoded
-        // instructuremedia LTI launch>`. The launch's own query carries
-        // `custom_arc_media_id=<uuid>-<attachmentID>` and, when the owner allows
-        // saving, `custom_arc_display_download=true`.
-        if lower.contains("external_tools/retrieve"), lower.contains("instructuremedia") {
-            // Page bodies carry `&amp;` in attribute values; decode before the
-            // query parse or the `url=` param reads as `amp;url`.
-            let decoded = HTMLParsing.decodeEntities(src)
-            let inner = URLComponents(string: decoded)?
-                .queryItems?.first(where: { $0.name == "url" })?.value
-            let innerItems = inner.flatMap { URLComponents(string: $0)?.queryItems } ?? []
-            let arcMediaID = innerItems.first(where: { $0.name == "custom_arc_media_id" })?.value
-            let permits = (innerItems.first(where: { $0.name == "custom_arc_display_download" })?
-                .value ?? "").lowercased() == "true"
-            let attachmentID = arcMediaID
-                .flatMap { $0.split(separator: "-").last.map(String.init) }
-                .flatMap { Int($0) }
-            return Match(classification: .canvasMedia(mediaID: arcMediaID),
-                         url: src, range: range, tagName: tag.name, title: title,
-                         downloadPermitted: permits, canvasFileID: attachmentID)
+        // Canvas Studio embed. Two shapes reach us:
+        //
+        //   * a direct `<iframe src="https://<school>.instructuremedia.com/lti/
+        //     launch?custom_arc_media_id=…">` — the launch query is the src's own
+        //   * an `…/external_tools/retrieve?display=…&url=<encoded instructuremedia
+        //     LTI launch>` wrapper — the launch is the percent-encoded `url=` param
+        //
+        // Either way the launch carries `custom_arc_media_id` (a bare `<uuid>` or
+        // `<uuid>-<attachmentID>`) and, when the owner allows saving,
+        // `custom_arc_display_download=true`. `class="lti-embed"` is a strong hint
+        // even when the pre-decode substring test misses the Studio host inside a
+        // percent-encoded `url=`.
+        let decoded = HTMLParsing.decodeEntities(src)
+        let hasLTIEmbedHint = (tag.attr("class") ?? "").lowercased().contains("lti-embed")
+        if lower.contains("instructuremedia")
+            || decoded.lowercased().contains("instructuremedia")
+            || hasLTIEmbedHint {
+            if let m = arcMediaMatch(decodedSrc: decoded, originalSrc: src, tag: tag, in: html) {
+                return m
+            }
         }
 
         // Canvas media.
@@ -181,6 +187,65 @@ public struct YouTubeAndMediaDetector: Sendable {
         // Anything else in an <iframe> is an un-attributable external embed.
         return Match(classification: .externalLTI(vendor: .generic),
                      url: src, range: range, tagName: tag.name, title: title)
+    }
+
+    // MARK: - Canvas Studio (instructuremedia) launch parsing
+
+    /// Builds a `.canvasMedia` match from a Canvas Studio LTI launch, whether the
+    /// launch is `decoded` itself (a direct `*.instructuremedia.com` iframe) or
+    /// hidden in its `url=` param (an `external_tools/retrieve` wrapper). Returns
+    /// `nil` unless a `custom_arc_media_id` is actually present.
+    ///
+    /// - Parameters:
+    ///   - decoded: `src` with HTML entities already resolved (`&amp;` → `&`).
+    ///   - originalSrc: the untouched attribute value, kept as `Match.url`.
+    private func arcMediaMatch(decodedSrc decoded: String,
+                               originalSrc: String,
+                               tag: HTMLParsing.Tag,
+                               in html: String) -> Match? {
+        guard let comps = URLComponents(string: decoded) else { return nil }
+        let host = comps.host?.lowercased() ?? ""
+
+        let launchItems: [URLQueryItem]
+        if host.hasSuffix("instructuremedia.com") {
+            launchItems = comps.queryItems ?? []
+        } else if comps.path.lowercased().contains("external_tools/retrieve"),
+                  let inner = comps.queryItems?.first(where: { $0.name == "url" })?.value,
+                  let innerComps = URLComponents(string: inner) {
+            launchItems = innerComps.queryItems ?? []
+        } else {
+            return nil
+        }
+
+        let arc = Self.parseArcMedia(fromLaunchQueryItems: launchItems)
+        guard let mediaID = arc.mediaID, !mediaID.isEmpty else { return nil }
+
+        let range = HTMLParsing.elementRange(in: html, openTag: tag)
+        return Match(classification: .canvasMedia(mediaID: mediaID),
+                     url: originalSrc,
+                     range: range,
+                     tagName: tag.name,
+                     title: tag.attr("title"),
+                     downloadPermitted: arc.permitted,
+                     canvasFileID: arc.attachmentID,
+                     studioMediaID: mediaID)
+    }
+
+    /// Pulls the Studio launch params out of an LTI launch query.
+    ///
+    /// - `mediaID`   — the raw `custom_arc_media_id`, kept verbatim.
+    /// - `permitted` — `custom_arc_display_download == "true"`.
+    /// - `attachmentID` — `Int` of the run after the final `-` of `mediaID`, and
+    ///   only when that run is all digits; a bare-UUID id yields `nil`.
+    static func parseArcMedia(fromLaunchQueryItems items: [URLQueryItem])
+        -> (mediaID: String?, permitted: Bool, attachmentID: Int?) {
+        let mediaID = items.first(where: { $0.name == "custom_arc_media_id" })?.value
+        let permitted = (items.first(where: { $0.name == "custom_arc_display_download" })?
+            .value ?? "").lowercased() == "true"
+        let attachmentID = mediaID
+            .flatMap { $0.split(separator: "-").last.map(String.init) }
+            .flatMap { tail in tail.allSatisfy(\.isNumber) ? Int(tail) : nil }
+        return (mediaID, permitted, attachmentID)
     }
 
     // MARK: - <video> / <audio>
