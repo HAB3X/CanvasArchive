@@ -651,3 +651,69 @@ extension HTMLParsing {
         return "<head>" + meta + "</head>\n" + html
     }
 }
+
+// MARK: - Mojibake repair
+
+extension HTMLParsing {
+
+    /// Signature substrings that appear when UTF-8 bytes were decoded once as
+    /// Windows-1252 / Latin-1 and then re-stored. Real text almost never
+    /// contains these; genuinely mojibaked text is dense with them.
+    ///
+    /// Two families:
+    ///   * `Ã…`  — a UTF-8 lead byte 0xC3 (accented Latin letters) surfacing as
+    ///     `Ã` followed by the trailing byte as a printable Latin-1 char.
+    ///   * `â€…` / `â\u{80}…` — a UTF-8 lead byte 0xE2 (General Punctuation:
+    ///     smart quotes, dashes, ellipsis) surfacing as `â` followed by the
+    ///     continuation byte 0x80, which prints as U+0080 under Latin-1 or as
+    ///     `€` under Windows-1252.
+    private static let mojibakeTelltales: [String] = [
+        "Ã©", "Ã¨", "Ã¢", "Ã«", "Ã¯", "Ã´", "Ã¶", "Ã¼", "Ã ", "Ã‰",
+        "â€™", "â€œ", "â€\u{9d}", "â€“", "â€”", "â€¦",
+        "â\u{80}", "Â\u{a0}", "Ã‚",
+        "Ã", "â€"
+    ]
+
+    /// Count how many mojibake telltale sequences occur in `s`. Occurrences of
+    /// each signature are counted non-overlapping; the per-signature counts are
+    /// summed (so a single mangled char can legitimately trip both `Ã©` and the
+    /// lone `Ã`).
+    private static func mojibakeTelltaleCount(_ s: String) -> Int {
+        guard !s.isEmpty else { return 0 }
+        var total = 0
+        for needle in mojibakeTelltales {
+            var searchStart = s.startIndex
+            while let r = s.range(of: needle, options: .literal, range: searchStart..<s.endIndex) {
+                total += 1
+                searchStart = r.upperBound
+            }
+        }
+        return total
+    }
+
+    /// Repair text that was already double-encoded upstream: UTF-8 bytes that
+    /// were once decoded as Windows-1252 / Latin-1 and re-stored, so a real
+    /// “ (U+201C) shows up as the two chars â€œ. Canvas itself sometimes
+    /// serves bodies like this and no charset tag can fix it — the bytes are
+    /// wrong, not the declaration.
+    ///
+    /// Strategy: if the string contains several telltale sequences, re-encode
+    /// it as Latin-1 bytes and decode those bytes as UTF-8. Only keep the
+    /// result if it strictly REDUCES the telltale count (so clean text, and
+    /// text that isn't actually mojibake, is returned untouched). Idempotent.
+    public static func repairDoubleEncodedUTF8(_ s: String) -> String {
+        var current = s
+        // Double-double-encoding happens; allow up to two corrective passes,
+        // each of which must strictly reduce the telltale count or we stop.
+        for _ in 0..<2 {
+            let before = mojibakeTelltaleCount(current)
+            guard before >= 2 else { break }
+            guard let latin1 = current.data(using: .isoLatin1) else { return current }
+            guard let decoded = String(data: latin1, encoding: .utf8) else { return current }
+            let after = mojibakeTelltaleCount(decoded)
+            guard after < before else { break }
+            current = decoded
+        }
+        return current
+    }
+}
