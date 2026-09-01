@@ -22,6 +22,18 @@ struct ModuleListView: View {
     @Query(sort: \Module.position) private var allModules: [Module]
     @Query private var allCourses: [Course]
 
+    /// Local, user-controlled completion set for this course (JSON `[String]`).
+    /// See `ModuleProgressStore`.
+    @AppStorage private var progressJSON: String
+
+    init(courseCanvasID: Int) {
+        self.courseCanvasID = courseCanvasID
+        _progressJSON = AppStorage(wrappedValue: "[]",
+                                   ModuleProgressStore.key(courseCanvasID: courseCanvasID))
+    }
+
+    private var completedIDs: Set<String> { ModuleProgressStore.decode(progressJSON) }
+
     private var modules: [Module] {
         allModules.filter { $0.course?.canvasID == courseCanvasID }
     }
@@ -57,14 +69,17 @@ struct ModuleListView: View {
                            systemImage: "square.stack.3d.up.slash")
         } else {
             let items = flatItems
+            let completed = completedIDs
             List {
                 ForEach(modules) { module in
                     Section {
                         ForEach(module.items.sorted { $0.position < $1.position }) { item in
-                            ModuleItemRow(item: item, course: course, allItems: items)
+                            ModuleItemRow(item: item, course: course, allItems: items,
+                                          courseCanvasID: courseCanvasID,
+                                          isDone: completed.contains(ModuleProgressStore.identifier(for: item)))
                         }
                     } header: {
-                        ModuleHeader(module: module)
+                        ModuleHeader(module: module, courseCanvasID: courseCanvasID, completedIDs: completed)
                     }
                 }
             }
@@ -77,22 +92,67 @@ struct ModuleListView: View {
 
 private struct ModuleHeader: View {
     let module: Module
+    let courseCanvasID: Int
+    let completedIDs: Set<String>
+
+    private var itemIDs: [String] { ModuleProgressStore.itemIDs(in: module) }
+    private var done: Int { itemIDs.filter(completedIDs.contains).count }
+    private var total: Int { itemIDs.count }
 
     var body: some View {
-        HStack(spacing: Spacing.s) {
-            Text(module.name).font(.sectionHeader)
-            if !module.publishedState {
-                Badge(text: "Unpublished", tint: Palette.neutral)
+        VStack(alignment: .leading, spacing: Spacing.xs) {
+            HStack(spacing: Spacing.s) {
+                Text(module.name).font(.sectionHeader)
+                if !module.publishedState {
+                    Badge(text: "Unpublished", tint: Palette.neutral)
+                }
+                if let unlock = module.unlockAt, unlock > .now {
+                    Badge(text: "Unlocks \(Format.relativeDate(unlock))",
+                          systemImage: "lock", tint: Palette.warn)
+                }
+                Spacer()
+                if module.completedState != nil {
+                    // Canvas's frozen state, kept only as a faint secondary hint.
+                    Image(systemName: "checkmark.icloud")
+                        .font(.caption2).foregroundStyle(.tertiary)
+                        .accessibilityLabel("Was complete on Canvas")
+                }
+                if total > 0 {
+                    progressMenu
+                }
             }
-            if let unlock = module.unlockAt, unlock > .now {
-                Badge(text: "Unlocks \(Format.relativeDate(unlock))",
-                      systemImage: "lock", tint: Palette.warn)
-            }
-            Spacer()
-            if let completed = module.completedState {
-                Text(completed.capitalized).font(.caption2).foregroundStyle(.secondary)
+
+            if total > 0 {
+                HStack(spacing: Spacing.s) {
+                    ProgressView(value: Double(done), total: Double(total))
+                        .frame(maxWidth: 140)
+                    Text("\(done) / \(total)")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
             }
         }
+        .padding(.vertical, Spacing.xxs)
+    }
+
+    private var progressMenu: some View {
+        Menu {
+            Button {
+                ModuleProgressStore.markAll(itemIDs, courseCanvasID: courseCanvasID)
+            } label: {
+                Label("Mark All Done", systemImage: "checkmark.circle")
+            }
+            Button(role: .destructive) {
+                ModuleProgressStore.reset(itemIDs, courseCanvasID: courseCanvasID)
+            } label: {
+                Label("Reset Module", systemImage: "arrow.counterclockwise")
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .font(.caption)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
     }
 }
 
@@ -102,6 +162,8 @@ private struct ModuleItemRow: View {
     let item: ModuleItem
     let course: Course?
     let allItems: [ModuleItem]
+    let courseCanvasID: Int
+    let isDone: Bool
 
     var body: some View {
         Group {
@@ -110,16 +172,35 @@ private struct ModuleItemRow: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.secondary)
             } else {
-                NavigationLink {
-                    ModuleItemPagerView(items: allItems, course: course,
-                                        currentID: item.persistentModelID)
-                } label: {
-                    rowLabel
+                HStack(spacing: Spacing.s) {
+                    tickButton
+                    NavigationLink {
+                        ModuleItemPagerView(items: allItems, course: course,
+                                            currentID: item.persistentModelID)
+                    } label: {
+                        rowLabel
+                    }
+                    .disabled(isLocked && item.kind != .externalURL)
                 }
-                .disabled(isLocked && item.kind != .externalURL)
             }
         }
         .padding(.leading, CGFloat(item.indent) * Spacing.l)
+    }
+
+    /// Local, user-controlled completion tick. Sits outside the
+    /// `NavigationLink` so toggling it does not open the item.
+    private var tickButton: some View {
+        Button {
+            ModuleProgressStore.toggle(courseCanvasID: courseCanvasID,
+                                       itemID: ModuleProgressStore.identifier(for: item))
+        } label: {
+            Image(systemName: isDone ? "checkmark.circle.fill" : "circle")
+                .font(.body)
+                .foregroundStyle(isDone ? Palette.ok : Palette.neutral)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(isDone ? "Mark not done" : "Mark done")
     }
 
     private var rowLabel: some View {
@@ -136,10 +217,15 @@ private struct ModuleItemRow: View {
                         .font(.caption2).foregroundStyle(Palette.warn)
                 }
                 Image(systemName: "lock.fill").foregroundStyle(Palette.warn).font(.caption)
-            } else if item.completed {
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(Palette.ok).font(.caption)
-            } else if let req = item.completionRequirement {
+            } else if let req = item.completionRequirement, !isDone {
                 Text(requirementLabel(req)).font(.caption2).foregroundStyle(.secondary)
+            }
+            if item.completed {
+                // Canvas's own frozen flag — a faint secondary hint only; the
+                // circle on the left is the user's real status.
+                Image(systemName: "checkmark")
+                    .font(.caption2).foregroundStyle(.tertiary)
+                    .accessibilityLabel("Was complete on Canvas")
             }
         }
     }
@@ -286,15 +372,18 @@ struct ModuleItemPagerView: View {
         .onChange(of: currentID, initial: true) { _, _ in recordResume() }
     }
 
-    /// Remember the item currently on screen so `CourseHomeView` can offer a
-    /// "Continue" button. This is the point where the course's viewer actually
-    /// presents an item, so it is the clean place to record it without
-    /// touching the model layer.
+    /// Runs whenever an item is presented. Records it for "Continue where you
+    /// left off" and auto-completes it locally (as you read it). Both are pure
+    /// `UserDefaults` writes — nothing touches the model layer.
     private func recordResume() {
         guard let course, let item = currentItem else { return }
         ResumeStore.record(courseCanvasID: course.canvasID,
                            itemCanvasID: item.canvasID,
                            title: item.title)
+        if item.kind != .subHeader {
+            ModuleProgressStore.markDoneOnOpen(courseCanvasID: course.canvasID,
+                                               itemID: ModuleProgressStore.identifier(for: item))
+        }
     }
 
     private func canStep(by delta: Int) -> Bool {
