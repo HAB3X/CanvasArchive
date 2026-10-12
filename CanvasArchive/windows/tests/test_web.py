@@ -194,3 +194,32 @@ def test_guide_page(running):
     status, body, headers = get(url + "/guide")
     assert status == 200 and b"user guide" in body.lower() and headers["Content-Type"].startswith("text/html")
     assert b"First run" in body
+
+
+def test_choose_courses_lists_from_canvas_and_remembers_exclusions(running):
+    app, url, fake = running
+    app._client_factory = lambda b, t: CanvasClient(
+        BASE, lambda: t, transport=httpx.MockTransport(fake.handler),
+        rate_limiter=RateLimiter(sleeper=lambda s: None))
+    r = json.loads(get(url + "/api/courses")[1])
+    assert [c["id"] for c in r["courses"]] == [7] and r["courses"][0]["included"] is True
+
+    assert post(url + "/api/settings", {"excluded_courses": ["7", "bogus", 8]}, app.csrf)[0] == 200
+    assert app.settings.excluded_courses == [7, 8]
+    r = json.loads(get(url + "/api/courses")[1])
+    assert r["courses"][0]["included"] is False
+    # ordinary settings changes do not disturb the exclusions
+    post(url + "/api/settings", {"max_video_height": 480}, app.csrf)
+    assert app.settings.excluded_courses == [7, 8] and app.settings.max_video_height == 480
+
+
+def test_sync_all_skips_excluded_courses(running):
+    app, url, fake = running
+    app.settings.excluded_courses = [7]
+    post(url + "/api/sync", {}, app.csrf)
+    for _ in range(200):
+        if not app.job.snapshot()["running"]:
+            break
+        threading.Event().wait(0.05)
+    assert not [r for r in fake.requests if r.url.path.startswith("/api/v1/courses/7")]
+    assert "planning 0 course(s)" in " ".join(app.job.snapshot()["log"])

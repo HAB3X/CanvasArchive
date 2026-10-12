@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -43,6 +43,7 @@ class Settings:
     images: str = "localizeAll"
     max_video_height: int = 720
     ytdlp_path: str = ""
+    excluded_courses: list = field(default_factory=list)   # Canvas course ids left out of "sync all"
 
     def media(self) -> MediaPreferences:
         return MediaPreferences(

@@ -17,10 +17,11 @@ import traceback
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import credentials
+from .client import CanvasClient
 from .config import Services, Settings, build_services, load_settings, open_archive, save_settings
 from .engine import Cancellation
 from .exporter import StaticSiteExporter
@@ -59,10 +60,15 @@ _PAGE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
   <button class="primary" id="syncAll">Sync all courses</button>
   <button id="cancel" disabled>Cancel</button>
   <button id="export">Rebuild site</button>
+  <button id="choose">Choose courses…</button>
   <a class="btn" href="/archive/index.html" target="_blank">Open archive ↗</a>
   <a class="btn" href="/archive/whats-new.html" target="_blank">Sync report ↗</a>
   <button id="forget">Forget token</button>
  </div>
+ <section id="chooser" hidden><h2>Courses included in "Sync all"</h2>
+  <p class="muted small">Untick anything you don't want archived (old units, tools courses…).</p>
+  <ul class="rows" id="courseList"></ul>
+  <p><button class="primary" id="saveCourses">Save</button> <span id="courseMsg" class="muted"></span></p></section>
  <progress id="prog" value="0" max="1" hidden></progress>
  <p id="status" class="muted"></p>
  <pre id="log" hidden></pre>
@@ -125,6 +131,19 @@ async function poll() {
   }
 }
 $("syncAll").onclick = () => start(null);
+$("choose").onclick = async () => {
+  const box = $("chooser");
+  if (!box.hidden) { box.hidden = true; return; }
+  $("courseList").innerHTML = '<li class="muted">Asking Canvas…</li>'; box.hidden = false;
+  const r = await api("/api/courses");
+  if (r.error) { $("courseList").innerHTML = '<li class="muted">' + esc(r.error) + "</li>"; return; }
+  $("courseList").innerHTML = r.courses.map(c => `<li><label><input type="checkbox" data-cid="${c.id}"
+    ${c.included ? "checked" : ""}> ${esc(c.name)} <span class="muted small">${esc(c.term || "")}</span></label></li>`).join("");
+};
+$("saveCourses").onclick = async () => {
+  const off = [...document.querySelectorAll("[data-cid]")].filter(b => !b.checked).map(b => +b.dataset.cid);
+  await api("/api/settings", {excluded_courses: off});
+  $("courseMsg").textContent = "Saved."; };
 $("cancel").onclick = () => api("/api/cancel", {});
 $("export").onclick = async () => { $("status").textContent = "Rebuilding site…";
   const r = await api("/api/export", {}); $("status").textContent = r.message || r.error; };
@@ -167,11 +186,13 @@ class App:
     """Everything the HTTP handler needs; separated so it can be tested directly."""
 
     def __init__(self, settings: Optional[Settings] = None,
-                 services_factory: Optional[Callable[..., Services]] = None) -> None:
+                 services_factory: Optional[Callable[..., Services]] = None,
+                 client_factory: Optional[Callable[[str, str], Any]] = None) -> None:
         self.settings = settings or load_settings()
         self.csrf = secrets.token_urlsafe(24)
         self.job = JobState()
         self._factory = services_factory or build_services
+        self._client_factory = client_factory or (lambda b, t: CanvasClient(b, lambda: t))
 
     # --------------------------------------------------------------- state
     def _archive_exists(self) -> bool:
@@ -232,7 +253,43 @@ class App:
         credentials.delete()
         return {"ok": True}
 
+    def list_courses(self) -> dict:
+        """Courses Canvas offers this account, with whether 'sync all' includes them.
+        Talks to Canvas only; creates nothing on disk."""
+        try:
+            base, token = credentials.load()
+        except credentials.CredentialsUnavailable as e:
+            return {"error": str(e)}
+        try:
+            with self._client_factory(base, token) as c:
+                raw = list(c.paginate("courses", {"include[]": ["term"],
+                                                  "state[]": ["available", "completed"]}))
+        except Exception as e:   # noqa: BLE001
+            return {"error": redact(str(e))}
+        excluded = {int(x) for x in self.settings.excluded_courses}
+        out = []
+        for c in raw:
+            try:
+                cid = int(c.get("id"))
+            except (TypeError, ValueError):
+                continue
+            out.append({"id": cid, "name": c.get("name") or c.get("course_code") or str(cid),
+                        "code": c.get("course_code"), "term": (c.get("term") or {}).get("name"),
+                        "included": cid not in excluded})
+        return {"courses": out}
+
     def update_settings(self, data: dict) -> dict:
+        if isinstance(data.get("excluded_courses"), list):
+            ids = []
+            for x in data["excluded_courses"]:
+                try:
+                    ids.append(int(x))
+                except (TypeError, ValueError):
+                    pass
+            self.settings.excluded_courses = sorted(set(ids))
+        return self._update_settings(data)
+
+    def _update_settings(self, data: dict) -> dict:
         if "download_youtube" in data:
             self.settings.download_youtube = bool(data["download_youtube"])
         if data.get("studio") in ("downloadWhenPermitted", "embedOnly"):
@@ -282,7 +339,8 @@ class App:
             svc = self._factory(self.settings, progress=self._progress)
             ids = course_ids
             if not ids:
-                ids = [int(c["id"]) for c in svc.engine.discover_courses()]
+                skip = {int(x) for x in self.settings.excluded_courses}
+                ids = [int(c["id"]) for c in svc.engine.discover_courses() if int(c["id"]) not in skip]
             self._log(f"planning {len(ids)} course(s)")
             plan = svc.engine.plan(ids)
             with self.job.lock:
@@ -396,6 +454,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(self.app.state())
         if path == "/api/job":
             return self._send_json(self.app.job.snapshot())
+        if path == "/api/courses":
+            return self._send_json(self.app.list_courses())
         if path == "/api/search":
             q = parse_qs(u.query).get("q", [""])[0]
             return self._send_json(self.app.search(q))

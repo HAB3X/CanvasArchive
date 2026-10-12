@@ -102,7 +102,9 @@ def cmd_sync(args: argparse.Namespace) -> int:
         return 2
     with svc.client:
         try:
-            ids = args.course or [int(c["id"]) for c in svc.engine.discover_courses()]
+            skip = {int(x) for x in svc.settings.excluded_courses}
+            ids = args.course or [int(c["id"]) for c in svc.engine.discover_courses()
+                                  if int(c["id"]) not in skip]
             plan = svc.engine.plan(ids)
             print(f"planned {len(plan.plans)} course(s), {plan.total_items} item(s): "
                   f"{plan.items('create')} new, {plan.items('updateRevision')} changed, "
