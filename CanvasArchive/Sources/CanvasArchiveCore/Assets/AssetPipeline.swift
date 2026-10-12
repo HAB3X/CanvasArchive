@@ -316,55 +316,34 @@ public actor AssetPipeline: AssetPipelining {
                                      title: String?,
                                      courseDir: URL,
                                      maxHeight: Int) async -> String? {
-        struct Source: Decodable {
-            var url: String?
-            var contentType: String?
-            var height: Int?
-            enum CodingKeys: String, CodingKey { case url, height; case contentType = "content_type" }
-            init(from decoder: Decoder) throws {
-                let c = try decoder.container(keyedBy: CodingKeys.self)
-                url = try? c.decode(String.self, forKey: .url)
-                contentType = try? c.decode(String.self, forKey: .contentType)
-                if let i = try? c.decode(Int.self, forKey: .height) { height = i }
-                else if let s = try? c.decode(String.self, forKey: .height) { height = Int(s) }
-            }
-        }
-        struct MediaObject: Decodable { var mediaSources: [Source]?
-            enum CodingKeys: String, CodingKey { case mediaSources = "media_sources" } }
-
         // Canvas has moved this around; try every shape it has used, keyed by
-        // whichever identifier the embed gave us.
+        // whichever identifier the embed gave us. Non-2xx and unparseable
+        // responses just fall through to the next candidate.
         let base = api.environment.baseURL
         var requests: [CanvasRequest] = []
         if let fileID {
+            requests.append(CanvasRequest(absoluteURL: base.appendingPathComponent("media_attachments/\(fileID)/info")))
             requests.append(CanvasRequest(path: "media_attachments/\(fileID)"))
             requests.append(CanvasRequest(absoluteURL: base.appendingPathComponent("media_attachments/\(fileID)/media_sources")))
+            // Studio captures are ordinary attachments: the file itself is the .mp4.
+            requests.append(CanvasRequest(path: "files/\(fileID)"))
         }
         if let mediaID, !mediaID.isEmpty {
+            requests.append(CanvasRequest(absoluteURL: base.appendingPathComponent("media_objects/\(mediaID)/info")))
             requests.append(CanvasRequest(path: "media_objects/\(mediaID)",
                                           query: [URLQueryItem(name: "include[]", value: "sources")]))
             requests.append(CanvasRequest(absoluteURL: base.appendingPathComponent("media_objects/\(mediaID)/media_sources")))
         }
         guard !requests.isEmpty else { return nil }
 
-        var sources: [Source] = []
+        var sources: [StudioMediaSource] = []
         for req in requests {
             guard let (data, resp) = try? await api.data(for: req),
                   (200..<300).contains(resp.statusCode) else { continue }
-            if let obj = try? JSONDecoder().decode(MediaObject.self, from: data),
-               let s = obj.mediaSources, !s.isEmpty { sources = s; break }
-            if let arr = try? JSONDecoder().decode([Source].self, from: data), !arr.isEmpty {
-                sources = arr; break
-            }
+            let parsed = StudioMediaSources.parse(data)
+            if !parsed.isEmpty { sources = parsed; break }
         }
-        let ranked = sources.compactMap { s -> (url: URL, height: Int)? in
-            guard let u = s.url, let parsed = URL(string: u) else { return nil }
-            return (parsed, s.height ?? 0)
-        }
-        guard !ranked.isEmpty else { return nil }
-        let underCap = ranked.filter { $0.height > 0 && $0.height <= maxHeight }
-        let chosen = underCap.max { $0.height < $1.height }
-            ?? ranked.min { $0.height < $1.height }!
+        guard let chosen = StudioMediaSources.choose(from: sources, maxHeight: maxHeight) else { return nil }
 
         let stemBase = title ?? mediaID ?? fileID.map(String.init) ?? "studio-video"
         let stem = PathSanitizer.component(stemBase, maxLength: 60)

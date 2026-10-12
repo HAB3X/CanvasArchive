@@ -112,10 +112,15 @@ case "studio-probe":
     let base = api.environment.baseURL
     var requests: [(String, CanvasRequest)] = []
     if let fileID = Int(ident) {
+        requests.append(("media_attachments/\(fileID)/info",
+                         CanvasRequest(absoluteURL: base.appendingPathComponent("media_attachments/\(fileID)/info"))))
         requests.append(("media_attachments/\(fileID)", CanvasRequest(path: "media_attachments/\(fileID)")))
+        requests.append(("files/\(fileID)", CanvasRequest(path: "files/\(fileID)")))
         requests.append(("media_attachments/\(fileID)/media_sources",
                          CanvasRequest(absoluteURL: base.appendingPathComponent("media_attachments/\(fileID)/media_sources"))))
     } else {
+        requests.append(("media_objects/\(ident)/info",
+                         CanvasRequest(absoluteURL: base.appendingPathComponent("media_objects/\(ident)/info"))))
         requests.append(("media_objects/\(ident)?include[]=sources",
                          CanvasRequest(path: "media_objects/\(ident)",
                                        query: [URLQueryItem(name: "include[]", value: "sources")])))

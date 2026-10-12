@@ -8,8 +8,8 @@
 //
 //  NOTE: filtering is done in memory against `courseCanvasID` rather than in the
 //  `@Query` predicate — SwiftData predicate support for optional relationship
-//  traversal (`$0.course?.canvasID == cid`) is uneven across OS builds. TODO:
-//  push this into the predicate once verified on the deployment targets.
+//  traversal (`$0.course?.canvasID == cid`) is uneven across OS builds. Revisit
+//  only if module counts get large enough for in-memory filtering to show up.
 //
 
 import SwiftUI

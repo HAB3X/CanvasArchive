@@ -12,8 +12,8 @@
 //  * The concrete `ArchiveLayout` / `CanvasAPIClient` / `FTS5Index` /
 //    `IncrementalSyncEngine` initializers are NOT yet defined, so construction
 //    goes through `AppServices` (a struct of factory closures). `.previewStub`
-//    wires app-local stand-ins so this target builds and runs today;
-//    `.live` is a TODO that will instantiate the Core types.
+//    wires app-local stand-ins for previews and tests; `.live` instantiates the
+//    real Core types.
 //  * `AppArchiveLayout` below is a *working* `ArchiveLayoutProviding` — the app
 //    can compute real file URLs with it now. Swap for Core's `ArchiveLayout`
 //    (same protocol) when it lands.
@@ -283,8 +283,8 @@ final class AppEnvironment {
     /// client. The token itself is never held in memory beyond this call or
     /// persisted in SwiftData.
     ///
-    /// TODO: `KeychainTokenStore` calls are synchronous; move to a detached task
-    /// if they ever prompt for biometrics on a slow path.
+    /// The Keychain write is a single, user-initiated call (not a hot path), so
+    /// it stays synchronous; reads are serialized behind `BearerTokenAuthenticator`.
     func signIn(token: String, baseURL: URL, requireBiometrics: Bool) throws {
         guard let account = currentAccountKey() else { throw AppEnvironmentError.noArchiveOpen }
         try keychain.save(token: token, account: account, requireBiometrics: requireBiometrics)

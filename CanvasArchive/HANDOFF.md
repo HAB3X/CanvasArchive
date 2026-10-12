@@ -1,70 +1,82 @@
 # CanvasArchive — status & handoff
 
-The Swift package **builds clean end-to-end** — `CanvasArchiveCore` +
-`CanvasArchiveApp`, 57 source files, Swift 6 language mode with
-`-strict-concurrency=complete`, **0 errors / 0 warnings** on Xcode 26 / Swift
-6.3 (macOS 26 SDK). `swift test` passes.
+Last updated 2026-10-12.
+
+The Swift package builds clean (Swift 6 language mode, strict concurrency) and
+`swift test` passes: **73 tests in 13 suites** across `CanvasArchiveCoreTests`
+and `CanvasArchiveAppTests`.
 
 ```bash
 cd CanvasArchive
-swift build     # Build complete!
-swift test      # 4 tests, 1 suite, passed
+swift build
+swift test
+./build-app.sh            # produces CanvasArchive.app (ad-hoc signed)
 ```
 
-## What compiles and is reviewed
+Not re-verified against a live Canvas in the 2026-10 pass (no credentials were
+available unattended). An offline archive exists at
+`~/Documents/Offline_University_Archive` and `~/canvas_archive`, but whether it
+was produced by this Swift app or an earlier tool has not been confirmed.
 
-| Subsystem | Files | Notes |
-|---|---|---|
-| **Networking/** | `LinkHeaderParser`, `RateLimiter` (actor), `RedirectStripper`, `CanvasDTOs`, `CanvasAPIClient`, `Keychain` | RFC 5988 pagination, token-bucket throttle + backoff, S3/CDN `Authorization`-strip on cross-origin 302, Keychain PAT storage |
-| **Assets/** | `HTMLParsing`, `CanvasReferenceResolver`, `MathAssetInjector`, `YouTubeAndMediaDetector`, `ExternalToolCards`, `AssetPipeline` (actor), `VideoLocalizer` | byte-preserving HTML rewrite, `$CANVAS_OBJECT_REFERENCE$` resolution, offline KaTeX/MathJax injection, YouTube link-vs-localize, `.webloc` shortcuts |
-| **Storage/** | `FilenameSanitizer`, `SecurityScopedBookmarkStore` (+ `BookmarkedDirectory` actor), `ArchiveLayout` | 255-byte-safe sanitize, security-scoped bookmarks, deterministic on-disk scheme |
-| **Search/** | `SQLiteFTS5` (actor), `FTS5Index` (actor), `Spotlight` | FTS5 `bm25` + `snippet`, optional Core Spotlight |
-| **Export/** | `StaticSiteExporter` | zero-dependency `index.html` tree, `file://`-safe |
-| **Sync/** | `IncrementalSyncEngine` (actor), `SyncPlan`, `ContentHasher`, `RetentionPolicy`, `SyncErrors`, `CanvasDTO+SyncBridge` | plan/diff → fetch → localize → download → index; never hard-deletes |
-| **App/** | 28 SwiftUI files | Dashboard → CourseHome → viewers → FTS search → Settings (incl. YouTube download-vs-link toggle) |
+## Targets
 
-## Reconciliation done this pass
+| Target | What |
+|---|---|
+| `CanvasArchiveCore` | networking, asset pipeline, storage, FTS5 search, static-site export, incremental sync engine, SwiftData models |
+| `CanvasArchiveApp` | SwiftUI app (executable target) |
+| `CanvasArchiveCLI` → `canvasarchive-cli` | headless `courses` / `sync` / `studio-probe` |
+| `CanvasArchiveCoreTests`, `CanvasArchiveAppTests` | Swift Testing suites |
 
-1. Package floor → macOS 15 / iOS 18 (`#Index`/`#Unique` need WWDC24 SwiftData).
-2. `import SwiftData` added to `SyncErrors.swift`, `RetentionPolicy.swift`.
-3. Removed the duplicate `CanvasTabDTO` from the sync engine (canonical one is in
-   `CanvasDTOs.swift`).
-4. **`CanvasDTO+SyncBridge.swift`** — new: computed aliases bridging the DTO
-   property names the sync engine's projection assumed (`contentID`→`contentId`,
-   `pageID`→`pageId`, `folderID`→`folderId`, `parentFolderID`→`parentFolderId`,
-   `htmlURL`→`htmlUrl`, `authorName`→`userName`, `fullURL`→`fullUrl`, `uuid`→
-   `md5`) plus `updatedAt` shims for the resources Canvas doesn't stamp
-   (`/courses`, `/modules`, `/modules/:id/items`) and `CanvasCodableValue`
-   scalar extraction for `rubric_assessment` blobs.
-5. `IncrementalSyncEngine.fetchCourseGraph` — `CanvasID` → `Int` via `.int`,
-   optional-string call args defaulted.
+## Headless CLI
 
-## Known limitations / next steps
+The token is read from the environment, never the command line.
 
-- **`updated_at` change detection is content-hash-only** for course / module /
-  module-item / assignment / discussion records (see bridge comment). Promote
-  `updated_at` to real `CodingKeys` on `CanvasAssignmentDTO` /
-  `CanvasDiscussionTopicDTO` when time allows — Canvas does send it for those.
-- **`DiscoveredAssetRef.plannedRelativePath` is course-dir-relative**;
-  `LocalAsset.relativePath` is archive-root-relative. The sync engine's asset
-  persistence must remap: `layout.relativePath(for: courseDir.appending(path:
-  ref.plannedRelativePath))` — skip for `.stylesheet`/`.script` (already
-  archive-root-relative vendor refs).
-- **Vendor payload** — `Sources/CanvasArchiveCore/Resources/vendor/` has only
-  `viewer.css` / `viewer.js`. Run `./…/vendor/fetch-vendor.sh` to pull pinned
-  KaTeX 0.16.11 + MathJax 3.2.2; `ArchiveLayout.installVendorAssets` throws
-  `vendorPayloadMissing` until then (by design).
-- **Not yet run against a live Canvas.** No integration test exists — needs a
-  Personal Access Token (institution-issued) or an OAuth2 developer key.
-  Correctness of pagination edge cases, S3 redirects, lock transitions, HTML
-  rewriting on real course content, and the video pipeline is unverified.
-- **App entry point** — `CanvasArchiveApp.swift` is `@main` in the library
-  target. To ship, host it from the Xcode app target (below).
+```bash
+export CANVAS_BASE_URL=https://lms.griffith.edu.au
+export CANVAS_TOKEN=…                       # personal access token
+swift run canvasarchive-cli courses
+swift run canvasarchive-cli sync --archive ~/canvas_archive [--course 12345] [--dry-run]
+YTDLP_PATH=/opt/homebrew/bin/yt-dlp swift run canvasarchive-cli sync --archive …
+swift run canvasarchive-cli studio-probe <media-uuid | numeric-file-id>
+```
 
-## Xcode wiring (`Canva Copy.xcodeproj`)
+`sync` exits non-zero if any item failed. `studio-probe` prints the status and
+first 600 bytes of every endpoint the Studio localizer tries — use it on a video
+that is still a "keep a link" card to see what Canvas actually returns.
 
-`MACOSX_DEPLOYMENT_TARGET 10.14 → 15.0`, `IPHONEOS_DEPLOYMENT_TARGET 15.0 →
-18.0`, `SWIFT_VERSION 5.0 → 6.0`, `SWIFT_STRICT_CONCURRENCY = complete`. Add
-`CanvasArchive/` as a local package, link `CanvasArchiveApp`, replace the
-storyboard entry point with the SwiftUI `@main`. Entitlements list in
-`README.md` §6.
+## Done in the 2026-10 pass
+
+- `updated_at` is now decoded for assignments and discussion topics (the shim in
+  `CanvasDTO+SyncBridge.swift` that returned `nil` is gone).
+- Real HTML→text converter (`HTMLText.swift`): entities, paragraphs, lists,
+  links, bold/italic. Discussion replies now render rich text instead of
+  stripped plain text. Covered by `HTMLTextTests`.
+- Studio video lookup refactored: response parsing is a pure, tested
+  `StudioMediaSources`, and the localizer now also tries
+  `media_attachments/:id/info`, `media_objects/:id/info` and `files/:id`
+  (a Studio capture is an ordinary attachment) before giving up.
+- `canvasarchive-cli` added.
+- Stale TODOs and the `WKNavigationDelegate` concurrency warning cleaned up.
+
+## Still open
+
+- **Studio video download is not verified end to end.** The parsing is tested
+  against synthetic payloads only; no live Canvas was reachable in the pass that
+  added the new endpoints. Run `studio-probe` on a real embed's media id and, if
+  Canvas returns a shape `StudioMediaSources` doesn't know, add a fixture and a
+  case. Some Studio media is only reachable through the LTI launch (the
+  `instructuremedia.com` host) and may not be downloadable with a Canvas token.
+- **Discussion replies show embedded images as `[image]` markers** (the files
+  are still listed as assets). Inline images/math would need a web view per
+  entry or an attributed-string image attachment pass.
+- **Xcode shell.** `Canva Copy.xcodeproj` is still the empty template; the app is
+  built via `build-app.sh` / `swift run`. Wiring it as a local package and a
+  proper signed app target is manual work (`README.md` §6 lists entitlements).
+- **Module / course / module-item records** have no `updated_at` in the Canvas
+  API; their change detection is content-hash-only by design.
+- **`DiscoveredAssetRef.plannedRelativePath` is course-dir-relative** while
+  `LocalAsset.relativePath` is archive-root-relative; the sync engine remaps
+  (skip for `.stylesheet`/`.script` vendor refs).
+- Vendor payload (KaTeX 0.16.11 / MathJax 3.2.2) is present under
+  `Sources/CanvasArchiveCore/Resources/vendor/`; re-run `fetch-vendor.sh` to
+  refresh it.
