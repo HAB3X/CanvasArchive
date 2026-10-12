@@ -24,6 +24,7 @@ from . import credentials
 from .config import Services, Settings, build_services, load_settings, open_archive, save_settings
 from .engine import Cancellation
 from .exporter import StaticSiteExporter
+from .textutil import redact
 
 _PAGE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -265,7 +266,7 @@ class App:
 
     def _log(self, line: str) -> None:
         with self.job.lock:
-            self.job.log.append(f"{datetime.now().strftime('%H:%M:%S')}  {line}")
+            self.job.log.append(f"{datetime.now().strftime('%H:%M:%S')}  {redact(line)}")
 
     def _progress(self, phase: str, course_id, done: int, total: int, detail: str) -> None:
         with self.job.lock:
@@ -299,7 +300,7 @@ class App:
         except Exception as e:   # noqa: BLE001
             self._log("error: " + str(e))
             with self.job.lock:
-                self.job.message = f"Sync failed: {e}"
+                self.job.message = f"Sync failed: {redact(str(e))}"
             traceback.print_exc()
         finally:
             if svc:

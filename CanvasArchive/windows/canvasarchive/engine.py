@@ -1123,6 +1123,19 @@ class SyncEngine(ExtrasMixin, GroupsMixin, UserLevelMixin):
         def mark(kind: str, key: str) -> None:
             seen.setdefault(kind, set()).add(key)
 
+        # Windows and macOS file systems are case-insensitive: two files whose names
+        # differ only by case (or that are literally identical) in one folder would
+        # overwrite each other. Disambiguate with the Canvas id, before any link is
+        # planned, so links and files still agree.
+        taken: set[tuple] = set()
+        for f in sorted(g.files, key=lambda x: x["id"] or 0):
+            folder = g.folder_names.get(f.get("folder_id") or -1, "").lower()
+            k = (folder, sanitize_component(f["name"]).lower())
+            if k in taken:
+                stem, ext = os.path.splitext(f["name"])
+                f["name"] = f"{stem} ({f['id']}){ext}"
+                k = (folder, sanitize_component(f["name"]).lower())
+            taken.add(k)
         file_index = {f["id"]: FileNameHint(f["name"], g.folder_names.get(f.get("folder_id") or -1))
                       for f in g.files}
 

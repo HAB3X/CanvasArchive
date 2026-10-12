@@ -12,13 +12,14 @@ from .client import CanvasClient, CanvasError
 from .config import build_services, load_settings, open_archive
 from .exporter import StaticSiteExporter
 from .lock import SyncInProgress
+from .textutil import redact
 
 
 def _client() -> CanvasClient:
     try:
         base, token = credentials.load()
     except credentials.CredentialsUnavailable as e:
-        print(f"error: {e}", file=sys.stderr)
+        print(f"error: {redact(str(e))}", file=sys.stderr)
         raise SystemExit(2)
     return CanvasClient(base, lambda: token)
 
@@ -36,7 +37,7 @@ def cmd_login(_: argparse.Namespace) -> int:
     try:
         credentials.save(f"https://{u.netloc}", token)
     except credentials.CredentialsUnavailable as e:
-        print(f"error: {e}", file=sys.stderr)
+        print(f"error: {redact(str(e))}", file=sys.stderr)
         return 1
     print("Saved to the OS credential store. Try: canvasarchive courses")
     return 0
@@ -54,7 +55,7 @@ def cmd_courses(_: argparse.Namespace) -> int:
             for course in c.paginate("courses", {"include[]": ["term"]}):
                 print(f"{course.get('id')}\t{course.get('name') or course.get('course_code') or '?'}")
         except CanvasError as e:
-            print(f"error: {e}", file=sys.stderr)
+            print(f"error: {redact(str(e))}", file=sys.stderr)
             return 1
     return 0
 
@@ -96,7 +97,7 @@ def cmd_sync(args: argparse.Namespace) -> int:
     try:
         svc = build_services(_settings(args), progress=progress)
     except credentials.CredentialsUnavailable as e:
-        print(f"error: {e}", file=sys.stderr)
+        print(f"error: {redact(str(e))}", file=sys.stderr)
         return 2
     with svc.client:
         try:
@@ -110,10 +111,10 @@ def cmd_sync(args: argparse.Namespace) -> int:
             summary = svc.engine.run(plan=plan)
             StaticSiteExporter(svc.store, svc.layout, "Canvas Archive", svc.client.base_url).export()
         except SyncInProgress as e:
-            print(f"error: {e}", file=sys.stderr)
+            print(f"error: {redact(str(e))}", file=sys.stderr)
             return 3
         except CanvasError as e:
-            print(f"error: {e}", file=sys.stderr)
+            print(f"error: {redact(str(e))}", file=sys.stderr)
             return 1
         finally:
             svc.index.close()
@@ -209,7 +210,7 @@ def cmd_schedule(args: argparse.Namespace) -> int:
             plan = schedule.plan_install(plat, args.at, schedule.sync_command(args.archive),
                                          has_systemd=schedule.has_systemd())
         except ValueError as e:
-            print(f"error: {e}", file=sys.stderr)
+            print(f"error: {redact(str(e))}", file=sys.stderr)
             return 2
     for line in schedule.apply(plan, dry_run=args.dry_run):
         print(line)

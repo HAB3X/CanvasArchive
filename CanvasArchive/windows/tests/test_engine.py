@@ -615,3 +615,34 @@ def test_verify_finds_damage_and_repair_makes_sync_restore_it(tmp_path):
     assert (course / "files/Readings/diagram.png").read_bytes() == b"\x89PNG"
     assert (course / "pages/intro.html").is_file()
     assert verify(store, layout, deep=True).ok
+
+
+def test_names_that_collide_on_case_insensitive_filesystems_stay_apart(tmp_path):
+    fake = FakeCanvas()
+    fake.files = [
+        {"id": "70", "display_name": "Notes.pdf", "filename": "Notes.pdf", "folder_id": "20",
+         "size": 3, "md5": "a", "url": f"{fake.base}/files/70/download"},
+        {"id": "71", "display_name": "NOTES.PDF", "filename": "NOTES.PDF", "folder_id": "20",
+         "size": 3, "md5": "b", "url": f"{fake.base}/files/71/download"},
+        {"id": "72", "display_name": "Notes.pdf", "filename": "Notes.pdf", "folder_id": "21",
+         "size": 3, "md5": "c", "url": f"{fake.base}/files/72/download"}]
+    fake.file_bytes.update({"70": b"one", "71": b"two", "72": b"three"})
+    fake.pages["intro"]["body"] = ('<a href="/courses/7/files/70/download">a</a>'
+                                   '<a href="/courses/7/files/71/download">b</a>')
+    _, engine, layout, store, index = build(tmp_path, fake)
+    assert not engine.run(course_ids=[7]).failures
+    folder = layout.course_dir("ECON101", 7) / "files/Readings"
+    names = sorted(p.name for p in folder.iterdir())
+    assert len({n.lower() for n in names}) == len(names) == 2          # nothing overwritten
+    assert sorted(p.read_bytes() for p in folder.iterdir()) == [b"one", b"two"]
+    intro = (layout.course_dir("ECON101", 7) / "pages/intro.html").read_text(encoding="utf-8")
+    assert "Notes.pdf" in intro and "NOTES%20%2871%29.PDF" in intro        # links follow the new name
+
+
+def test_requests_identify_themselves_and_errors_do_not_leak_urls(tmp_path, capsys, monkeypatch):
+    fake, engine, layout, store, index = build(tmp_path)
+    engine.run(course_ids=[7])
+    assert all(r.headers.get("user-agent", "").startswith("CanvasArchive/") for r in fake.requests)
+    from canvasarchive.textutil import redact
+    leaked = "GET https://x/files/1/download?verifier=SECRET&download_frd=1 failed"
+    assert "SECRET" not in redact(leaked)

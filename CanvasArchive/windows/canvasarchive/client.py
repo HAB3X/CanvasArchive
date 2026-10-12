@@ -36,6 +36,7 @@ KNOWN_STORAGE_SUFFIXES = (
 )
 _INSTRUCTURE = ".instructure.com"
 MAX_REDIRECTS = 10
+USER_AGENT = "CanvasArchive/0.1 (personal offline archive of my own courses)"
 
 
 class CanvasError(Exception):
@@ -186,7 +187,7 @@ class CanvasClient:
             # Canvas for JSON (it may answer with metadata instead of the bytes).
             is_api = urlsplit(current).path.startswith("/api/") and stream_to is None
             accept = "application/json+canvas-string-ids, application/json" if is_api else "*/*"
-            h = {"Accept": accept, **headers}
+            h = {"Accept": accept, "User-Agent": USER_AGENT, **headers}
             with self._count_lock:
                 self.request_count += 1
             if send_auth:
