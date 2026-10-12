@@ -1771,7 +1771,15 @@ extension IncrementalSyncEngine {
                 lockExplanation: a.lockExplanation, authorName: nil, postedAt: nil,
                 courseID: courseID, courseDir: courseDir, prior: prior.assignments[a.canvasID], fileIndex: fileIndex, ledger: ledger)
             refs += r; mediaOutcomes += mo
-            if let sub = a.submission { refs += sub.attachmentRefs }
+            if let sub = a.submission {
+                // A submitted file never changes: don't re-download it every run.
+                refs += sub.attachmentRefs.filter { ref in
+                    let local = courseDir.appendingPathComponent(ref.plannedRelativePath)
+                    let key = layout.relativePath(for: local)
+                    let done = prior.assetsByPath[key]?.downloadState == .complete
+                    return !(done && FileManager.default.fileExists(atPath: local.path))
+                }
+            }
             assignmentDrafts.append(AssignmentDraft(
                 canvasID: a.canvasID, name: a.name, dueAt: a.dueAt, lockAt: a.lockAt, unlockAt: a.unlockAt,
                 pointsPossible: a.pointsPossible, submissionTypes: a.submissionTypes, htmlURL: a.htmlURL,
