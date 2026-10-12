@@ -84,3 +84,12 @@ def test_card_contents():
                                                include_shortcut=False, protected_content=True)
     assert none.planned_shortcut_relative_path is None
     assert "Zoom content" in none.html_fragment and "access control" in none.html_fragment
+
+
+def test_page_chrome_frames_are_not_content():
+    for src in ["about:blank", "https://sso.canvaslms.com/post_message_forwarding?rev=1",
+                "/api/v1/canvadoc_session?blob=%7B%7D",
+                "https://lms.griffith.edu.au/api/v1/canvadoc_session?blob=x", "javascript:void(0)"]:
+        assert D.matches(f'<iframe src="{src}"></iframe>') == [], src
+    # …but a genuine third-party embed still becomes a card
+    assert len(D.matches('<iframe src="https://griffith.h5p.com/content/1/embed"></iframe>')) == 1

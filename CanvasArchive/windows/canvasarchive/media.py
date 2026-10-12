@@ -199,8 +199,22 @@ class MediaDetector:
         return out
 
     # -- framed ------------------------------------------------------------
+    @staticmethod
+    def _is_page_chrome(src: str) -> bool:
+        """Frames Canvas itself injects that are not content: blank frames, the
+        SSO post-message forwarder, and document-preview (canvadoc) sessions."""
+        low = src.strip().lower()
+        if low in ("", "about:blank") or low.startswith(("about:", "javascript:", "data:")):
+            return True
+        host = _host(src) or ""
+        if host == "sso.canvaslms.com" or host.endswith(".sso.canvaslms.com"):
+            return True
+        return "canvadoc_session" in low or "/api/v1/canvadoc" in low
+
     def _classify_framed(self, tag: hs.Tag, html: str) -> Optional[Match]:
         src = tag.attr("src")
+        if src is not None and self._is_page_chrome(src) and not tag.attr("data-media-id"):
+            return None
         mid = tag.attr("data-media-id")
         if not src:
             if mid:

@@ -131,4 +131,14 @@ struct YouTubeStudioTests {
         }
         #expect(id == "m-abc123")
     }
+
+    @Test("Blank, SSO-forwarder and canvadoc frames are page chrome, not embeds")
+    func pageChromeIsIgnored() {
+        let detector = YouTubeAndMediaDetector(canvasHost: "lms.griffith.edu.au")
+        for src in ["about:blank", "https://sso.canvaslms.com/post_message_forwarding?rev=1",
+                    "/api/v1/canvadoc_session?blob=%7B%7D"] {
+            #expect(detector.matches(in: "<iframe src=\"\(src)\"></iframe>").isEmpty, "\(src)")
+        }
+        #expect(detector.matches(in: #"<iframe src="https://griffith.h5p.com/content/1/embed"></iframe>"#).count == 1)
+    }
 }

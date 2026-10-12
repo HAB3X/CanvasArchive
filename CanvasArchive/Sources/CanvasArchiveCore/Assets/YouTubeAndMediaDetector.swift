@@ -102,7 +102,22 @@ public struct YouTubeAndMediaDetector: Sendable {
 
     // MARK: - <iframe> / <embed>
 
+    /// Frames Canvas itself injects that are not content: blank frames, the SSO
+    /// post-message forwarder, and document-preview (canvadoc) sessions.
+    static func isPageChrome(_ src: String) -> Bool {
+        let low = src.trimmingCharacters(in: .whitespaces).lowercased()
+        if low.isEmpty || low.hasPrefix("about:") || low.hasPrefix("javascript:") || low.hasPrefix("data:") {
+            return true
+        }
+        let host = URLComponents(string: src)?.host?.lowercased() ?? ""
+        if host == "sso.canvaslms.com" || host.hasSuffix(".sso.canvaslms.com") { return true }
+        return low.contains("canvadoc_session") || low.contains("/api/v1/canvadoc")
+    }
+
     private func classifyFramed(_ tag: HTMLParsing.Tag, in html: String) -> Match? {
+        if let s = tag.attr("src"), Self.isPageChrome(s), tag.attr("data-media-id") == nil {
+            return nil
+        }
         guard let src = tag.attr("src"), !src.isEmpty else {
             // Canvas sometimes emits an iframe with only data-media-id.
             if let mid = tag.attr("data-media-id") {
