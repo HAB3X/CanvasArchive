@@ -4,13 +4,15 @@ import CanvasArchiveCore
 // =============================================================================
 // canvasarchive-cli — headless front end over CanvasArchiveCore.
 //
+//   canvasarchive-cli login                 (one time; prompts, stores in Keychain)
+//   canvasarchive-cli logout
 //   canvasarchive-cli courses
 //   canvasarchive-cli sync --archive <dir> [--course <id> ...] [--dry-run]
 //   canvasarchive-cli studio-probe <media-uuid | file-id>
 //
-// Environment (the token never goes on the command line):
-//   CANVAS_BASE_URL   e.g. https://lms.griffith.edu.au
-//   CANVAS_TOKEN      a Canvas Personal Access Token
+// Credentials, in order of preference (the token never goes on the command line):
+//   1. the macOS Keychain, written by `canvasarchive-cli login`
+//   2. CANVAS_BASE_URL + CANVAS_TOKEN environment variables
 // =============================================================================
 
 struct EnvCredentialStore: CredentialStore {
@@ -34,22 +36,36 @@ func fail(_ message: String, code: Int32 = 2) -> Never {
     exit(code)
 }
 
+let keychain = KeychainCredentialStore(service: "app.canvasarchive.cli")
+
+/// Reads a line with terminal echo disabled, so the token is never shown.
+func readSecret(prompt: String) -> String {
+    guard let p = getpass(prompt) else { return "" }
+    return String(cString: p).trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
 func makeClient() -> CanvasAPIClient {
     let env = ProcessInfo.processInfo.environment
-    guard let base = env["CANVAS_BASE_URL"], let url = URL(string: base), url.host != nil else {
-        fail("set CANVAS_BASE_URL (e.g. https://lms.example.edu)")
-    }
-    guard let token = env["CANVAS_TOKEN"], !token.isEmpty else {
-        fail("set CANVAS_TOKEN to a Canvas personal access token")
+    let baseString = env["CANVAS_BASE_URL"] ?? (try? keychain.read(account: "base-url"))
+    guard let base = baseString, let url = URL(string: base), url.host != nil else {
+        fail("no Canvas URL: run `canvasarchive-cli login`, or set CANVAS_BASE_URL")
     }
     let environment = CanvasEnvironment(baseURL: url, keychainAccount: "cli")
-    let auth = BearerTokenAuthenticator(store: EnvCredentialStore(token: token), account: "cli")
+    if let token = env["CANVAS_TOKEN"], !token.isEmpty {
+        let auth = BearerTokenAuthenticator(store: EnvCredentialStore(token: token), account: "cli")
+        return CanvasAPIClient(environment: environment, authenticator: auth)
+    }
+    guard (try? keychain.read(account: "token")) != nil else {
+        fail("no token: run `canvasarchive-cli login`, or set CANVAS_TOKEN")
+    }
+    // The authenticator reads the Keychain itself; the token is not held here.
+    let auth = BearerTokenAuthenticator(store: keychain, account: "token")
     return CanvasAPIClient(environment: environment, authenticator: auth)
 }
 
 let allArgs = Array(CommandLine.arguments.dropFirst())
 guard let command = allArgs.first else {
-    fail("usage: canvasarchive-cli courses | sync --archive <dir> | studio-probe <id>")
+    fail("usage: canvasarchive-cli login | logout | courses | sync --archive <dir> | studio-probe <id>")
 }
 let args = Array(allArgs.dropFirst())
 
@@ -64,6 +80,28 @@ func options(_ name: String) -> [String] {
 }
 
 switch command {
+
+case "login":
+    var base = ProcessInfo.processInfo.environment["CANVAS_BASE_URL"] ?? ""
+    if base.isEmpty {
+        print("Canvas URL (e.g. https://lms.griffith.edu.au): ", terminator: "")
+        base = (readLine() ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    guard let url = URL(string: base), url.scheme == "https", url.host != nil else {
+        fail("the Canvas URL must be an https:// address")
+    }
+    let token = readSecret(prompt: "Canvas access token (input hidden): ")
+    guard !token.isEmpty else { fail("no token entered") }
+    do {
+        try keychain.save(url.absoluteString, account: "base-url")
+        try keychain.save(token, account: "token")
+    } catch { fail("could not write to the Keychain: \(error)", code: 1) }
+    print("Saved to the Keychain. Try: canvasarchive-cli courses")
+
+case "logout":
+    try? keychain.delete(account: "token")
+    try? keychain.delete(account: "base-url")
+    print("Removed the stored token and URL.")
 
 case "courses":
     let api = makeClient()

@@ -29,11 +29,13 @@ was produced by this Swift app or an earlier tool has not been confirmed.
 
 ## Headless CLI
 
-The token is read from the environment, never the command line.
+The token is never taken on the command line. Run `login` once and it is kept
+in the macOS Keychain (service `app.canvasarchive.cli`); `CANVAS_BASE_URL` /
+`CANVAS_TOKEN` env vars override it if set.
 
 ```bash
-export CANVAS_BASE_URL=https://lms.griffith.edu.au
-export CANVAS_TOKEN=…                       # personal access token
+swift run canvasarchive-cli login           # prompts; token input is hidden
+swift run canvasarchive-cli logout
 swift run canvasarchive-cli courses
 swift run canvasarchive-cli sync --archive ~/canvas_archive [--course 12345] [--dry-run]
 YTDLP_PATH=/opt/homebrew/bin/yt-dlp swift run canvasarchive-cli sync --archive …
