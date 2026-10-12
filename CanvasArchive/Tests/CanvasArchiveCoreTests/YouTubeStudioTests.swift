@@ -121,4 +121,14 @@ struct YouTubeStudioTests {
         #expect(none.mediaID == nil)
         #expect(none.attachmentID == nil)
     }
+
+    @Test("A /media_objects_iframe/<id> embed keeps its media id")
+    func mediaObjectsIframeID() throws {
+        let body = #"<iframe src="https://lms.griffith.edu.au/media_objects_iframe/m-abc123"></iframe>"#
+        let m = try #require(firstCanvasMedia(in: body))
+        guard case .canvasMedia(let id) = m.classification else {
+            Issue.record("expected .canvasMedia"); return
+        }
+        #expect(id == "m-abc123")
+    }
 }

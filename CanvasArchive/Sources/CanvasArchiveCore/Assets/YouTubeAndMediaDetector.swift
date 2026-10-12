@@ -163,7 +163,7 @@ public struct YouTubeAndMediaDetector: Sendable {
         if lower.contains("/media_objects/") || lower.contains("/media_attachments")
             || lower.contains("instructuremedia.com")
             || (host.map(isCanvasHost) ?? false && lower.contains("media")) {
-            let mid = Self.firstMatch(#"media_objects?/([A-Za-z0-9_\-]+)"#, in: src)
+            let mid = Self.firstMatch(#"media_objects(?:_iframe)?/([A-Za-z0-9_\-]+)"#, in: src)
                 ?? Self.firstMatch(#"media_attachments(?:_iframe)?/([0-9]+)"#, in: src)
                 ?? tag.attr("data-media-id")
             return Match(classification: .canvasMedia(mediaID: mid),
