@@ -135,3 +135,11 @@ def test_second_sync_is_refused_while_running(running):
     assert "already running" in post(url + "/api/sync", {}, app.csrf)[1]["error"]
     with app.job.lock:
         app.job.running = False
+
+
+def test_viewing_state_does_not_create_the_archive(running, tmp_path):
+    app, url, _ = running
+    json.loads(get(url + "/api/state")[1])
+    json.loads(get(url + "/api/search?q=x")[1])
+    assert post(url + "/api/export", {}, app.csrf)[1].get("error")
+    assert not (tmp_path / "arc").exists()

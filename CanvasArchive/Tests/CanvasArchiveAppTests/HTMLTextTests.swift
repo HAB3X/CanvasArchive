@@ -62,3 +62,18 @@ struct HTMLTextTests {
         #expect(m.count == 2)
     }
 }
+
+@Suite("ICS folding")
+struct ICSFoldingTests {
+
+    @Test("Folded physical lines never exceed 75 octets, spaces included")
+    func foldLimit() {
+        let line = "SUMMARY:" + String(repeating: "é", count: 120)
+        let folded = ICSExporter.fold(line)
+        for part in folded.components(separatedBy: "\r\n") {
+            #expect(part.utf8.count <= 75)
+        }
+        let unfolded = folded.replacingOccurrences(of: "\r\n ", with: "")
+        #expect(unfolded == line)
+    }
+}

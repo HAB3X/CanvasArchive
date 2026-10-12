@@ -65,6 +65,16 @@ that is still a "keep a link" card to see what Canvas actually returns.
 
 ## Still open
 
+- *(fixed 2026-10-12, found while porting)* three places where a body link and
+  the file it points at disagreed, so links dangled: assignment files were
+  written `<id>-<name>.html` but linked as `<id>.html`; page files used a
+  different sanitizer than the link planner; file-listing paths used
+  `FileNaming.safeStem` while body links used `PathSanitizer` (`a:b.pdf` →
+  `a-b.pdf` on disk, `ab.pdf` in the link). Also `modules/items/<id>.html` was
+  linked to but never written; `ModuleItemStub` now writes it. All four share
+  `DefaultPathPlanner`, with tests in `PlannedPathConsistencyTests`. Archives
+  written before this fix have the old file names until re-synced.
+
 - *(fixed 2026-10-12)* `$CANVAS_COURSE_REFERENCE$/…` links never resolved: the
   token was turned into `/<rest>` with no `/courses/<id>`, so no course-scoped
   shape could match. It now expands to `/courses/<baseCourseID>/<rest>`.
@@ -99,6 +109,12 @@ that is still a "keep a link" card to see what Canvas actually returns.
 
 ## Windows / Linux port
 
-Started 2026-10-12 in `windows/` (Python, runs on Windows/Linux/macOS). Only the
-foundation is ported — see `windows/README.md` for the port map and status.
-CI for all three OSes is in `../.github/workflows/python-port.yml` (not yet run).
+`windows/` is a complete Python re-implementation of the engine, CLI and a local
+web UI (see `windows/README.md`). 151 tests pass on macOS against a fake Canvas;
+it has **not** been run on Windows/Linux or against a real Canvas. CI for all
+three OSes is `../.github/workflows/python-port.yml` (not yet run).
+
+Porting it surfaced bugs in the Swift engine that were fixed here too:
+`$CANVAS_COURSE_REFERENCE$` links, `media_objects_iframe/<id>` ids, the
+Windows-1252 mojibake form, four body-link/file-path mismatches (plus the missing
+`modules/items` stubs), and ICS continuation-line length.

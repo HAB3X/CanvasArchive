@@ -16,6 +16,7 @@ from html import escape as _escape
 from pathlib import Path
 from typing import Optional
 
+from . import grades, ics
 from .layout import ArchiveLayout
 from .store import Store
 from .textutil import parse_iso
@@ -89,6 +90,9 @@ class StaticSiteExporter:
                                        encoding="utf-8", newline="")
         courses = self.store.courses()
         written.append(self._write(self.layout.index_html, self._index(courses, stamp)))
+        cal = ics.calendar_for_items(ics.due_items_from_store(self.store), True,
+                                     datetime.now(timezone.utc))
+        written.append(self._write(self.layout.root / "calendar.ics", cal))
         for c in courses:
             written += self._export_course(c, stamp)
         return written
@@ -170,6 +174,8 @@ class StaticSiteExporter:
         page("assignments", "Assignments", self._list(rows, depth, "No assignments."),
              "assignments.html")
 
+        page("grades", "Grades", self._grades(cid), "grades.html")
+
         pages = self.store.records(cid, "page", include_orphans=False)
         pages.sort(key=lambda r: (0 if r["extra"].get("front_page") else 1, r["title"].lower()))
         page("pages", "Pages", self._list(
@@ -189,6 +195,7 @@ class StaticSiteExporter:
                  ("announcements", "Announcements", "announcements.html"),
                  ("discussions", "Discussions", "discussions.html"),
                  ("assignments", "Assignments", "assignments.html"),
+                 ("grades", "Grades", "grades.html"),
                  ("pages", "Pages", "pages.html"), ("files", "Files", "files.html")]
         current = ' aria-current="page"'
         items = "\n".join(
@@ -264,6 +271,37 @@ class StaticSiteExporter:
                 out.append(f'<li><span class="unlinked">{esc(title)}</span> '
                            f'<span class="chip">not saved</span>{s}</li>')
         return '<ul class="rows">\n' + "\n".join(out) + "\n</ul>"
+
+    # ------------------------------------------------------------------ grades
+    def _grades(self, cid: int) -> str:
+        groups = grades.course_groups(self.store, cid)
+        if not groups:
+            return '<p class="muted">No graded work yet.</p>'
+        overall = grades.weighted_course_percentage([g for _, g, _ in groups])
+        head = '<p class="muted">Nothing has been graded yet.</p>'
+        if overall is not None:
+            head = (f'<p><strong>Current mark: {overall:.1f}%</strong> '
+                    f'<span class="chip">{esc(grades.label(overall, "australia"))}</span> '
+                    f'<span class="muted small">(Australian HD/D/C/P bands; weights as set in Canvas)'
+                    f'</span></p>')
+        out = [head]
+        for name, group, rows in groups:
+            p = group.percent
+            weight = f" · {_trim(group.weight_percent)}% of grade" if group.weight_percent else ""
+            pct = f" · {p:.1f}%" if p is not None else ""
+            lis = []
+            for a in rows:
+                sub = a["extra"].get("submission") or {}
+                score = sub.get("score")
+                pts = a["extra"].get("points")
+                mark = (f"{_trim(score)} / {_trim(pts)}" if score is not None and pts is not None
+                        else "not graded" if pts is not None else "")
+                state = " · missing" if sub.get("missing") else " · late" if sub.get("late") else ""
+                lis.append(f'<li>{esc(a["title"])}<span class="row-sub muted">{esc(mark)}'
+                           f'{esc(state)}</span></li>')
+            out.append(f'<h3>{esc(name)}<span class="muted small">{esc(weight + pct)}</span></h3>'
+                       f'<ul class="rows">{"".join(lis)}</ul>')
+        return "\n".join(out)
 
     # ------------------------------------------------------------------ files
     def _file_tree(self, cid: int, depth: int) -> str:

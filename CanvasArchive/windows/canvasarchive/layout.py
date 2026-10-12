@@ -13,10 +13,12 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+from .fsutil import long_path
 from .sanitize import sanitize_component
 
 SECTIONS = ("syllabus", "pages", "assignments", "announcements", "discussions")
@@ -31,7 +33,11 @@ class ArchiveLayout:
     root: Path
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "root", Path(self.root).resolve())
+        root = Path(self.root).resolve()
+        if os.name == "nt":
+            # \\?\ prefix: a deeply nested archive passes Windows' 260-char MAX_PATH
+            root = Path(long_path(root))
+        object.__setattr__(self, "root", root)
 
     # top-level
     @property

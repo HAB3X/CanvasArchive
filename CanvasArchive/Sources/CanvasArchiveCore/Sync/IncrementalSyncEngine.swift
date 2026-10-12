@@ -1749,7 +1749,8 @@ extension IncrementalSyncEngine {
             mark("page", p.slug)
             let (sec, r, mo) = await localizeSection(
                 kind: "page", canvasKey: p.slug, canvasID: p.canvasID, title: p.title,
-                rawBody: p.body, section: .pages, stem: p.slug,
+                rawBody: p.body, section: .pages,
+                stem: PathSanitizer.component(p.slug.removingPercentEncoding ?? p.slug),
                 updatedAt: p.updatedAt, lockedForUser: p.lockedForUser, unlockAt: p.unlockAt, lockAt: p.lockAt,
                 lockExplanation: p.lockExplanation, authorName: nil, postedAt: nil,
                 courseID: courseID, courseDir: courseDir, prior: prior.pages[p.slug], fileIndex: fileIndex, ledger: ledger)
@@ -1765,7 +1766,7 @@ extension IncrementalSyncEngine {
             mark("assignment", String(a.canvasID))
             let (sec, r, mo) = await localizeSection(
                 kind: "assignment", canvasKey: String(a.canvasID), canvasID: a.canvasID, title: a.name,
-                rawBody: a.description, section: .assignments, stem: "\(a.canvasID)-\(a.name)",
+                rawBody: a.description, section: .assignments, stem: String(a.canvasID),
                 updatedAt: a.updatedAt, lockedForUser: a.lockedForUser, unlockAt: a.unlockAt, lockAt: a.lockAt,
                 lockExplanation: a.lockExplanation, authorName: nil, postedAt: nil,
                 courseID: courseID, courseDir: courseDir, prior: prior.assignments[a.canvasID], fileIndex: fileIndex, ledger: ledger)
@@ -1828,6 +1829,15 @@ extension IncrementalSyncEngine {
             mark("module", String(m.canvasID))
             for it in m.items {
                 mark("moduleItem", String(it.canvasID))
+                // Body links to `/modules/items/:id` resolve to this stub.
+                let stub = courseDir.appendingPathComponent(ModuleItemStub.relativePath(itemID: it.canvasID))
+                try? FileManager.default.createDirectory(at: stub.deletingLastPathComponent(),
+                                                         withIntermediateDirectories: true)
+                try? Data(ModuleItemStub.html(kind: it.kindRaw, title: it.title,
+                                              contentID: it.contentID, pageSlug: it.pageURLSlug,
+                                              externalURL: it.externalURL,
+                                              fileIndex: fileIndex).utf8)
+                    .write(to: stub, options: .atomic)
                 let isExternal = it.kindRaw == "ExternalTool" || it.kindRaw == "ExternalUrl"
                 if isExternal, let url = it.externalURL, !url.isEmpty {
                     placeholders.append(PlaceholderDraft(
@@ -1999,23 +2009,12 @@ extension IncrementalSyncEngine {
     nonisolated static func plannedFilePath(for f: FileRaw, filesDir: URL, courseDir: URL,
                                             folderFullNames: [Int: String],
                                             layout: any ArchiveLayoutProviding) -> String {
-        var dir = filesDir
-        if let fid = f.folderId, let full = folderFullNames[fid] {
-            var comps = full.split(separator: "/").map(String.init)
-            if let first = comps.first, first.lowercased() == "course files" { comps.removeFirst() }
-            for c in comps { dir.appendPathComponent(FileNaming.safeStem(c)) }
-        }
-        let nameURL = URL(fileURLWithPath: f.name)
-        let ext = nameURL.pathExtension
-        let stem = FileNaming.safeStem(nameURL.deletingPathExtension().lastPathComponent)
-        dir.appendPathComponent(ext.isEmpty ? stem : "\(stem).\(ext)")
-
-        let fullRelative = layout.relativePath(for: dir)
-        let courseRelative = layout.relativePath(for: courseDir)
-        if fullRelative.hasPrefix(courseRelative + "/") {
-            return String(fullRelative.dropFirst(courseRelative.count + 1))
-        }
-        return fullRelative
+        // Same planner `CanvasReferenceResolver` uses for `/files/:id` links in
+        // bodies, so a link and the file it points at can never disagree (the
+        // two used different sanitizers: `a:b.pdf` was `ab.pdf` in the link and
+        // `a-b.pdf` on disk). Course-dir-relative, like `plannedRelativePath`.
+        DefaultPathPlanner().file(id: f.canvasID, displayName: f.name,
+                                  folderPath: f.folderId.flatMap { folderFullNames[$0] })
     }
 
     nonisolated static func dedupeRefs(_ refs: [DiscoveredAssetRef]) -> [DiscoveredAssetRef] {

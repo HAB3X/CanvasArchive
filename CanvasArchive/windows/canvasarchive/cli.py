@@ -156,6 +156,11 @@ def cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def ui_main() -> int:
+    """Entry point for the windowed launcher (no console on Windows)."""
+    return main(["serve"])
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="canvasarchive")
     sub = ap.add_subparsers(dest="cmd", required=True)

@@ -171,22 +171,29 @@ class App:
         self._factory = services_factory or build_services
 
     # --------------------------------------------------------------- state
+    def _archive_exists(self) -> bool:
+        """Looking must not create anything: the archive appears on first sync."""
+        return (Path(self.settings.archive_dir).expanduser() / "archive.sqlite").is_file()
+
     def state(self) -> dict:
-        layout, store, index = open_archive(self.settings)
         try:
+            base, _ = credentials.load()
+            connected = True
+        except credentials.CredentialsUnavailable:
+            base, connected = "", False
+        courses: list[dict] = []
+        if self._archive_exists():
+            layout, store, index = open_archive(self.settings)
             try:
-                base, _ = credentials.load()
-                connected = True
-            except credentials.CredentialsUnavailable:
-                base, connected = "", False
-            courses = store.courses()
-            for c in courses:
-                c.pop("content_hash", None)
-            return {"archive_dir": str(layout.root), "base_url": base, "connected": connected,
-                    "courses": courses, "settings": self.settings.__dict__, "job": self.job.snapshot()}
-        finally:
-            index.close()
-            store.close()
+                courses = store.courses()
+                for c in courses:
+                    c.pop("content_hash", None)
+            finally:
+                index.close()
+                store.close()
+        return {"archive_dir": str(Path(self.settings.archive_dir).expanduser()),
+                "base_url": base, "connected": connected, "courses": courses,
+                "settings": self.settings.__dict__, "job": self.job.snapshot()}
 
     # --------------------------------------------------------------- actions
     def login(self, url: str, token: str) -> dict:
@@ -281,6 +288,8 @@ class App:
         return {"ok": True}
 
     def export(self) -> dict:
+        if not self._archive_exists():
+            return {"error": "Nothing to export yet — run a sync first."}
         layout, store, index = open_archive(self.settings)
         try:
             try:
@@ -294,6 +303,8 @@ class App:
             store.close()
 
     def search(self, q: str) -> dict:
+        if not self._archive_exists():
+            return {"hits": []}
         layout, store, index = open_archive(self.settings)
         try:
             return {"hits": [h.__dict__ for h in index.search(q, 30)]}

@@ -148,12 +148,16 @@ struct ICSExporter {
         var pieces: [String] = []
         var current = ""
         var currentOctets = 0
+        // A continuation line is introduced by one space, which counts toward
+        // the 75-octet limit, so it carries 74 octets of content.
+        var limit = maxOctets
         for char in line {
             let charOctets = String(char).utf8.count
-            if currentOctets + charOctets > maxOctets {
+            if currentOctets + charOctets > limit {
                 pieces.append(current)
                 current = ""
                 currentOctets = 0
+                limit = maxOctets - 1
             }
             current.append(char)
             currentOctets += charOctets
