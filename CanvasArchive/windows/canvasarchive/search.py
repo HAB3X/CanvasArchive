@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 import sqlite3
 import threading
@@ -44,6 +45,12 @@ class SearchIndex:
                 "CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5("
                 "title, body, course_id UNINDEXED, kind UNINDEXED, key UNINDEXED, path UNINDEXED,"
                 " tokenize='unicode61 remove_diacritics 2')")
+            # (course, kind, key) -> rowid + content hash. Deleting from an FTS5 table
+            # by an UNINDEXED column is a full scan, which made a big sync quadratic;
+            # this side table makes upsert O(1) and lets unchanged docs be skipped.
+            self._db.execute(
+                "CREATE TABLE IF NOT EXISTS doc_keys(course_id INTEGER, kind TEXT, key TEXT, "
+                "docid INTEGER, digest TEXT, PRIMARY KEY(course_id, kind, key))")
             self._commit()
 
     def close(self) -> None:
@@ -74,18 +81,32 @@ class SearchIndex:
         return _B()
 
     def upsert(self, course_id: int, kind: str, key: str, title: str, body: str, path: str) -> None:
+        digest = hashlib.sha1(f"{title}\x00{path}\x00{body}".encode("utf-8")).hexdigest()
         with self._lock:
-            self._db.execute("DELETE FROM docs WHERE course_id=? AND kind=? AND key=?",
-                             (course_id, kind, key))
-            self._db.execute(
+            row = self._db.execute(
+                "SELECT docid, digest FROM doc_keys WHERE course_id=? AND kind=? AND key=?",
+                (course_id, kind, key)).fetchone()
+            if row and row[1] == digest:
+                return                        # unchanged: nothing to re-index
+            if row:
+                self._db.execute("DELETE FROM docs WHERE rowid=?", (row[0],))
+            cur = self._db.execute(
                 "INSERT INTO docs(title, body, course_id, kind, key, path) VALUES (?,?,?,?,?,?)",
                 (title, body, course_id, kind, key, path))
+            self._db.execute(
+                "INSERT OR REPLACE INTO doc_keys(course_id, kind, key, docid, digest) "
+                "VALUES (?,?,?,?,?)", (course_id, kind, key, cur.lastrowid, digest))
             self._commit()
 
     def remove(self, course_id: int, kind: str, key: str) -> None:
         with self._lock:
-            self._db.execute("DELETE FROM docs WHERE course_id=? AND kind=? AND key=?",
-                             (course_id, kind, key))
+            row = self._db.execute(
+                "SELECT docid FROM doc_keys WHERE course_id=? AND kind=? AND key=?",
+                (course_id, kind, key)).fetchone()
+            if row:
+                self._db.execute("DELETE FROM docs WHERE rowid=?", (row[0],))
+                self._db.execute("DELETE FROM doc_keys WHERE course_id=? AND kind=? AND key=?",
+                                 (course_id, kind, key))
             self._commit()
 
     def count(self) -> int:

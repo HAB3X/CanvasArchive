@@ -41,12 +41,13 @@ def main() -> int:
 
     sep = ";" if os.name == "nt" else ":"
     cmd = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onefile",
-           "--name", "CanvasArchive",
+           "--name", "CanvasArchive", "--hidden-import", "keyring.backends.Windows",
+           "--hidden-import", "keyring.backends.macOS", "--hidden-import", "keyring.backends.SecretService",
            "--collect-submodules", "keyring.backends",
            "--add-data", f"{PKG / 'static'}{sep}canvasarchive/static"]
     if (PKG / "vendor").is_dir():
         cmd += ["--add-data", f"{PKG / 'vendor'}{sep}canvasarchive/vendor"]
-    cmd.append(str(PKG / "__main__.py"))
+    cmd += ["--paths", str(ROOT), str(HERE / "launcher.py")]
     return subprocess.call(cmd, cwd=ROOT)
 
 

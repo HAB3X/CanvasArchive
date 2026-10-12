@@ -11,7 +11,6 @@
 from __future__ import annotations
 
 import hashlib
-import re
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -180,7 +179,6 @@ class AssetPipeline:
         if not matches:
             return html, []
         cards = ExternalToolCardBuilder("webloc")
-        fallback = self.client.base_url
         edits: list[tuple[int, int, str]] = []
         outcomes: list[MediaOutcome] = []
 

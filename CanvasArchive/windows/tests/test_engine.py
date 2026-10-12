@@ -575,3 +575,18 @@ def test_studio_captions_are_saved_and_attached(tmp_path):
     assert (course / "media/video/Lecture 1.fr.vtt").read_text().startswith("WEBVTT")
     assert '<track kind="subtitles" srclang="en" label="en" src="../media/video/Lecture%201.en.vtt">' in r.html
     assert 'srclang="fr"' in r.html and r.html.count("<track") == 2
+
+
+def test_search_index_updates_in_place_and_skips_unchanged(tmp_path):
+    from canvasarchive.search import SearchIndex
+    idx = SearchIndex(tmp_path / "s.sqlite")
+    idx.upsert(1, "page", "a", "Alpha", "the quick brown fox", "pages/a.html")
+    idx.upsert(1, "page", "a", "Alpha", "the quick brown fox", "pages/a.html")   # unchanged
+    assert idx.count() == 1
+    idx.upsert(1, "page", "a", "Alpha", "a slow green turtle", "pages/a.html")   # changed
+    assert idx.count() == 1
+    assert not idx.search("fox") and idx.search("turtle")
+    idx.remove(1, "page", "a")
+    assert idx.count() == 0 and not idx.search("turtle")
+    idx.remove(1, "page", "never-existed")                                       # no error
+    idx.close()

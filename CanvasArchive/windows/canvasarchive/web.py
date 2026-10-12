@@ -14,7 +14,7 @@ import mimetypes
 import secrets
 import threading
 import traceback
-from datetime import datetime, timezone
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable, Optional
@@ -23,7 +23,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from . import credentials
 from .config import Services, Settings, build_services, load_settings, open_archive, save_settings
 from .engine import Cancellation
-from .exporter import StaticSiteExporter, esc
+from .exporter import StaticSiteExporter
 
 _PAGE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -138,7 +138,7 @@ let t;
 $("q").oninput = () => { clearTimeout(t); t = setTimeout(async () => {
   const q = $("q").value.trim(); if (!q) { $("hits").innerHTML = ""; return; }
   const r = await api("/api/search?q=" + encodeURIComponent(q));
-  $("hits").innerHTML = r.hits.map(h => `<li class="hit"><a href="/archive/${encodeURI(h.path).replace(/#/g, '%23').replace(/\?/g, '%3F')}" target="_blank">${esc(h.title)}</a>
+  $("hits").innerHTML = r.hits.map(h => `<li class="hit"><a href="/archive/${encodeURI(h.path).replace(/#/g, '%23').replace(/\\?/g, '%3F')}" target="_blank">${esc(h.title)}</a>
     <span class="chip">${esc(h.kind)}</span><span class="row-sub muted">${h.snippet}</span></li>`).join("")
     || '<li class="muted">No results.</li>'; }, 250); };
 refresh().then(() => { if (busy) poll(); });

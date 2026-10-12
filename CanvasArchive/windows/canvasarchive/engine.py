@@ -752,7 +752,6 @@ class SyncEngine(ExtrasMixin, GroupsMixin, UserLevelMixin):
                                                             "started_at", "finished_at", "time_spent",
                                                             "workflow_state", "quiz_points_possible")}
                                      for a in (attempts or [])]
-                    answers_by_attempt: dict[int, list[dict]] = {}
                     for att in d["attempts"]:
                         if att.get("id") is None:
                             continue
