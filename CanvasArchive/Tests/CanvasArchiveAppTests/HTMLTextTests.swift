@@ -42,4 +42,23 @@ struct HTMLTextTests {
         let strong = a.runs.filter { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true }
         #expect(strong.count == 1)
     }
+
+    @Test("Images are collected in order, data URIs skipped")
+    func images() {
+        let refs = HTMLText.images(in: #"<p><img src="a.png" alt="A"><img src="data:image/png;base64,xx"><img src="b.jpg"></p>"#)
+        #expect(refs == [.init(src: "a.png", alt: "A"), .init(src: "b.jpg", alt: nil)])
+    }
+
+    @Test("Discussion document images are grouped by entry id")
+    func entryImages() {
+        let doc = """
+        <p>prompt <img src="topic.png"></p>
+        <article class="discussion-entry" data-entry-id="11"><p>hi</p><img src="media/img/one.png"></article>
+        <article class="discussion-entry" data-entry-id="12"><img src="media/img/two.png"><img src="media/img/three.png"></article>
+        """
+        let m = HTMLText.entryImages(inDiscussionDocument: doc)
+        #expect(m[11]?.map(\.src) == ["media/img/one.png"])
+        #expect(m[12]?.map(\.src) == ["media/img/two.png", "media/img/three.png"])
+        #expect(m.count == 2)
+    }
 }

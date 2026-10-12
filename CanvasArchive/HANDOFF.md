@@ -13,10 +13,12 @@ swift test
 ./build-app.sh            # produces CanvasArchive.app (ad-hoc signed)
 ```
 
-Not re-verified against a live Canvas in the 2026-10 pass (no credentials were
-available unattended). An offline archive exists at
-`~/Documents/Offline_University_Archive` and `~/canvas_archive`, but whether it
-was produced by this Swift app or an earlier tool has not been confirmed.
+**This app has no confirmed live run.** `~/Documents/Offline_University_Archive`
+and `~/canvas_archive` are *not* in this app's layout (no `archive.sqlite`,
+`courses/` or `search.sqlite`; they have `course_info.json` + `INDEX.html` +
+`search.html`, i.e. the Python Canvas-Downloader format from `../Ref/`). No
+Swift-layout archive was found anywhere under `~`. Treat the whole sync pipeline
+as untested against a real Canvas until `canvasarchive-cli sync` has run once.
 
 ## Targets
 
@@ -50,6 +52,7 @@ that is still a "keep a link" card to see what Canvas actually returns.
 
 - `updated_at` is now decoded for assignments and discussion topics (the shim in
   `CanvasDTO+SyncBridge.swift` that returned `nil` is gone).
+- Discussion reply images render inline (`HTMLText.entryImages`).
 - Real HTML→text converter (`HTMLText.swift`): entities, paragraphs, lists,
   links, bold/italic. Discussion replies now render rich text instead of
   stripped plain text. Covered by `HTMLTextTests`.
@@ -68,12 +71,15 @@ that is still a "keep a link" card to see what Canvas actually returns.
   Canvas returns a shape `StudioMediaSources` doesn't know, add a fixture and a
   case. Some Studio media is only reachable through the LTI launch (the
   `instructuremedia.com` host) and may not be downloadable with a Canvas token.
-- **Discussion replies show embedded images as `[image]` markers** (the files
-  are still listed as assets). Inline images/math would need a web view per
-  entry or an attributed-string image attachment pass.
-- **Xcode shell.** `Canva Copy.xcodeproj` is still the empty template; the app is
-  built via `build-app.sh` / `swift run`. Wiring it as a local package and a
-  proper signed app target is manual work (`README.md` §6 lists entitlements).
+- **Discussion reply math** is not rendered natively (reply images now are,
+  read from the topic's localized document by `data-entry-id`; math would need a
+  web view per entry).
+- **Xcode shell — deliberately not done.** `Canva Copy.xcodeproj` is a Safari
+  Web Extension template, unrelated to this app. An Xcode app target cannot
+  depend on `CanvasArchiveApp` because it is an `executableTarget`; it would
+  need the UI split into a library target (and the types the entry point uses
+  made `public`) plus a new app target. `build-app.sh` already produces a
+  working ad-hoc-signed .app, so this only matters for App Store/notarization.
 - **Module / course / module-item records** have no `updated_at` in the Canvas
   API; their change detection is content-hash-only by design.
 - **`DiscoveredAssetRef.plannedRelativePath` is course-dir-relative** while

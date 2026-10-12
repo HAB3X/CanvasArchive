@@ -164,6 +164,47 @@ enum HTMLText {
         return result
     }
 
+    // MARK: - Images
+
+    struct ImageRef: Equatable {
+        var src: String
+        var alt: String?
+    }
+
+    /// Every `<img src>` in document order (data: URIs excluded).
+    static func images(in html: String) -> [ImageRef] {
+        var out: [ImageRef] = []
+        walk(html) { event in
+            if case .open("img", let attrs) = event, let src = attrs["src"],
+               !src.isEmpty, !src.hasPrefix("data:") {
+                out.append(ImageRef(src: src, alt: attrs["alt"]))
+            }
+        }
+        return out
+    }
+
+    /// For the localized discussion document the sync engine writes
+    /// (`<article data-entry-id="N">…</article>` per reply), the images that
+    /// belong to each reply, keyed by entry id.
+    static func entryImages(inDiscussionDocument html: String) -> [Int: [ImageRef]] {
+        var out: [Int: [ImageRef]] = [:]
+        var current: Int?
+        walk(html) { event in
+            switch event {
+            case .open("article", let attrs):
+                current = attrs["data-entry-id"].flatMap(Int.init)
+            case .close("article"):
+                current = nil
+            case .open("img", let attrs):
+                if let id = current, let src = attrs["src"], !src.isEmpty, !src.hasPrefix("data:") {
+                    out[id, default: []].append(ImageRef(src: src, alt: attrs["alt"]))
+                }
+            default: break
+            }
+        }
+        return out
+    }
+
     // MARK: - Tokenizer
 
     private enum Event {

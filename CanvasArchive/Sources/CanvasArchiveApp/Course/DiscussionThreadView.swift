@@ -63,6 +63,22 @@ struct DiscussionThreadView: View {
 
     private var topic: DiscussionTopic? { modelContext.model(for: topicID) as? DiscussionTopic }
 
+    /// Reply images, keyed by entry id, read from the topic's localized
+    /// document (whose `<img src>`s already point at the archived files).
+    private func entryImageURLs(for topic: DiscussionTopic) -> [Int: [URL]] {
+        guard let local = topic.localPath, let docURL = env.url(forRelativePath: local),
+              let html = try? String(contentsOf: docURL, encoding: .utf8) else { return [:] }
+        let dir = docURL.deletingLastPathComponent()
+        return HTMLText.entryImages(inDiscussionDocument: html).mapValues { refs in
+            refs.compactMap { ref -> URL? in
+                guard URL(string: ref.src)?.scheme == nil else { return nil }   // remote → skip
+                let decoded = ref.src.removingPercentEncoding ?? ref.src
+                let url = URL(fileURLWithPath: decoded, relativeTo: dir).standardizedFileURL
+                return FileManager.default.fileExists(atPath: url.path) ? url : nil
+            }
+        }
+    }
+
     var body: some View {
         Group {
             if let topic {
@@ -73,9 +89,12 @@ struct DiscussionThreadView: View {
                         if topic.entries.isEmpty {
                             Text("No replies.").foregroundStyle(.secondary)
                         } else {
+                            let images = entryImageURLs(for: topic)
+                            let byParent = childrenByParent(topic)
                             ForEach(rootEntries(of: topic)) { entry in
                                 DiscussionEntryNode(entry: entry,
-                                                    childrenByParent: childrenByParent(topic))
+                                                    childrenByParent: byParent,
+                                                    imagesByEntry: images)
                             }
                         }
                     }
@@ -129,6 +148,7 @@ struct DiscussionThreadView: View {
 private struct DiscussionEntryNode: View {
     let entry: DiscussionEntry
     let childrenByParent: [Int: [DiscussionEntry]]
+    let imagesByEntry: [Int: [URL]]
 
     @Environment(AppEnvironment.self) private var env
 
@@ -147,11 +167,18 @@ private struct DiscussionEntryNode: View {
 
             if let html = entry.messageHTML, !html.isEmpty {
                 // Rich-text (links, bold, italic, lists) without a web view per
-                // entry — a deep reply tree stays cheap. Embedded images show as
-                // "[image]" markers; the files themselves are in `entry.assets`.
+                // entry — a deep reply tree stays cheap. Embedded images are
+                // shown below the text (from the archived files).
                 Text(html.attributedFromHTML)
                     .font(.body)
                     .textSelection(.enabled)
+            }
+
+            ForEach(Array((imagesByEntry[entry.canvasID] ?? []).enumerated()), id: \.offset) { _, url in
+                LocalImageView(url: url)
+                    .aspectRatio(contentMode: .fit)
+                    .frame(maxWidth: 520, alignment: .leading)
+                    .clipShape(RoundedRectangle(cornerRadius: Radius.s))
             }
 
             if !entry.assets.isEmpty {
@@ -161,7 +188,8 @@ private struct DiscussionEntryNode: View {
             if !children.isEmpty {
                 VStack(alignment: .leading, spacing: Spacing.s) {
                     ForEach(children) { child in
-                        DiscussionEntryNode(entry: child, childrenByParent: childrenByParent)
+                        DiscussionEntryNode(entry: child, childrenByParent: childrenByParent,
+                                            imagesByEntry: imagesByEntry)
                     }
                 }
                 .padding(.leading, Spacing.l)
