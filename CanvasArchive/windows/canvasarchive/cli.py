@@ -177,6 +177,43 @@ def cmd_report(args: argparse.Namespace) -> int:
     return 1 if failed else 0
 
 
+def cmd_verify(args: argparse.Namespace) -> int:
+    from .verify import verify
+    layout, store, index = open_archive(_settings(args))
+    try:
+        res = verify(store, layout, deep=args.deep, repair=args.repair)
+    finally:
+        index.close()
+        store.close()
+    print(f"checked {res.checked} item(s): {len(res.missing)} missing, {len(res.corrupt)} damaged")
+    for p in (res.missing + res.corrupt)[:50]:
+        print(f"  {p}")
+    if args.repair and res.repaired:
+        print(f"flagged {res.repaired} for re-download; run `canvasarchive sync` to fetch them")
+    elif not res.ok:
+        print("run again with --repair to flag them for re-download")
+    return 0 if res.ok else 1
+
+
+def cmd_schedule(args: argparse.Namespace) -> int:
+    from . import schedule
+    plat = sys.platform
+    if args.action == "remove":
+        plan = schedule.plan_remove(plat, has_systemd=schedule.has_systemd())
+    else:
+        try:
+            plan = schedule.plan_install(plat, args.at, schedule.sync_command(args.archive),
+                                         has_systemd=schedule.has_systemd())
+        except ValueError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 2
+    for line in schedule.apply(plan, dry_run=args.dry_run):
+        print(line)
+    if args.action == "install":
+        print(f"Scheduled: {plan.description}. It uses the token saved by `canvasarchive login`.")
+    return 0
+
+
 def cmd_serve(args: argparse.Namespace) -> int:
     from .web import serve
     serve(args.port, not args.no_browser)
@@ -210,6 +247,17 @@ def main(argv: list[str] | None = None) -> int:
     rp = sub.add_parser("report", help="what changed and what failed in the last sync")
     rp.add_argument("--archive")
     rp.set_defaults(fn=cmd_report)
+    vf = sub.add_parser("verify", help="check saved files are all still on disk and intact")
+    vf.add_argument("--archive")
+    vf.add_argument("--deep", action="store_true", help="also verify SHA-256 checksums (slower)")
+    vf.add_argument("--repair", action="store_true", help="flag problems so the next sync re-fetches them")
+    vf.set_defaults(fn=cmd_verify)
+    sc = sub.add_parser("schedule", help="sync automatically every day")
+    sc.add_argument("action", choices=["install", "remove"])
+    sc.add_argument("--at", default="07:30", help="time of day, HH:MM (default 07:30)")
+    sc.add_argument("--archive")
+    sc.add_argument("--dry-run", action="store_true")
+    sc.set_defaults(fn=cmd_schedule)
     sv = sub.add_parser("serve", help="run the local web UI")
     sv.add_argument("--port", type=int, default=8765)
     sv.add_argument("--no-browser", action="store_true")

@@ -590,3 +590,28 @@ def test_search_index_updates_in_place_and_skips_unchanged(tmp_path):
     assert idx.count() == 0 and not idx.search("turtle")
     idx.remove(1, "page", "never-existed")                                       # no error
     idx.close()
+
+
+def test_verify_finds_damage_and_repair_makes_sync_restore_it(tmp_path):
+    from canvasarchive.verify import verify
+    fake, engine, layout, store, index = build(tmp_path)
+    engine.run(course_ids=[7])
+    course = layout.course_dir("ECON101", 7)
+    clean = verify(store, layout, deep=True)
+    assert clean.ok and clean.checked > 10
+
+    (course / "files/Readings/Slides.pdf").unlink()                       # deleted
+    (course / "files/Readings/diagram.png").write_bytes(b"corrupted!!")   # damaged
+    (course / "pages/intro.html").unlink()                               # a page gone
+    bad = verify(store, layout, deep=False)
+    assert any(p.endswith("Slides.pdf") for p in bad.missing)
+    assert any(p.endswith("pages/intro.html") for p in bad.missing)
+    assert any(p.endswith("diagram.png") for p in bad.corrupt)
+
+    fixed = verify(store, layout, deep=True, repair=True)
+    assert fixed.repaired >= 3
+    engine.run(course_ids=[7])
+    assert (course / "files/Readings/Slides.pdf").read_bytes() == b"%PDF-slides"
+    assert (course / "files/Readings/diagram.png").read_bytes() == b"\x89PNG"
+    assert (course / "pages/intro.html").is_file()
+    assert verify(store, layout, deep=True).ok
