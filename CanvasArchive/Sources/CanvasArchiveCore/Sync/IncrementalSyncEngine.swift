@@ -1449,12 +1449,30 @@ extension IncrementalSyncEngine {
             SubmissionCommentDraft(canvasID: c.id?.int, authorName: c.authorName,
                                    comment: c.comment ?? "", createdAt: c.createdAt)
         }
+        // Instructor feedback: files attached to a comment (annotated PDFs …) and
+        // audio/video comments. They were decoded but silently dropped.
+        var feedback: [DiscoveredAssetRef] = []
+        for c in s.submissionComments ?? [] {
+            for att in c.attachments ?? [] {
+                feedback.append(DiscoveredAssetRef(
+                    kind: .file, originalURL: att.url ?? "", canvasFileID: att.id.int,
+                    plannedRelativePath: "submissions/feedback/\(att.id)-\(FileNaming.safeStem(att.displayName ?? ""))"))
+            }
+            if let url = c.mediaComment?["url"]?.stringValue, !url.isEmpty {
+                let type = (c.mediaComment?["media_type"]?.stringValue ?? "video").lowercased()
+                let ext = type == "audio" ? "mp3" : "mp4"
+                let key = String(ContentHasher.signature(url).prefix(10))
+                feedback.append(DiscoveredAssetRef(
+                    kind: .media, originalURL: url, canvasFileID: nil,
+                    plannedRelativePath: "submissions/feedback/media-\(key).\(ext)"))
+            }
+        }
         return SubmissionDraft(
             canvasID: s.id?.int, submittedAt: s.submittedAt, workflowState: s.workflowState,
             score: s.score, grade: s.grade, gradedAt: s.gradedAt, bodyHTML: s.body,
             submissionType: s.submissionType, attempt: s.attempt,
             late: s.late ?? false, excused: s.excused ?? false,
-            attachmentRefs: attachments, comments: comments
+            attachmentRefs: attachments + feedback, comments: comments
         )
     }
 
