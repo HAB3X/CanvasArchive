@@ -1,0 +1,1087 @@
+"""Incremental sync engine — port of Sync/IncrementalSyncEngine.swift.
+
+Flow (same shape as the Swift engine):
+  discover_courses -> plan (read-only diff) -> run:
+    per course, on worker threads:  fetch graph -> localize bodies -> write
+    section HTML -> download assets -> build a CourseResult (no store writes)
+    on the calling thread:           apply each CourseResult to the store + index
+
+Retention: Canvas removing an item is never a delete here — records are flagged
+`orphaned` and the bytes stay on disk.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Optional
+from urllib.parse import quote, unquote
+
+from . import html_scan as hs
+from . import syncdiff
+from .client import CanvasClient, CanvasError
+from .content_hasher import hash_html, signature
+from .layout import ArchiveLayout
+from .pipeline import AssetPipeline, MediaPreferences
+from .references import (
+    DefaultPathPlanner, DiscoveredAssetRef, FileNameHint, Kind, sanitize_component,
+)
+from .search import SearchIndex
+from .store import Store
+from .textutil import iso, parse_iso, plain_text, redact
+
+Progress = Callable[[str, Optional[int], int, int, str], None]
+
+
+# --------------------------------------------------------------------------
+# small value types
+# --------------------------------------------------------------------------
+class PlanRejected(Exception):
+    pass
+
+
+class Cancellation:
+    def __init__(self) -> None:
+        self._event = threading.Event()
+
+    def cancel(self) -> None:
+        self._event.set()
+
+    @property
+    def is_cancelled(self) -> bool:
+        return self._event.is_set()
+
+
+@dataclass
+class RunOptions:
+    max_concurrent_courses: int = 3
+    plan_max_age: float = 900.0
+    fail_fast_threshold: Optional[int] = None
+
+
+@dataclass
+class PlannedItem:
+    kind: str
+    key: str
+    action: str
+    reason: str
+    bytes_estimate: int = 0
+
+
+@dataclass
+class CoursePlan:
+    course_id: int
+    name: str
+    items: list[PlannedItem] = field(default_factory=list)
+
+    @property
+    def download_estimate(self) -> int:
+        return sum(i.bytes_estimate for i in self.items)
+
+    @property
+    def is_noop(self) -> bool:
+        return all(i.action == syncdiff.UNCHANGED for i in self.items)
+
+    def count(self, action: str) -> int:
+        return sum(1 for i in self.items if i.action == action)
+
+
+@dataclass
+class SyncPlan:
+    plans: list[CoursePlan]
+    generated_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+
+    @property
+    def course_ids(self) -> list[int]:
+        return [p.course_id for p in self.plans]
+
+    @property
+    def total_items(self) -> int:
+        return sum(len(p.items) for p in self.plans)
+
+    @property
+    def download_estimate(self) -> int:
+        return sum(p.download_estimate for p in self.plans)
+
+    def items(self, action: str) -> int:
+        return sum(p.count(action) for p in self.plans)
+
+    def is_fresh(self, max_age: float = 900.0, now: Optional[datetime] = None) -> bool:
+        now = now or datetime.now(timezone.utc)
+        return (now - self.generated_at).total_seconds() <= max_age
+
+
+@dataclass
+class RunSummary:
+    started_at: datetime
+    finished_at: datetime
+    course_ids: list[int]
+    items_discovered: int = 0
+    items_updated: int = 0
+    bytes_downloaded: int = 0
+    request_count: int = 0
+    cancelled: bool = False
+    failures: list[dict] = field(default_factory=list)
+
+
+class FailureLedger:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.entries: list[dict] = []
+
+    def record(self, kind: str, key: str, phase: str, error: object) -> None:
+        with self._lock:
+            self.entries.append({"kind": kind, "key": key, "phase": phase,
+                                 "message": redact(str(error))})
+
+    def extend(self, entries: list[dict]) -> None:
+        with self._lock:
+            self.entries.extend(entries)
+
+
+def _int(v: Any) -> Optional[int]:
+    """Canvas is asked for string ids (`canvas-string-ids`); normalise."""
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def safe_stem(raw: str, fallback: str = "untitled") -> str:
+    bad = '/\\?%*:|"<>\x00'
+    cleaned = "".join("-" if (c in bad or ord(c) < 32) else c for c in raw).strip()
+    cleaned = cleaned.replace("  ", " ")
+    return cleaned[:120] if cleaned else fallback
+
+
+def superseded_relative_path(live: str, revision: int) -> str:
+    p = Path(live)
+    name = f"{p.stem}.r{revision}{p.suffix}"
+    return str(p.with_name(name)).replace("\\", "/")
+
+
+# --------------------------------------------------------------------------
+# course graph
+# --------------------------------------------------------------------------
+@dataclass
+class CourseGraph:
+    course_id: int
+    name: str
+    code: str
+    term: Optional[str] = None
+    default_view: Optional[str] = None
+    start_at: Optional[str] = None
+    end_at: Optional[str] = None
+    updated_at: Optional[str] = None
+    syllabus_body: Optional[str] = None
+    image_url: Optional[str] = None
+    tabs: list[dict] = field(default_factory=list)
+    modules: list[dict] = field(default_factory=list)
+    pages: list[dict] = field(default_factory=list)
+    assignments: list[dict] = field(default_factory=list)
+    assignment_groups: list[dict] = field(default_factory=list)
+    topics: list[dict] = field(default_factory=list)
+    folders: list[dict] = field(default_factory=list)
+    files: list[dict] = field(default_factory=list)
+    folder_names: dict[int, str] = field(default_factory=dict)
+
+
+def _disk_name(f: dict) -> str:
+    filename = f.get("filename") or ""
+    ext = os.path.splitext(filename)[1]
+    disk = f.get("display_name") or filename
+    if ext and not disk.lower().endswith(ext.lower()):
+        disk += ext
+    return disk
+
+
+def _submission_dict(s: Optional[dict]) -> Optional[dict]:
+    if not s:
+        return None
+    return {
+        "workflow_state": s.get("workflow_state"), "score": s.get("score"), "grade": s.get("grade"),
+        "submitted_at": s.get("submitted_at"), "graded_at": s.get("graded_at"),
+        "late": bool(s.get("late")), "missing": bool(s.get("missing")),
+        "excused": bool(s.get("excused")), "attempt": s.get("attempt"),
+        "body": s.get("body"), "url": s.get("url"),
+        "attachments": [
+            {"id": _int(a.get("id")), "name": a.get("display_name") or a.get("filename"),
+             "url": a.get("url"), "size": a.get("size"), "mime": a.get("content-type")}
+            for a in (s.get("attachments") or [])],
+        "comments": [
+            {"author": c.get("author_name"), "comment": c.get("comment"),
+             "created_at": c.get("created_at")} for c in (s.get("submission_comments") or [])],
+    }
+
+
+def _rubric(a: dict, assessment_source: Optional[dict]) -> list[dict]:
+    out = []
+    assessment = (assessment_source or {}).get("rubric_assessment") or {}
+    for idx, crit in enumerate(a.get("rubric") or []):
+        cid = str(crit.get("id"))
+        scored = assessment.get(cid) or {}
+        out.append({"id": cid, "description": crit.get("description") or "",
+                    "long_description": crit.get("long_description"),
+                    "points": crit.get("points") or 0, "earned_points": scored.get("points"),
+                    "earned_comments": scored.get("comments"), "position": idx})
+    return out
+
+
+class SyncEngine:
+    def __init__(self, client: CanvasClient, pipeline: AssetPipeline, layout: ArchiveLayout,
+                 store: Store, index: Optional[SearchIndex] = None,
+                 media: Optional[MediaPreferences] = None,
+                 progress: Optional[Progress] = None,
+                 vendor_source: Optional[Path] = None) -> None:
+        self.client = client
+        self.pipeline = pipeline
+        self.layout = layout
+        self.store = store
+        self.index = index
+        self.media = media or MediaPreferences()
+        self._progress = progress
+        self.vendor_source = vendor_source
+        self._planner = DefaultPathPlanner()
+
+    # ------------------------------------------------------------- helpers
+    def _report(self, phase: str, course_id: Optional[int] = None, done: int = 0,
+                total: int = 0, detail: str = "") -> None:
+        if self._progress:
+            try:
+                self._progress(phase, course_id, done, total, detail)
+            except Exception:    # a UI callback must never break a sync
+                pass
+
+    def _guard(self, kind: str, key: str, phase: str, ledger: FailureLedger, fn: Callable[[], Any]):
+        try:
+            return fn()
+        except CanvasError as e:
+            ledger.record(kind, key, phase, e)
+        except Exception as e:   # noqa: BLE001 - one bad record must not stop the course
+            ledger.record(kind, key, phase, e)
+        return None
+
+    def _list(self, path: str, params: Optional[dict] = None) -> list:
+        return list(self.client.paginate(path, params))
+
+    # ------------------------------------------------------------- discover
+    def discover_courses(self) -> list[dict]:
+        self._report("discovering", detail="Listing courses")
+        return self._list("courses", {"include[]": ["syllabus_body", "term"],
+                                      "state[]": ["available", "completed"]})
+
+    # ------------------------------------------------------------- graph
+    def fetch_course_graph(self, course_id: int, with_page_bodies: bool,
+                           ledger: FailureLedger, cancel: Cancellation) -> CourseGraph:
+        key = str(course_id)
+        g = CourseGraph(course_id, key, key)
+
+        course = self._guard("course", key, "fetchingMetadata", ledger, lambda: self.client.get_json(
+            f"courses/{course_id}", {"include[]": ["syllabus_body", "term", "course_image"]}))
+        if isinstance(course, dict):
+            g.name = course.get("name") or key
+            g.code = course.get("course_code") or key
+            g.term = (course.get("term") or {}).get("name")
+            g.default_view = course.get("default_view")
+            g.start_at, g.end_at = course.get("start_at"), course.get("end_at")
+            g.updated_at = course.get("updated_at")
+            g.syllabus_body = course.get("syllabus_body")
+            g.image_url = course.get("image_download_url")
+
+        tabs = self._guard("courseTab", key, "fetchingMetadata", ledger,
+                           lambda: self._list(f"courses/{course_id}/tabs"))
+        for t in tabs or []:
+            g.tabs.append({"id": str(t.get("id")), "label": t.get("label") or str(t.get("id")),
+                           "position": t.get("position") or 0, "hidden": bool(t.get("hidden")),
+                           "unused": (t.get("visibility") or "") == "none",
+                           "url": t.get("url") or t.get("full_url")})
+
+        # modules + items
+        mods = self._guard("module", key, "fetchingMetadata", ledger, lambda: self._list(
+            f"courses/{course_id}/modules", {"include[]": ["content_details"]}))
+        for m in mods or []:
+            if cancel.is_cancelled:
+                break
+            mid = _int(m.get("id"))
+            items = self._guard("moduleItem", str(mid), "fetchingMetadata", ledger, lambda: self._list(
+                f"courses/{course_id}/modules/{mid}/items", {"include[]": ["content_details"]})) or []
+            g.modules.append({
+                "id": mid, "name": m.get("name") or "", "position": m.get("position") or 0,
+                "unlock_at": m.get("unlock_at"),
+                "require_sequential_progress": bool(m.get("require_sequential_progress")),
+                "published": m.get("published", True), "state": m.get("state"),
+                "updated_at": m.get("updated_at"),
+                "hash": signature([m.get("name"), str(m.get("position") or 0), m.get("state"),
+                                   m.get("unlock_at")]),
+                "items": [{
+                    "id": _int(it.get("id")), "title": it.get("title") or "",
+                    "position": it.get("position") or 0, "indent": it.get("indent") or 0,
+                    "type": it.get("type") or "", "content_id": _int(it.get("content_id")),
+                    "page_url": it.get("page_url"), "external_url": it.get("external_url"),
+                    "html_url": it.get("html_url"),
+                    "completion_requirement": (it.get("completion_requirement") or {}).get("type"),
+                    "completed": bool((it.get("completion_requirement") or {}).get("completed")),
+                    "updated_at": it.get("updated_at"),
+                    "hash": signature([it.get("title"), it.get("type"), it.get("page_url"),
+                                       it.get("external_url"),
+                                       (it.get("completion_requirement") or {}).get("type")]),
+                    "locked": bool((it.get("content_details") or {}).get("locked_for_user")),
+                    "unlock_at": (it.get("content_details") or {}).get("unlock_at"),
+                    "lock_at": (it.get("content_details") or {}).get("lock_at"),
+                    "lock_explanation": (it.get("content_details") or {}).get("lock_explanation"),
+                } for it in items]})
+
+        # pages (+ a disabled-index fallback via module links)
+        listing = self._guard("page", key, "fetchingMetadata", ledger,
+                              lambda: self._list(f"courses/{course_id}/pages")) or []
+        for p in listing:
+            if cancel.is_cancelled:
+                break
+            slug = p.get("url")
+            body = None
+            if with_page_bodies:
+                full = self._guard("page", slug, "fetchingMetadata", ledger,
+                                   lambda: self.client.get_json(f"courses/{course_id}/pages/{slug}"))
+                body = full.get("body") if isinstance(full, dict) else p.get("body")
+            g.pages.append(self._page_dict(p, body))
+        seen_slugs = {p["slug"] for p in g.pages}
+        linked = sorted({it["page_url"] for m in g.modules for it in m["items"]
+                         if it.get("page_url")} - seen_slugs)
+        for slug in linked:
+            if cancel.is_cancelled:
+                break
+            full = self._guard("page", slug, "fetchingMetadata", ledger,
+                               lambda: self.client.get_json(f"courses/{course_id}/pages/{slug}"))
+            if isinstance(full, dict):
+                g.pages.append(self._page_dict(full, full.get("body") if with_page_bodies else None))
+
+        # assignments (+ own submission, rubric)
+        alist = self._guard("assignment", key, "fetchingMetadata", ledger, lambda: self._list(
+            f"courses/{course_id}/assignments",
+            {"include[]": ["submission", "all_dates", "rubric_assessment", "submission_comments"]}))
+        for a in alist or []:
+            if cancel.is_cancelled:
+                break
+            aid = _int(a.get("id"))
+            sub = a.get("submission")
+            if not sub and (a.get("submission_types") or []):
+                fetched = self._guard("submission", str(aid), "fetchingMetadata", ledger,
+                                      lambda: self.client.get_json(
+                                          f"courses/{course_id}/assignments/{aid}/submissions/self",
+                                          {"include[]": ["submission_comments", "rubric_assessment"]}))
+                if isinstance(fetched, dict):
+                    sub = fetched
+            rubric = _rubric(a, sub)
+            all_dates = a.get("all_dates") or []
+            base = next((d for d in all_dates if d.get("base")), {})
+            dues = [d.get("due_at") for d in all_dates if d.get("due_at")]
+            locks = [d.get("lock_at") for d in all_dates if d.get("lock_at")]
+            g.assignments.append({
+                "id": aid, "name": a.get("name") or "", "description": a.get("description"),
+                "updated_at": a.get("updated_at"),
+                "due_at": a.get("due_at") or base.get("due_at") or (min(dues) if dues else None),
+                "lock_at": a.get("lock_at") or base.get("lock_at") or (min(locks) if locks else None),
+                "unlock_at": a.get("unlock_at"), "points": a.get("points_possible"),
+                "submission_types": a.get("submission_types") or [], "html_url": a.get("html_url"),
+                "locked": bool(a.get("locked_for_user")), "lock_explanation": a.get("lock_explanation"),
+                "submission": _submission_dict(sub), "rubric": rubric,
+                "group_id": _int(a.get("assignment_group_id")),
+            })
+
+        groups = self._guard("assignmentGroup", key, "fetchingMetadata", ledger,
+                             lambda: self._list(f"courses/{course_id}/assignment_groups"))
+        for gr in groups or []:
+            g.assignment_groups.append({"id": _int(gr.get("id")), "name": gr.get("name") or "",
+                                        "weight": gr.get("group_weight") or 0,
+                                        "position": gr.get("position") or 0})
+
+        # discussions + announcements
+        seen_topics: set[int] = set()
+        topics = self._guard("discussion", key, "fetchingMetadata", ledger,
+                             lambda: self._list(f"courses/{course_id}/discussion_topics"))
+        for t in topics or []:
+            tid = _int(t.get("id"))
+            seen_topics.add(tid)
+            g.topics.append(self._topic_dict(t, bool(t.get("is_announcement"))))
+        anns = self._guard("announcement", key, "fetchingMetadata", ledger, lambda: self._list(
+            f"courses/{course_id}/discussion_topics", {"only_announcements": "true"}))
+        for t in anns or []:
+            if _int(t.get("id")) not in seen_topics:
+                g.topics.append(self._topic_dict(t, True))
+
+        # folders + files (+ a restricted-browser fallback via module links)
+        folders = self._guard("folder", key, "fetchingMetadata", ledger,
+                              lambda: self._list(f"courses/{course_id}/folders")) or []
+        for f in folders:
+            fid = _int(f.get("id"))
+            g.folder_names[fid] = f.get("full_name") or ""
+            g.folders.append({"id": fid, "name": f.get("name") or "",
+                              "parent_id": _int(f.get("parent_folder_id")),
+                              "full_path": f.get("full_name") or "",
+                              "updated_at": f.get("updated_at"),
+                              "locked": bool(f.get("locked_for_user")),
+                              "hidden": bool(f.get("hidden_for_user"))})
+        files = self._guard("file", key, "fetchingMetadata", ledger,
+                            lambda: self._list(f"courses/{course_id}/files")) or []
+        for f in files:
+            g.files.append(self._file_dict(f))
+        have = {f["id"] for f in g.files}
+        linked_files = sorted({it["content_id"] for m in g.modules for it in m["items"]
+                               if it["type"] == "File" and it.get("content_id")} - have)
+        for fid in linked_files:
+            if cancel.is_cancelled:
+                break
+            f = self._guard("file", str(fid), "fetchingMetadata", ledger,
+                            lambda: self.client.get_json(f"courses/{course_id}/files/{fid}"))
+            if isinstance(f, dict):
+                g.files.append(self._file_dict(f))
+        return g
+
+    @staticmethod
+    def _page_dict(p: dict, body: Optional[str]) -> dict:
+        return {"slug": p.get("url"), "id": _int(p.get("page_id")),
+                "title": p.get("title") or p.get("url"), "body": body,
+                "updated_at": p.get("updated_at"), "front_page": bool(p.get("front_page")),
+                "locked": bool(p.get("locked_for_user")), "unlock_at": p.get("unlock_at"),
+                "lock_at": None, "lock_explanation": p.get("lock_explanation")}
+
+    @staticmethod
+    def _topic_dict(t: dict, announcement: bool) -> dict:
+        author = (t.get("author") or {}).get("display_name") or t.get("user_name")
+        return {"id": _int(t.get("id")), "title": t.get("title") or "", "message": t.get("message"),
+                "updated_at": t.get("updated_at"), "posted_at": t.get("posted_at"),
+                "announcement": announcement, "locked_for_user": bool(t.get("locked_for_user")),
+                "locked": bool(t.get("locked")), "unlock_at": t.get("unlock_at"),
+                "lock_at": t.get("lock_at"), "author": author, "html_url": t.get("html_url")}
+
+    @staticmethod
+    def _file_dict(f: dict) -> dict:
+        return {"id": _int(f.get("id")), "name": _disk_name(f), "folder_id": _int(f.get("folder_id")),
+                "content_type": f.get("content-type") or f.get("content_type"),
+                "size": f.get("size") or 0, "url": f.get("url"),
+                "updated_at": f.get("modified_at") or f.get("updated_at"),
+                "locked": bool(f.get("locked_for_user")), "hidden": bool(f.get("hidden_for_user")),
+                "unlock_at": f.get("unlock_at"), "lock_at": f.get("lock_at"), "md5": f.get("md5")}
+
+    # ------------------------------------------------------------- priors
+    @staticmethod
+    def _local(rec: Optional[dict]) -> syncdiff.Local:
+        if not rec:
+            return syncdiff.Local(False)
+        return syncdiff.Local(
+            True, rec.get("state") or "pending", parse_iso(rec.get("canvas_updated_at")),
+            rec.get("etag"), rec.get("content_hash"), rec.get("revision") or 0,
+            bool(rec.get("locked")), parse_iso(rec.get("unlock_at")), parse_iso(rec.get("lock_at")))
+
+    def _priors(self, course_id: int) -> dict[str, dict[str, dict]]:
+        out: dict[str, dict[str, dict]] = {}
+        for kind in ("syllabus", "page", "assignment", "announcement", "discussion", "module",
+                     "moduleItem", "file"):
+            out[kind] = {r["key"]: r for r in self.store.records(course_id, kind)}
+        return out
+
+    # ------------------------------------------------------------- plan
+    def plan(self, course_ids: list[int]) -> SyncPlan:
+        plans: list[CoursePlan] = []
+        ledger = FailureLedger()
+        cancel = Cancellation()
+        for cid in course_ids:
+            self._report("fetchingMetadata", cid, detail=f"Planning course {cid}")
+            g = self.fetch_course_graph(cid, False, ledger, cancel)
+            priors = self._priors(cid)
+            items: list[PlannedItem] = []
+            seen: dict[str, set[str]] = {}
+
+            def add(kind: str, key: str, remote: syncdiff.Remote, size: int = 0) -> None:
+                seen.setdefault(kind, set()).add(key)
+                v = syncdiff.decide(self._local(priors.get(kind, {}).get(key)), remote)
+                items.append(PlannedItem(kind, key, v.action, v.reason,
+                                         size if v.action in (syncdiff.CREATE, syncdiff.UPDATE_REVISION,
+                                                              syncdiff.RETRY_FAILED) else 0))
+
+            if g.syllabus_body:
+                add("syllabus", "syllabus", syncdiff.Remote(
+                    updated_at=parse_iso(g.updated_at), content_hash=hash_html(g.syllabus_body)))
+            for p in g.pages:
+                add("page", p["slug"], syncdiff.Remote(
+                    updated_at=parse_iso(p["updated_at"]), locked_for_user=p["locked"],
+                    unlock_at=parse_iso(p["unlock_at"])))
+            for a in g.assignments:
+                add("assignment", str(a["id"]), syncdiff.Remote(
+                    updated_at=parse_iso(a["updated_at"]), locked_for_user=a["locked"],
+                    unlock_at=parse_iso(a["unlock_at"]), lock_at=parse_iso(a["lock_at"])))
+            for t in g.topics:
+                add("announcement" if t["announcement"] else "discussion", str(t["id"]),
+                    syncdiff.Remote(updated_at=parse_iso(t["updated_at"]),
+                                    locked_for_user=t["locked_for_user"],
+                                    unlock_at=parse_iso(t["unlock_at"]), lock_at=parse_iso(t["lock_at"])))
+            for m in g.modules:
+                add("module", str(m["id"]), syncdiff.Remote(content_hash=m["hash"]))
+                for it in m["items"]:
+                    add("moduleItem", str(it["id"]), syncdiff.Remote(content_hash=it["hash"]))
+            for f in g.files:
+                prior = priors["file"].get(str(f["id"]))
+                add("file", str(f["id"]), syncdiff.Remote(
+                    updated_at=parse_iso(f["updated_at"]), content_hash=f["md5"], size_bytes=f["size"],
+                    prior_size_bytes=(prior or {}).get("size_bytes"), locked_for_user=f["locked"],
+                    unlock_at=parse_iso(f["unlock_at"]), lock_at=parse_iso(f["lock_at"])), f["size"])
+            for kind, prior_map in priors.items():
+                for key, rec in prior_map.items():
+                    if key not in seen.get(kind, set()) and rec.get("state") != "orphaned":
+                        items.append(PlannedItem(kind, key, syncdiff.ORPHAN,
+                                                 syncdiff.orphan_verdict().reason))
+            plans.append(CoursePlan(cid, g.name, items))
+        return SyncPlan(plans)
+
+    # ------------------------------------------------------------- run
+    def run(self, plan: Optional[SyncPlan] = None, course_ids: Optional[list[int]] = None,
+            cancel: Optional[Cancellation] = None,
+            options: Optional[RunOptions] = None) -> RunSummary:
+        options = options or RunOptions()
+        cancel = cancel or Cancellation()
+        if plan is None:
+            if course_ids is None:
+                raise ValueError("run() needs a plan or course_ids")
+            plan = self.plan(course_ids)
+        if not plan.is_fresh(options.plan_max_age):
+            raise PlanRejected("the plan is stale; generate a new one")
+
+        started = datetime.now(timezone.utc)
+        ledger = FailureLedger()
+        self.layout.ensure_directories()
+        if self.vendor_source:
+            try:
+                self.layout.install_vendor_assets(self.vendor_source)
+            except Exception as e:   # math won't render offline, but the sync can proceed
+                ledger.record("vendor", "install", "exporting", e)
+
+        discovered = updated = nbytes = 0
+        priors = {cid: self._priors(cid) for cid in plan.course_ids}
+        with ThreadPoolExecutor(max_workers=max(1, options.max_concurrent_courses)) as pool:
+            futures = {pool.submit(self._sync_course, cid, priors[cid], ledger, cancel): cid
+                       for cid in plan.course_ids}
+            for fut in as_completed(futures):
+                cid = futures[fut]
+                try:
+                    result = fut.result()
+                except Exception as e:   # noqa: BLE001
+                    ledger.record("course", str(cid), "fetchingMetadata", e)
+                    continue
+                d, u = self._apply(result)
+                discovered += d
+                updated += u
+                nbytes += result["bytes"]
+                if (options.fail_fast_threshold is not None
+                        and len(ledger.entries) > options.fail_fast_threshold):
+                    cancel.cancel()
+
+        self._report("exporting", detail="Writing site")
+        finished = datetime.now(timezone.utc)
+        summary = RunSummary(started, finished, plan.course_ids, discovered, updated, nbytes,
+                             0, cancel.is_cancelled, ledger.entries)
+        self.store.add_run(started_at=iso(started), finished_at=iso(finished),
+                           courses=plan.course_ids, items_discovered=discovered,
+                           items_updated=updated, bytes=nbytes, cancelled=cancel.is_cancelled,
+                           failures=ledger.entries)
+        self._report("done", detail=f"{updated} updated, {len(ledger.entries)} failure(s)")
+        return summary
+
+    # ------------------------------------------------------------- per course
+    def _localize_section(self, kind: str, key: str, title: str, raw_body: Optional[str],
+                          section: str, stem: str, course_id: int, course_dir: Path,
+                          prior: Optional[dict], updated_at: Optional[str], locked: bool,
+                          unlock_at: Optional[str], lock_at: Optional[str],
+                          file_index: dict[int, FileNameHint], ledger: FailureLedger):
+        """Localize one body and write its HTML. Returns (write-dict, refs, outcomes)."""
+        base = {"title": title, "canvas_updated_at": updated_at, "locked": locked,
+                "unlock_at": unlock_at, "lock_at": lock_at}
+        if not raw_body or not raw_body.strip():
+            return {**base, "local_path": (prior or {}).get("local_path"),
+                    "action": "unchanged", "wrote": False, "plain": ""}, [], []
+
+        content_hash = hash_html(raw_body)
+        verdict = syncdiff.decide(
+            self._local(prior),
+            syncdiff.Remote(updated_at=parse_iso(updated_at), content_hash=content_hash,
+                            locked_for_user=locked, unlock_at=parse_iso(unlock_at),
+                            lock_at=parse_iso(lock_at)))
+        html_dir = self.layout.html_dir(course_dir, section)
+        target = html_dir / f"{stem}.html"
+        prior_path = (prior or {}).get("local_path")
+        on_disk = bool(prior_path) and (self.layout.root / prior_path).is_file()
+
+        if verdict.action in (syncdiff.UNCHANGED, syncdiff.RELOCK) and on_disk:
+            return {**base, "local_path": prior_path, "content_hash": content_hash,
+                    "action": verdict.action, "reason": verdict.reason, "wrote": False,
+                    "plain": plain_text(raw_body)}, [], []
+
+        try:
+            res = self.pipeline.localize(raw_body, course_id, html_dir, self.media, file_index)
+        except Exception as e:   # noqa: BLE001
+            ledger.record(kind, key, "localizingHTML", e)
+            return {**base, "local_path": prior_path, "content_hash": content_hash,
+                    "action": "failed", "reason": redact(str(e)), "wrote": False,
+                    "plain": plain_text(raw_body)}, [], []
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_name(target.name + ".part")
+            tmp.write_text(res.html, encoding="utf-8", newline="")
+            os.replace(tmp, target)
+        except OSError as e:
+            ledger.record(kind, key, "localizingHTML", e)
+            return {**base, "local_path": prior_path, "content_hash": content_hash,
+                    "action": "failed", "reason": redact(str(e)), "wrote": False,
+                    "plain": plain_text(res.html)}, res.asset_refs, res.media_outcomes
+        return {**base, "local_path": self.layout.relative_path(target), "content_hash": content_hash,
+                "action": verdict.action, "reason": verdict.reason, "wrote": True,
+                "plain": plain_text(res.html)}, res.asset_refs, res.media_outcomes
+
+    def _planned_file_path(self, f: dict, folder_names: dict[int, str]) -> str:
+        """Course-relative. Uses the same planner the body-link resolver uses so
+        a link in a page and the file on disk can never disagree."""
+        return self._planner.file(f["id"], f["name"], folder_names.get(f.get("folder_id") or -1))
+
+    def _sync_course(self, course_id: int, prior: dict, ledger: FailureLedger,
+                     cancel: Cancellation) -> dict:
+        self._report("fetchingMetadata", course_id, detail=f"Fetching course {course_id}")
+        g = self.fetch_course_graph(course_id, True, ledger, cancel)
+        code = g.code or f"course-{course_id}"
+        course_dir = self.layout.ensure_course_directories(code, course_id)
+
+        writes: list[tuple[str, str, dict]] = []
+        entries: dict[int, list[dict]] = {}
+        refs: list[DiscoveredAssetRef] = []
+        outcomes: list = []
+        seen: dict[str, set[str]] = {}
+
+        def mark(kind: str, key: str) -> None:
+            seen.setdefault(kind, set()).add(key)
+
+        file_index = {f["id"]: FileNameHint(f["name"], g.folder_names.get(f.get("folder_id") or -1))
+                      for f in g.files}
+
+        # banner
+        banner_rel = None
+        if g.image_url:
+            def get_banner():
+                raw, headers = self.client.get_bytes(g.image_url)
+                ctype = (headers.get("content-type") or "").lower()
+                ext = next((e for k, e in (("png", "png"), ("jpeg", "jpg"), ("jpg", "jpg"),
+                                           ("gif", "gif"), ("webp", "webp")) if k in ctype), "jpg")
+                dest = course_dir / f"banner.{ext}"
+                dest.write_bytes(raw)
+                return self.layout.relative_path(dest)
+            banner_rel = self._guard("courseBanner", "banner", "downloadingAssets", ledger, get_banner)
+
+        self._report("localizingHTML", course_id, detail=g.name)
+
+        def section(kind: str, key: str, title: str, body: Optional[str], sec: str, stem: str,
+                    updated_at, locked=False, unlock_at=None, lock_at=None, extra=None, **more):
+            w, r, mo = self._localize_section(
+                kind, key, title, body, sec, stem, course_id, course_dir,
+                prior.get(kind, {}).get(key), updated_at, locked, unlock_at, lock_at,
+                file_index, ledger)
+            refs.extend(r)
+            outcomes.extend(mo)
+            w["extra"] = extra or {}
+            w.update(more)
+            writes.append((kind, key, w))
+            return w
+
+        course_hash = None
+        if g.syllabus_body:
+            w = section("syllabus", "syllabus", "Syllabus", g.syllabus_body, "syllabus", "syllabus",
+                        g.updated_at)
+            course_hash = w.get("content_hash")
+            mark("syllabus", "syllabus")
+
+        for p in g.pages:
+            if cancel.is_cancelled:
+                break
+            mark("page", p["slug"])
+            # the stem must equal what DefaultPathPlanner.page() links to
+            stem = sanitize_component(unquote(p["slug"]))
+            section("page", p["slug"], p["title"], p["body"], "pages", stem, p["updated_at"],
+                    p["locked"], p["unlock_at"], p["lock_at"],
+                    extra={"front_page": p["front_page"], "page_id": p["id"],
+                           "lock_explanation": p["lock_explanation"]}, canvas_id=p["id"])
+
+        for a in g.assignments:
+            if cancel.is_cancelled:
+                break
+            mark("assignment", str(a["id"]))
+            sub = a.get("submission") or {}
+            for att in sub.get("attachments", []):
+                if att.get("id"):
+                    name = sanitize_component(att.get("name") or str(att["id"]))
+                    planned = f"submissions/{a['id']}/{name}"
+                    done = self.store.asset(self.layout.relative_path(course_dir / planned))
+                    if done and done.get("state") == "complete" \
+                            and (course_dir / planned).is_file():
+                        continue      # a submitted file never changes; don't refetch it
+                    refs.append(DiscoveredAssetRef(Kind.FILE, att.get("url") or "", att["id"], planned))
+            section("assignment", str(a["id"]), a["name"], a["description"], "assignments",
+                    str(a["id"]), a["updated_at"], a["locked"], a["unlock_at"], a["lock_at"],
+                    extra={"due_at": a["due_at"], "points": a["points"],
+                           "submission_types": a["submission_types"], "html_url": a["html_url"],
+                           "submission": a["submission"], "rubric": a["rubric"],
+                           "group_id": a["group_id"], "lock_explanation": a["lock_explanation"]},
+                    canvas_id=a["id"])
+
+        for t in g.topics:
+            if cancel.is_cancelled:
+                break
+            tid = t["id"]
+            if t["announcement"]:
+                mark("announcement", str(tid))
+                section("announcement", str(tid), t["title"], t["message"], "announcements", str(tid),
+                        t["updated_at"], t["locked_for_user"], t["unlock_at"], t["lock_at"],
+                        extra={"html_url": t["html_url"]}, canvas_id=tid,
+                        author=t["author"], posted_at=t["posted_at"])
+                continue
+            mark("discussion", str(tid))
+            flat: list[dict] = []
+            view = self._guard("discussion", str(tid), "fetchingMetadata", ledger,
+                               lambda: self.client.get_json(
+                                   f"courses/{course_id}/discussion_topics/{tid}/view"))
+            if isinstance(view, dict):
+                flat = self._flatten_entries(view.get("view") or [], 0, None)
+            doc = t["message"] or ""
+            for e in flat:
+                who = e.get("author") or ""
+                doc += (f'\n<article class="discussion-entry" data-depth="{e["depth"]}" '
+                        f'data-entry-id="{e["canvas_id"]}">')
+                if who:
+                    doc += f'<p class="discussion-entry-author">{hs.encode_text(who)}</p>'
+                doc += e.get("message_html") or ""
+                doc += "</article>"
+            section("discussion", str(tid), t["title"], doc or None, "discussions", str(tid),
+                    t["updated_at"], t["locked_for_user"], t["unlock_at"], t["lock_at"],
+                    extra={"locked": t["locked"], "html_url": t["html_url"],
+                           "reply_count": len(flat)},
+                    canvas_id=tid, author=t["author"], posted_at=t["posted_at"])
+            entries[tid] = flat
+
+        # modules, items, external-tool placeholders
+        placeholders: list[tuple[str, dict]] = []
+        for m in g.modules:
+            mark("module", str(m["id"]))
+            writes.append(("module", str(m["id"]), {
+                "title": m["name"], "position": m["position"], "canvas_id": m["id"],
+                "content_hash": m["hash"], "canvas_updated_at": m["updated_at"],
+                "extra": {"published": m["published"], "state": m["state"],
+                          "unlock_at": m["unlock_at"],
+                          "sequential": m["require_sequential_progress"]},
+                "action": "scan"}))
+            for it in m["items"]:
+                mark("moduleItem", str(it["id"]))
+                writes.append(("moduleItem", str(it["id"]), {
+                    "title": it["title"], "position": it["position"], "canvas_id": it["id"],
+                    "parent_key": str(m["id"]), "content_hash": it["hash"],
+                    "canvas_updated_at": it["updated_at"], "locked": it["locked"],
+                    "unlock_at": it["unlock_at"], "lock_at": it["lock_at"],
+                    "extra": {k: it[k] for k in ("indent", "type", "content_id", "page_url",
+                                                 "external_url", "html_url", "completed",
+                                                 "completion_requirement", "lock_explanation")},
+                    "action": "scan"}))
+                if it["type"] in ("ExternalTool", "ExternalUrl") and it.get("external_url"):
+                    placeholders.append((f"module_item_{it['id']}", {
+                        "title": it["title"], "extra": {"launch_url": it["external_url"],
+                                                        "module": m["name"], "source": "module"}}))
+                stub = self._write_module_item_stub(course_dir, it, g, file_index)
+                writes[-1][2]["local_path"] = stub
+
+        # files
+        files_written: list[tuple[str, dict]] = []
+        superseded: dict[str, str] = {}
+        for f in g.files:
+            if cancel.is_cancelled:
+                break
+            mark("file", str(f["id"]))
+            planned = self._planned_file_path(f, g.folder_names)
+            rel_root = self.layout.relative_path(course_dir / planned)
+            ep = prior.get("file", {}).get(str(f["id"]))
+            v = syncdiff.decide(
+                self._local(ep),
+                syncdiff.Remote(updated_at=parse_iso(f["updated_at"]),
+                                etag=(ep or {}).get("etag"), content_hash=f["md5"],
+                                size_bytes=f["size"], prior_size_bytes=(ep or {}).get("size_bytes"),
+                                locked_for_user=f["locked"], unlock_at=parse_iso(f["unlock_at"]),
+                                lock_at=parse_iso(f["lock_at"])))
+            if v.action in (syncdiff.CREATE, syncdiff.UPDATE_REVISION, syncdiff.RETRY_FAILED):
+                if (v.action == syncdiff.UPDATE_REVISION and self.media_keep_superseded
+                        and ep and ep.get("local_path")):
+                    src = self.layout.root / ep["local_path"]
+                    sp = superseded_relative_path(ep["local_path"], ep.get("revision") or 0)
+                    if src.is_file():
+                        dst = self.layout.root / sp
+                        dst.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(src, dst)
+                        superseded[rel_root] = sp
+                refs.append(DiscoveredAssetRef(Kind.FILE, f["url"] or "", f["id"], planned))
+            fullpath = (g.folder_names.get(f.get("folder_id") or -1, "") + "/" if
+                        g.folder_names.get(f.get("folder_id") or -1) else "") + f["name"]
+            files_written.append((str(f["id"]), {
+                "title": f["name"], "canvas_id": f["id"], "local_path": rel_root,
+                "content_hash": f["md5"], "canvas_updated_at": f["updated_at"], "etag": None,
+                "size_bytes": f["size"], "locked": f["locked"], "unlock_at": f["unlock_at"],
+                "lock_at": f["lock_at"], "parent_key": str(f.get("folder_id") or ""),
+                "extra": {"full_path": fullpath, "content_type": f["content_type"],
+                          "hidden": f["hidden"], "url": f["url"]},
+                "action": v.action, "reason": v.reason, "planned": planned}))
+
+        # download
+        asset_outcomes: list[dict] = []
+        nbytes = 0
+        batch_failures: list[dict] = []
+        if refs and not cancel.is_cancelled:
+            deduped, seen_ref = [], set()
+            for r in refs:
+                k = f"id:{r.canvas_file_id}" if r.canvas_file_id is not None else f"url:{r.original_url}"
+                if k not in seen_ref:
+                    seen_ref.add(k)
+                    deduped.append(r)
+            self._report("downloadingAssets", course_id, 0, len(deduped), f"{len(deduped)} asset(s)")
+            by_original = {r.original_url: r for r in deduped}
+            by_planned = {r.planned_relative_path: r for r in deduped}
+            results = self.pipeline.fetch_assets(deduped, course_dir)
+            for key, res in results.items():
+                ref = by_original.get(key) or by_planned.get(key)
+                if isinstance(res, Exception):
+                    planned_rel = (self.layout.relative_path(course_dir / ref.planned_relative_path)
+                                   if ref else key)
+                    msg = redact(str(res))
+                    batch_failures.append({"kind": "asset", "key": key,
+                                           "phase": "downloadingAssets", "message": msg})
+                    asset_outcomes.append({
+                        "relative_path": planned_rel, "source_url": ref.original_url if ref else key,
+                        "canvas_file_id": ref.canvas_file_id if ref else None,
+                        "role": _role(ref.kind if ref else None), "state": "failed",
+                        "last_error": msg, "bytes": 0})
+                else:
+                    rel = self.layout.relative_path(res.path)
+                    nbytes += max(0, res.size)
+                    asset_outcomes.append({
+                        "relative_path": rel, "source_url": ref.original_url if ref else key,
+                        "canvas_file_id": ref.canvas_file_id if ref else None,
+                        "role": _role(ref.kind if ref else None), "sha256": res.sha256,
+                        "etag": res.etag, "bytes": res.size, "state": "complete",
+                        "supersedes": superseded.get(rel)})
+
+        # media accounting
+        if outcomes:
+            self._report("localizingVideos", course_id, detail=f"{len(outcomes)} media outcome(s)")
+        for i, mo in enumerate(outcomes):
+            if mo.kind == "failed":
+                batch_failures.append({"kind": "media", "key": f"{course_id}#{i}",
+                                       "phase": "localizingVideos", "message": mo.detail or ""})
+            elif mo.kind == "placeholderCard":
+                placeholders.append((f"media_{course_id}_{i}", {
+                    "title": mo.detail or "external content",
+                    "extra": {"vendor": mo.detail, "shortcut": mo.relative_path, "source": "embed"},
+                    "local_path": (self.layout.relative_path(course_dir / mo.relative_path)
+                                   if mo.relative_path else None)}))
+        if batch_failures:
+            ledger.extend(batch_failures)
+
+        # file states depend on how the downloads went
+        failed_paths = {a["relative_path"] for a in asset_outcomes if a["state"] == "failed"}
+        for key, w in files_written:
+            if w["local_path"] in failed_paths:
+                w["action"] = "failed"
+                w["reason"] = next((a["last_error"] for a in asset_outcomes
+                                    if a["relative_path"] == w["local_path"]), "download failed")
+
+        return {
+            "course_id": course_id,
+            "course": {"name": g.name, "code": code, "term": g.term, "default_view": g.default_view,
+                       "start_at": g.start_at, "end_at": g.end_at, "canvas_updated_at": g.updated_at,
+                       "content_hash": course_hash, "banner_path": banner_rel,
+                       "directory": self.layout.relative_path(course_dir)},
+            "writes": writes, "files": files_written, "entries": entries, "tabs": g.tabs,
+            "groups": g.assignment_groups, "folders": g.folders, "placeholders": placeholders,
+            "assets": asset_outcomes, "seen": seen, "bytes": nbytes, "failures": batch_failures,
+            "folder_names": g.folder_names,
+        }
+
+    @property
+    def media_keep_superseded(self) -> bool:
+        return True
+
+    @staticmethod
+    def _flatten_entries(nodes: list[dict], depth: int, parent: Optional[int]) -> list[dict]:
+        out: list[dict] = []
+        for n in nodes:
+            nid = _int(n.get("id"))
+            out.append({"canvas_id": nid, "parent_id": parent, "author": n.get("user_name"),
+                        "message_html": ("<p><em>[deleted]</em></p>" if n.get("deleted")
+                                         else n.get("message")),
+                        "created_at": n.get("created_at"), "updated_at": n.get("updated_at"),
+                        "depth": depth})
+            kids = n.get("replies") or []
+            if kids:
+                out += SyncEngine._flatten_entries(kids, depth + 1, nid)
+        return out
+
+    # ------------------------------------------------------------- module-item stubs
+    def _write_module_item_stub(self, course_dir: Path, it: dict, g: CourseGraph,
+                                file_index: dict[int, FileNameHint]) -> Optional[str]:
+        """`modules/items/<id>.html` — the path body links to module items are
+        rewritten to. A tiny redirect page to wherever that item was archived (or
+        to its external URL); without it those links dangle."""
+        t, cid = it["type"], it.get("content_id")
+        target: Optional[str] = None       # relative to <course>/modules/items/
+        external: Optional[str] = None
+        if t == "Page" and it.get("page_url"):
+            target = "../../" + self._planner.page(it["page_url"])
+        elif t == "Assignment" and cid:
+            target = "../../" + self._planner.assignment(cid)
+        elif t == "Discussion" and cid:
+            target = "../../" + self._planner.discussion(cid)
+        elif t == "File" and cid:
+            hint = file_index.get(cid)
+            target = "../../" + self._planner.file(cid, hint.display_name if hint else None,
+                                                   hint.folder_path if hint else None)
+        elif t in ("ExternalUrl", "ExternalTool") and it.get("external_url"):
+            external = it["external_url"]
+        title = hs.encode_text(it["title"] or "Module item")
+        canvas = it.get("html_url")
+        if target:
+            href = hs.encode_attribute(quote(target, safe="/%:@!$&'()*+,;=-._~"))
+            head = f'<meta http-equiv="refresh" content="0; url={href}">'
+            body = f'<p>Opening <a href="{href}">{title}</a>…</p>'
+        elif external and external.lower().startswith(("http://", "https://")):
+            href = hs.encode_attribute(external)
+            head = ""
+            body = (f'<p><strong>{title}</strong> is an external link and is not part of the '
+                    f'offline archive.</p><p><a href="{href}" rel="noopener noreferrer">Open in '
+                    f'browser ↗</a></p>')
+        else:
+            head = ""
+            link = (f'<p><a href="{hs.encode_attribute(canvas)}" rel="noopener noreferrer">'
+                    f"Open in Canvas ↗</a></p>") if canvas else ""
+            body = (f"<p><strong>{title}</strong> ({hs.encode_text(t or 'item')}) was not saved "
+                    f"in this archive.</p>{link}")
+        html = (f'<!DOCTYPE html><html><head><meta charset="utf-8"><title>{title}</title>'
+                f"{head}</head><body>{body}</body></html>")
+        dest = course_dir / "modules" / "items" / f"{it['id']}.html"
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(html, encoding="utf-8", newline="")
+        except OSError:
+            return None
+        return self.layout.relative_path(dest)
+
+    # ------------------------------------------------------------- apply
+    def _apply(self, r: dict) -> tuple[int, int]:
+        cid = r["course_id"]
+        store, index = self.store, self.index
+        now = iso(datetime.now(timezone.utc))
+        discovered = updated = 0
+        store.upsert_course(cid, last_synced_at=now, **r["course"])
+
+        def write_record(kind: str, key: str, w: dict) -> None:
+            nonlocal discovered, updated
+            action = w.get("action", "scan")
+            prior = store.record(cid, kind, key)
+            revision = (prior or {}).get("revision") or 0
+            if action in (syncdiff.CREATE, syncdiff.RETRY_FAILED):
+                state, revision = "updated", max(1, revision)
+            elif action == syncdiff.UPDATE_REVISION:
+                state, revision = "updated", revision + 1
+            elif action in (syncdiff.UNCHANGED, syncdiff.RELOCK):
+                state = "fresh"
+            elif action == "failed":
+                state = "failed"
+            else:   # "scan": metadata-only records (modules, items)
+                same = prior and prior.get("content_hash") == w.get("content_hash")
+                state = "fresh" if same else "updated"
+                revision = revision if same else revision + 1
+            discovered += 1
+            if state == "updated":
+                updated += 1
+            fields = {k: v for k, v in w.items()
+                      if k in ("canvas_id", "title", "local_path", "content_hash",
+                               "canvas_updated_at", "etag", "locked", "unlock_at", "lock_at",
+                               "author", "posted_at", "size_bytes", "position", "parent_key",
+                               "extra")}
+            fields.update(state=state, revision=revision, last_fetched_at=now,
+                          last_error=w.get("reason") if state == "failed" else None)
+            if action == syncdiff.RELOCK and prior:
+                fields.pop("content_hash", None)
+            store.upsert_record(cid, kind, key, **fields)
+
+        for kind, key, w in r["writes"]:
+            write_record(kind, key, w)
+            if index and kind in ("syllabus", "page", "assignment", "announcement", "discussion"):
+                if w.get("plain") is not None and w.get("local_path"):
+                    if w.get("wrote") or w.get("action") in (syncdiff.UNCHANGED, syncdiff.RELOCK):
+                        index.upsert(cid, kind, key, w.get("title") or key, w.get("plain", ""),
+                                     w["local_path"])
+        for key, w in r["files"]:
+            write_record("file", key, w)
+            if index and w.get("title"):
+                index.upsert(cid, "file", key, w["title"], w["extra"].get("full_path", ""),
+                             w.get("local_path") or "")
+        for f in r["folders"]:
+            store.upsert_record(cid, "folder", str(f["id"]), canvas_id=f["id"], title=f["name"],
+                                parent_key=str(f["parent_id"] or ""), locked=f["locked"],
+                                canvas_updated_at=f["updated_at"], state="fresh",
+                                extra={"full_path": f["full_path"], "hidden": f["hidden"]})
+        for pos, t in enumerate(r["tabs"]):
+            store.upsert_record(cid, "tab", t["id"], title=t["label"], position=t["position"],
+                                state="fresh", extra={"hidden": t["hidden"], "unused": t["unused"],
+                                                      "url": t["url"]})
+        for g in r["groups"]:
+            store.upsert_record(cid, "assignmentGroup", str(g["id"]), canvas_id=g["id"],
+                                title=g["name"], position=g["position"], state="fresh",
+                                extra={"weight": g["weight"]})
+        for key, w in r["placeholders"]:
+            store.upsert_record(cid, "placeholder", key, state="fresh", **w)
+        for topic_id, ents in r["entries"].items():
+            store.replace_entries(cid, topic_id, ents)
+        for a in r["assets"]:
+            store.upsert_asset(
+                a["relative_path"], course_id=cid, source_url=a.get("source_url"),
+                canvas_file_id=a.get("canvas_file_id"), role=a.get("role"), sha256=a.get("sha256"),
+                etag=a.get("etag"), bytes=a.get("bytes", 0), state=a["state"],
+                last_error=a.get("last_error"), supersedes=a.get("supersedes"),
+                last_downloaded_at=now if a["state"] == "complete" else None)
+        for kind, seen_keys in r["seen"].items():
+            store.mark_orphans(cid, kind, seen_keys)
+        # kinds that exist locally but were not seen at all this run
+        for kind in ("syllabus", "page", "assignment", "announcement", "discussion", "module",
+                     "moduleItem", "file"):
+            if kind not in r["seen"]:
+                store.mark_orphans(cid, kind, set())
+        return discovered, updated
+
+
+def _role(kind: Optional[Kind]) -> str:
+    return {Kind.IMAGE: "embeddedImage", Kind.FILE: "courseFile", Kind.MEDIA: "localizedVideo",
+            Kind.STYLESHEET: "viewerAsset", Kind.SCRIPT: "viewerAsset"}.get(kind, "embeddedImage")
+
+
+def find_vendor_dir() -> Optional[Path]:
+    """The bundled KaTeX/MathJax payload: env override, packaged copy, or the
+    Swift project's Resources/vendor in a source checkout."""
+    candidates = []
+    if os.environ.get("CANVASARCHIVE_VENDOR"):
+        candidates.append(Path(os.environ["CANVASARCHIVE_VENDOR"]))
+    here = Path(__file__).resolve().parent
+    candidates.append(here / "vendor")
+    for parent in here.parents:
+        p = parent / "Sources" / "CanvasArchiveCore" / "Resources" / "vendor"
+        candidates.append(p)
+        if len(candidates) > 8:
+            break
+    for c in candidates:
+        if c.is_dir() and (c / "katex").is_dir():
+            return c
+    return None

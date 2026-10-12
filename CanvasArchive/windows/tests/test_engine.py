@@ -1,0 +1,182 @@
+import json
+
+import httpx
+import pytest
+
+from canvasarchive.client import CanvasClient
+from canvasarchive.engine import (
+    Cancellation, PlanRejected, SyncEngine, SyncPlan, safe_stem, superseded_relative_path,
+)
+from canvasarchive.layout import ArchiveLayout
+from canvasarchive.pipeline import AssetPipeline, MediaPreferences
+from canvasarchive.ratelimit import RateLimiter
+from canvasarchive.search import SearchIndex
+from canvasarchive.store import Store
+from tests.fakecanvas import BASE, FakeCanvas
+
+
+def build(tmp_path, fake=None, **kw):
+    fake = fake or FakeCanvas()
+    client = CanvasClient(BASE, lambda: "TOKEN", transport=httpx.MockTransport(fake.handler),
+                          rate_limiter=RateLimiter(sleeper=lambda s: None))
+    layout = ArchiveLayout(tmp_path / "arc")
+    store = Store(layout.metadata_store)
+    index = SearchIndex(layout.search_index)
+    engine = SyncEngine(client, AssetPipeline(client, layout), layout, store, index,
+                        MediaPreferences(), **kw)
+    return fake, engine, layout, store, index
+
+
+def test_discover_and_plan(tmp_path):
+    fake, engine, layout, store, index = build(tmp_path)
+    assert [c["id"] for c in engine.discover_courses()] == ["7"]
+    plan = engine.plan([7])
+    assert plan.course_ids == [7]
+    assert plan.items("create") > 10
+    assert plan.plans[0].name == "Intro to Economics"
+    assert plan.download_estimate == 15           # the two files' sizes
+
+
+def test_full_sync_writes_site_files_and_store(tmp_path):
+    fake, engine, layout, store, index = build(tmp_path)
+    summary = engine.run(course_ids=[7])
+    assert not summary.failures, summary.failures
+    course = layout.course_dir("ECON101", 7)
+
+    # HTML sections exist at the paths the resolver links to
+    for rel in ("pages/intro.html", "pages/week-1.html", "assignments/50.html",
+                "announcements/31.html", "discussions/30.html", "syllabus/syllabus.html"):
+        assert (course / rel).is_file(), rel
+    intro = (course / "pages/intro.html").read_text(encoding="utf-8")
+    assert 'href="../assignments/50.html"' in intro            # assignment link resolves
+    assert 'href="../modules/items/900.html"' in intro         # module item link resolves…
+    assert (course / "modules/items/900.html").is_file()       # …to a real stub
+    assert 'href="../files/Readings/Slides.pdf"' in intro
+    assert 'src="../files/Readings/diagram.png"' in intro
+    assert "katex" in intro and '<meta charset="utf-8">' in intro
+
+    # files downloaded under their real names; submission attachment too
+    assert (course / "files/Readings/Slides.pdf").read_bytes() == b"%PDF-slides"
+    assert (course / "files/Readings/diagram.png").read_bytes() == b"\x89PNG"
+    assert (course / "submissions/50/essay.docx").read_bytes() == b"DOCX"
+
+    # stubs
+    assert 'url=../../pages/intro.html' in (course / "modules/items/900.html").read_text()
+    assert 'url=../../assignments/50.html' in (course / "modules/items/901.html").read_text()
+    assert 'url=../../files/Readings/Slides.pdf' in (course / "modules/items/902.html").read_text()
+    assert "gradescope.com" in (course / "modules/items/903.html").read_text()
+
+    # store
+    c = store.course(7)
+    assert c["name"] == "Intro to Economics" and c["term"] == "T1 2026"
+    page = store.record(7, "page", "intro")
+    assert page["state"] == "updated" and page["revision"] == 1
+    assert page["local_path"].endswith("pages/intro.html")
+    a = store.record(7, "assignment", "50")
+    assert a["extra"]["points"] == 40 and a["extra"]["submission"]["score"] == 33
+    assert a["extra"]["rubric"][0]["description"] == "Clarity"
+    assert len(store.records(7, "moduleItem")) == 4
+    assert [e["author"] for e in store.entries(7, 30)] == ["Sam", "Prof X"]
+    assert store.entries(7, 30)[1]["parent_id"] == 1
+    assert store.assets(7, "complete")
+    assert store.record(7, "placeholder", "module_item_903")
+    assert len(store.runs()) == 1
+
+    # search
+    hits = index.search("essay")
+    assert hits and hits[0].kind in ("assignment", "file")
+    assert any(h.kind == "assignment" for h in index.search("markets"))
+    assert index.search("Slides")[0].kind == "file"
+
+
+def test_second_run_is_incremental(tmp_path):
+    fake, engine, layout, store, index = build(tmp_path)
+    engine.run(course_ids=[7])
+    course = layout.course_dir("ECON101", 7)
+    intro = course / "pages/intro.html"
+    before = intro.stat().st_mtime_ns
+    fake.requests.clear()
+    summary = engine.run(course_ids=[7])
+    assert summary.items_updated == 0
+    assert intro.stat().st_mtime_ns == before                   # not rewritten
+    downloads = [r for r in fake.requests if r.url.path.endswith("/download")]
+    assert downloads == []                                      # no file re-downloaded
+    assert store.record(7, "page", "intro")["state"] == "fresh"
+    assert store.record(7, "page", "intro")["revision"] == 1
+
+
+def test_changed_page_gets_new_revision_and_changed_file_is_superseded(tmp_path):
+    fake, engine, layout, store, index = build(tmp_path)
+    engine.run(course_ids=[7])
+    course = layout.course_dir("ECON101", 7)
+    fake.pages["week-1"]["body"] = "<p>Reading list v2</p>"
+    fake.pages["week-1"]["updated_at"] = "2026-09-01T00:00:00Z"
+    fake.files[0].update(size=20, md5="m70b", updated_at="2026-09-02T00:00:00Z")
+    fake.file_bytes["70"] = b"%PDF-slides-v2-longer"
+    engine.run(course_ids=[7])
+    assert "v2" in (course / "pages/week-1.html").read_text(encoding="utf-8")
+    assert store.record(7, "page", "week-1")["revision"] == 2
+    assert (course / "files/Readings/Slides.pdf").read_bytes() == b"%PDF-slides-v2-longer"
+    assert (course / "files/Readings/Slides.r1.pdf").read_bytes() == b"%PDF-slides"
+    assert store.record(7, "file", "70")["revision"] == 2
+    assert [h for h in engine.index.search("Reading") if "v2" in h.snippet] or \
+        engine.index.search("v2")
+
+
+def test_removed_item_is_orphaned_never_deleted(tmp_path):
+    fake, engine, layout, store, index = build(tmp_path)
+    engine.run(course_ids=[7])
+    course = layout.course_dir("ECON101", 7)
+    del fake.pages["week-1"]
+    fake.files.pop()
+    engine.run(course_ids=[7])
+    assert store.record(7, "page", "week-1")["state"] == "orphaned"
+    assert (course / "pages/week-1.html").is_file()
+    assert store.record(7, "file", "71")["state"] == "orphaned"
+    assert (course / "files/Readings/diagram.png").is_file()
+    plan = engine.plan([7])
+    assert plan.items("orphan") == 0          # already orphaned: not re-reported
+
+
+def test_failures_are_recorded_not_raised(tmp_path):
+    fake, engine, layout, store, index = build(tmp_path)
+    fake.file_bytes.pop("70")                 # still 200 with empty body; make one 404 instead
+    orig = fake.handler
+
+    def broken(req):
+        if req.url.path == "/files/71/download":
+            return httpx.Response(500)
+        return orig(req)
+
+    engine.client._http = httpx.Client(transport=httpx.MockTransport(broken), follow_redirects=False)
+    engine.client.max_retries = 0
+    summary = engine.run(course_ids=[7])
+    assert any(f["kind"] == "asset" for f in summary.failures)
+    assert store.record(7, "file", "71")["state"] == "failed"
+    # the rest of the course still synced
+    assert store.record(7, "page", "intro") is not None
+
+
+def test_stale_plan_is_rejected(tmp_path):
+    fake, engine, layout, store, index = build(tmp_path)
+    plan = engine.plan([7])
+    from datetime import datetime, timedelta, timezone
+    plan.generated_at = datetime.now(timezone.utc) - timedelta(hours=2)
+    with pytest.raises(PlanRejected):
+        engine.run(plan=plan)
+
+
+def test_cancel_before_start_downloads_nothing(tmp_path):
+    fake, engine, layout, store, index = build(tmp_path)
+    c = Cancellation()
+    c.cancel()
+    summary = engine.run(course_ids=[7], cancel=c)
+    assert summary.cancelled
+    course = layout.course_dir("ECON101", 7)
+    assert not (course / "files/Readings/Slides.pdf").exists()
+
+
+def test_helpers():
+    assert safe_stem('a/b:c?"d') == "a-b-c--d"
+    assert superseded_relative_path("files/x/lecture.pdf", 3) == "files/x/lecture.r3.pdf"
+    assert superseded_relative_path("noext", 1) == "noext.r1"
