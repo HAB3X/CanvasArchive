@@ -93,7 +93,7 @@ class StaticSiteExporter:
         stamp = datetime.now(timezone.utc).astimezone().strftime("%d %b %Y, %H:%M")
         assets = self.layout.shared_assets_dir
         assets.mkdir(parents=True, exist_ok=True)
-        for name in ("style.css", "nav.js"):
+        for name in ("style.css", "nav.js", "search.js"):
             (assets / name).write_text((_STATIC / name).read_text(encoding="utf-8"),
                                        encoding="utf-8", newline="")
         courses = self.store.courses()
@@ -101,6 +101,7 @@ class StaticSiteExporter:
         cal = ics.calendar_for_store(self.store, datetime.now(timezone.utc))
         written.append(self._write(self.layout.root / "calendar.ics", cal))
         written += self._root_pages(stamp)
+        written += self._search_site(stamp)
         for c in courses:
             written += self._export_course(c, stamp)
         return written
@@ -112,6 +113,49 @@ class StaticSiteExporter:
         tmp.write_text(text, encoding="utf-8", newline="")
         replace_with_retry(tmp, path)
         return path
+
+    # ------------------------------------------------------------------ offline search
+    def _search_site(self, stamp: str, budget_chars: int = 25_000_000,
+                     per_doc: int = 4000) -> list[Path]:
+        """`search.html` + `assets/search-data.js`: full-text search that works when the
+        archive is opened from a folder or USB stick, with no server and no app."""
+        import json
+        import sqlite3
+        db_path = self.layout.search_index
+        if not db_path.is_file():
+            return []
+        names = {c["canvas_id"]: c["name"] for c in self.store.courses()}
+        docs, used = [], 0
+        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        try:
+            rows = con.execute("SELECT title, body, course_id, kind, path FROM docs").fetchall()
+        except sqlite3.DatabaseError:
+            return []
+        finally:
+            con.close()
+        for title, body, cid, kind, path in rows:
+            if not path:
+                continue
+            body = (body or "")[:per_doc]
+            if used + len(body) > budget_chars:
+                body = ""                      # keep titles searchable once the budget is spent
+            used += len(body)
+            docs.append({"t": title or "", "k": kind, "c": names.get(cid, ""), "p": path, "b": body})
+        data = "window.CANVAS_ARCHIVE_SEARCH=" + json.dumps(docs, ensure_ascii=False,
+                                                            separators=(",", ":")) + ";"
+        data = data.replace("</", "<\\/")      # never let indexed text end a <script>
+        out = [self._write(self.layout.shared_assets_dir / "search-data.js", data)]
+        body_html = ('<main class="content"><header class="page-head"><h1>Search</h1>'
+                     '<p><a href="index.html">← All courses</a></p></header>'
+                     '<p><input id="q" type="search" placeholder="Search every course…" '
+                     'style="width:100%;max-width:36rem;padding:.5rem .7rem;font:inherit"></p>'
+                     '<p id="count" class="muted small"></p><ul class="rows" id="hits"></ul></main>'
+                     '<script src="assets/search-data.js"></script>')
+        doc = _document("Search", 0, body_html, stamp).replace(
+            '<script src="assets/nav.js" defer></script>',
+            '<script src="assets/nav.js" defer></script>\n<script src="assets/search.js"></script>')
+        out.append(self._write(self.layout.root / "search.html", doc))
+        return out
 
     # ------------------------------------------------------------------ report
     def _report_page(self, stamp: str) -> str:
@@ -235,6 +279,7 @@ class StaticSiteExporter:
             extras.append('<a href="inbox.html">Inbox</a>')
         if self.store.records(0, "myFile", include_orphans=False):
             extras.append('<a href="my-files.html">My files</a>')
+        extras.append('<a href="search.html">Search</a>')
         extras.append('<a href="whats-new.html">Sync report</a>')
         extras.append('<a href="calendar.ics">Calendar (.ics)</a>')
         body = (f'<main class="content home">\n  <header class="page-head">\n'

@@ -157,3 +157,15 @@ events, student groups (files/pages/discussions), inbox, personal files, page
 revisions and Studio captions. Optional listings distinguish "not offered"
 (empty, complete) from "request failed" (records are not marked removed).
 Swift app: none of these are implemented there.
+
+## Operations features (Python port, 2026-10-12)
+
+`doctor` (is the token valid? what's wrong?), `report` + `whats-new.html`
+(changes and failures per sync), `verify --deep --repair`, `schedule install`
+(Task Scheduler / launchd / systemd), an OS-level per-archive lock so two syncs
+cannot collide, course selection (`excluded_courses`), disk-space preflight,
+TLS via the OS trust store (`truststore`), retrying atomic replace for Windows
+antivirus, case-collision-safe file names, offline `search.html` for the static
+site, bundled guide at `/guide`, Inno Setup script + CI installer job.
+Verified: Python 3.10/3.11/3.12 suites pass; a PyInstaller build runs on macOS.
+Not verified: anything on Windows/Linux or against a real Canvas.

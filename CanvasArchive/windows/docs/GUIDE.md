@@ -53,7 +53,8 @@ cloud drive and it still works.
 | Teaching team, sections, calendar events, groups and their files | course pages |
 | Inbox messages, personal files, calendar (`calendar.ics`) | top of the archive |
 | Earlier versions of pages | at the bottom of each page |
-| Search across everything | the search box in the app, or `canvasarchive search` |
+| Search across everything | **Search** on the archive's front page (works offline from a folder or USB stick), the search box in the app, or `canvasarchive search` |
+| What changed / what failed | **Sync report** on the front page |
 
 **Not saved:** quizzes in *New Quizzes*, and anything hosted on other websites
 (Gradescope, Echo360, Panopto, Microsoft Stream, H5P…). You get a card with a
@@ -68,6 +69,11 @@ Open **Sync report** to see what's new and anything that failed.
 
 Nothing is ever deleted: if your school removes something from Canvas, your copy
 stays and is simply no longer updated.
+
+### Leave some courses out
+In the app press **Choose courses…** and untick anything you don't want archived.
+"Sync all courses" (and the daily sync) then skips them. You can still sync one
+course by pressing its own **Sync this course** button.
 
 ### Automatic daily sync
 ```
@@ -86,6 +92,7 @@ Windows uses Task Scheduler, macOS uses a launchd agent, Linux a systemd timer.
 | `canvasarchive login` | save the Canvas address and token |
 | `canvasarchive doctor` | check your setup; says what's wrong and how to fix it |
 | `canvasarchive sync --dry-run` | show what would be downloaded |
+| `canvasarchive schedule install` | sync automatically every day |
 | `canvasarchive sync` | download / update everything |
 | `canvasarchive report` | what changed and what failed last time |
 | `canvasarchive verify --deep --repair` | find damaged/missing files and re-fetch them |
@@ -108,6 +115,9 @@ Windows uses Task Scheduler, macOS uses a launchd agent, Linux a systemd timer.
 | Equations look like `\( x^2 \)` | Maths files missing from the install | Use a full release build |
 | YouTube videos are only links | Off by default | Enable it in settings; install **yt-dlp** and put it on PATH |
 | Slow first sync | Large courses; Canvas rate-limits requests | Let it run; later syncs are fast |
+| "Another CanvasArchive sync is already running" | A scheduled or earlier sync is still going | Wait for it, or close the other window |
+| "…needs downloading but only … is free" | The drive is nearly full | Free space or pick another archive folder |
+| Certificate / TLS errors on a campus network | A proxy re-signs HTTPS | CanvasArchive uses your computer's own certificate store; make sure your IT root certificate is installed there |
 | Windows: "path too long" | Windows' 260-character limit | CanvasArchive prefixes paths to avoid it; also enable *LongPathsEnabled* in Windows |
 | Linux: no credential store | Headless box without a keyring | `export CANVAS_BASE_URL=…` and `CANVAS_TOKEN=…` before running |
 | An empty "Quiz" or missing questions | Canvas hides quiz questions from students | Nothing to do; attempts and scores are still saved |
