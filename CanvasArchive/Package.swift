@@ -15,7 +15,9 @@ let package = Package(
         // Executable so `swift run CanvasArchiveApp` opens the SwiftUI app for
         // click-testing on macOS without an Xcode project. Ship builds still go
         // through the Xcode app target (see README §6).
-        .executable(name: "CanvasArchiveApp", targets: ["CanvasArchiveApp"])
+        .executable(name: "CanvasArchiveApp", targets: ["CanvasArchiveApp"]),
+        // Headless sync / diagnostics: `swift run canvasarchive-cli sync …`.
+        .executable(name: "canvasarchive-cli", targets: ["CanvasArchiveCLI"])
     ],
     targets: [
         .target(
@@ -35,6 +37,14 @@ let package = Package(
         ),
         .executableTarget(
             name: "CanvasArchiveApp",
+            dependencies: ["CanvasArchiveCore"],
+            swiftSettings: [
+                .enableUpcomingFeature("StrictConcurrency"),
+                .swiftLanguageMode(.v6)
+            ]
+        ),
+        .executableTarget(
+            name: "CanvasArchiveCLI",
             dependencies: ["CanvasArchiveCore"],
             swiftSettings: [
                 .enableUpcomingFeature("StrictConcurrency"),
