@@ -503,9 +503,11 @@ public struct CanvasAssignmentDTO: Decodable, Sendable {
     public var hasSubmittedSubmissions: Bool?
     public var submission: CanvasSubmissionDTO?     // when include[]=submission
     public var assignmentGroupID: CanvasID?
+    public var updatedAt: Date?
 
     private enum CodingKeys: String, CodingKey {
         case id, name, description, rubric, published, submission
+        case updatedAt = "updated_at"
         case courseID = "course_id"
         case dueAt = "due_at"
         case lockAt = "lock_at"
@@ -671,9 +673,12 @@ public struct CanvasDiscussionTopicDTO: Decodable, Sendable {
     public var groupTopicChildren: CanvasCodableValue?
     /// Only populated when this archiver folds the `/view` response in.
     public var view: [CanvasDiscussionEntryDTO]?
+    /// Not documented for topics, but sent by some Canvas builds; absent is fine.
+    public var updatedAt: Date?
 
     private enum CodingKeys: String, CodingKey {
         case id, title, message, published, locked, pinned, author, attachments, permissions, view
+        case updatedAt = "updated_at"
         case htmlURL = "html_url"
         case postedAt = "posted_at"
         case lastReplyAt = "last_reply_at"

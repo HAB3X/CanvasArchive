@@ -24,12 +24,8 @@ extension CanvasCourseDTO      { var updatedAt: Date? { nil } }
 extension CanvasModuleDTO      { var updatedAt: Date? { nil } }
 extension CanvasModuleItemDTO  { var updatedAt: Date? { nil } }
 
-// `CanvasAssignmentDTO` / `CanvasDiscussionTopicDTO` DO have `updated_at` on the
-// wire, but the canonical structs did not decode it. Rather than change their
-// `CodingKeys`, expose `nil` here and let the `contentHash` carry change
-// detection — a redecode pass can promote these to real fields later.
-extension CanvasAssignmentDTO      { var updatedAt: Date? { nil } }
-extension CanvasDiscussionTopicDTO { var updatedAt: Date? { nil } }
+// `CanvasAssignmentDTO` / `CanvasDiscussionTopicDTO` decode `updated_at`
+// directly (stored property), so no shim is needed for them.
 
 // MARK: - Casing / name aliases
 
