@@ -292,24 +292,7 @@ enum Format {
     }
 }
 
-// MARK: - HTML helpers
-
-extension String {
-    /// Extremely naive tag-stripper for list previews / search fallbacks.
-    /// TODO: replace with the same HTML→text normalizer the search indexer uses
-    /// (`IndexDocument.body` is already plain text server-side).
-    var plainTextFromHTML: String {
-        let withoutTags = replacingOccurrences(
-            of: "<[^>]+>", with: " ", options: .regularExpression)
-        return withoutTags
-            .replacingOccurrences(of: "&nbsp;", with: " ")
-            .replacingOccurrences(of: "&amp;", with: "&")
-            .replacingOccurrences(of: "&lt;", with: "<")
-            .replacingOccurrences(of: "&gt;", with: ">")
-            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-}
+// HTML → text lives in HTMLText.swift (`String.plainTextFromHTML`).
 
 extension AttributedString {
     /// Render an FTS5 `snippet()` string — plain text with `<b>…</b>` around the

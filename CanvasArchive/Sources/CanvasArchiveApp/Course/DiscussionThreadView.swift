@@ -146,9 +146,10 @@ private struct DiscussionEntryNode: View {
             }
 
             if let html = entry.messageHTML, !html.isEmpty {
-                // TODO: render localized entry HTML (embedded images, math) via a
-                // lightweight renderer. Plain text keeps a deep tree cheap for now.
-                Text(html.plainTextFromHTML)
+                // Rich-text (links, bold, italic, lists) without a web view per
+                // entry — a deep reply tree stays cheap. Embedded images show as
+                // "[image]" markers; the files themselves are in `entry.assets`.
+                Text(html.attributedFromHTML)
                     .font(.body)
                     .textSelection(.enabled)
             }

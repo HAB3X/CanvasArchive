@@ -44,6 +44,10 @@ let package = Package(
         .testTarget(
             name: "CanvasArchiveCoreTests",
             dependencies: ["CanvasArchiveCore"]
+        ),
+        .testTarget(
+            name: "CanvasArchiveAppTests",
+            dependencies: ["CanvasArchiveApp"]
         )
     ]
 )
