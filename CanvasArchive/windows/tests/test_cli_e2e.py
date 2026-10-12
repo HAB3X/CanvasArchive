@@ -117,3 +117,20 @@ def test_token_is_not_sent_across_a_real_redirect(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_cli_refuses_a_second_sync(canvas_server, tmp_path, monkeypatch, capsys):
+    from canvasarchive.lock import ArchiveLock
+    base, _ = canvas_server
+    monkeypatch.setenv("CANVAS_BASE_URL", base)
+    monkeypatch.setenv("CANVAS_TOKEN", "T")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "cfg"))
+    archive = tmp_path / "archive"
+    held = ArchiveLock(archive)
+    held.acquire()
+    try:
+        assert cli.main(["sync", "--archive", str(archive)]) == 3
+        assert "already running" in capsys.readouterr().err
+    finally:
+        held.release()

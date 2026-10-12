@@ -28,8 +28,10 @@ from . import html_scan as hs
 from . import syncdiff
 from .client import CanvasClient, CanvasError, NotFoundError, UnauthorizedError
 from .content_hasher import hash_html, signature
+from .fsutil import replace_with_retry
 from .extras import ExtrasMixin, GroupsMixin, UserLevelMixin, conversation_html
 from .layout import ArchiveLayout
+from .lock import ArchiveLock, SyncInProgress  # noqa: F401  (re-exported)
 from .pipeline import AssetPipeline, MediaPreferences
 from .references import (
     DefaultPathPlanner, DiscoveredAssetRef, FileNameHint, Kind, sanitize_component,
@@ -965,6 +967,11 @@ class SyncEngine(ExtrasMixin, GroupsMixin, UserLevelMixin):
             options: Optional[RunOptions] = None) -> RunSummary:
         options = options or RunOptions()
         cancel = cancel or Cancellation()
+        with ArchiveLock(self.layout.root):
+            return self._run_locked(plan, course_ids, cancel, options)
+
+    def _run_locked(self, plan: Optional[SyncPlan], course_ids: Optional[list[int]],
+                    cancel: Cancellation, options: RunOptions) -> RunSummary:
         if plan is None:
             if course_ids is None:
                 raise ValueError("run() needs a plan or course_ids")
@@ -1079,7 +1086,7 @@ class SyncEngine(ExtrasMixin, GroupsMixin, UserLevelMixin):
             target.parent.mkdir(parents=True, exist_ok=True)
             tmp = target.with_name(target.name + ".part")
             tmp.write_text(res.html, encoding="utf-8", newline="")
-            os.replace(tmp, target)
+            replace_with_retry(tmp, target)
         except OSError as e:
             ledger.record(kind, key, "localizingHTML", e)
             return {**base, "local_path": prior_path, "content_hash": content_hash,
@@ -1569,7 +1576,7 @@ class SyncEngine(ExtrasMixin, GroupsMixin, UserLevelMixin):
             page.parent.mkdir(parents=True, exist_ok=True)
             tmp = page.with_name(page.name + ".part")
             tmp.write_text(html, encoding="utf-8", newline="")
-            os.replace(tmp, page)
+            replace_with_retry(tmp, page)
             for m in conv.get("messages") or []:
                 for a in (m.get("attachments") or []) if isinstance(m, dict) else []:
                     if isinstance(a, dict) and _int(a.get("id")) is not None:

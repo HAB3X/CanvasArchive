@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 
 
@@ -25,8 +26,27 @@ def long_path(path: str | os.PathLike[str], *, windows: bool | None = None) -> s
     return "\\\\?\\" + p
 
 
+def replace_with_retry(src: str | os.PathLike[str], dst: str | os.PathLike[str],
+                       attempts: int = 6, delay: float = 0.1,
+                       sleeper=time.sleep) -> None:
+    """os.replace that tolerates a brief sharing violation.
+
+    On Windows an antivirus scanner or the search indexer often holds a freshly
+    written file open for a moment, so the rename fails with PermissionError.
+    Retrying with a short back-off makes that invisible instead of a failure.
+    """
+    for i in range(attempts):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if i == attempts - 1:
+                raise
+            sleeper(delay * (2 ** i))
+
+
 def atomic_write_bytes(dest: Path, data: bytes) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(dest.name + ".part")
     tmp.write_bytes(data)
-    os.replace(tmp, dest)
+    replace_with_retry(tmp, dest)

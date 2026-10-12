@@ -11,6 +11,7 @@ from . import credentials, studio_sources
 from .client import CanvasClient, CanvasError
 from .config import build_services, load_settings, open_archive
 from .exporter import StaticSiteExporter
+from .lock import SyncInProgress
 
 
 def _client() -> CanvasClient:
@@ -108,6 +109,9 @@ def cmd_sync(args: argparse.Namespace) -> int:
                 return 0
             summary = svc.engine.run(plan=plan)
             StaticSiteExporter(svc.store, svc.layout, "Canvas Archive", svc.client.base_url).export()
+        except SyncInProgress as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 3
         except CanvasError as e:
             print(f"error: {e}", file=sys.stderr)
             return 1

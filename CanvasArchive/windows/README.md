@@ -62,7 +62,12 @@ instead.
 | Module-item redirect stubs so internal links never dangle | `engine.py` |
 | Full-text search (FTS5) | `search.py` |
 | Static site, grades page, calendar (`calendar.ics`) | `exporter.py`, `grades.py`, `ics.py` |
-| Local web UI (127.0.0.1 only, CSRF + Host checks) | `web.py` |
+| Local web UI (127.0.0.1 only, CSRF + Host checks), in-app help | `web.py`, `mdlite.py` |
+| Sync report: what changed, what failed | `exporter.py`, `cli.py report` |
+| Integrity check + repair | `verify.py` |
+| Daily automatic sync (Task Scheduler / launchd / systemd) | `schedule.py` |
+| Setup diagnosis (token valid? Canvas reachable?) | `doctor.py` |
+| One sync at a time per archive (OS-level lock) | `lock.py` |
 | Filenames identical to the Swift sanitiser; Windows long-path support | `sanitize.py`, `layout.py`, `fsutil.py` |
 
 ## Build an executable

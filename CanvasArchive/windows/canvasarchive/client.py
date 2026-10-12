@@ -11,7 +11,6 @@ Behaviour that matters (and is tested):
 from __future__ import annotations
 
 import hashlib
-import os
 import threading
 import time
 from dataclasses import dataclass
@@ -22,6 +21,7 @@ from urllib.parse import urljoin, urlparse, urlsplit
 import httpx
 
 from . import link_header
+from .fsutil import replace_with_retry
 from .ratelimit import RateLimiter, is_rate_limit_response, parse_retry_after
 
 KNOWN_STORAGE_SUFFIXES = (
@@ -233,7 +233,7 @@ class CanvasClient:
                 fh.write(chunk)
                 digest.update(chunk)
                 size += len(chunk)
-        os.replace(tmp, dest)
+        replace_with_retry(tmp, dest)
         return Download(dest, size, digest.hexdigest(), hdrs.get("etag"))
 
     # -- public API --------------------------------------------------------

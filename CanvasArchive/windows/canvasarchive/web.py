@@ -408,7 +408,8 @@ class Handler(BaseHTTPRequestHandler):
         # containment: nothing outside the archive root, and not the databases
         if root not in target.parents and target != root:
             return self._send_json({"error": "forbidden"}, 403)
-        if target.suffix == ".sqlite" or target.name.endswith((".sqlite-wal", ".sqlite-shm", ".part")):
+        if (target.suffix == ".sqlite" or target.name == ".sync.lock"
+                or target.name.endswith((".sqlite-wal", ".sqlite-shm", ".part"))):
             return self._send_json({"error": "forbidden"}, 403)
         if target.is_dir():
             target = target / "index.html"

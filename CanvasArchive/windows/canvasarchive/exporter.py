@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Optional
 
 from . import grades, ics
+from .fsutil import replace_with_retry
 from .layout import ArchiveLayout
 from .store import Store
 from .textutil import parse_iso
@@ -109,7 +110,7 @@ class StaticSiteExporter:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(path.name + ".part")
         tmp.write_text(text, encoding="utf-8", newline="")
-        tmp.replace(path)
+        replace_with_retry(tmp, path)
         return path
 
     # ------------------------------------------------------------------ report
