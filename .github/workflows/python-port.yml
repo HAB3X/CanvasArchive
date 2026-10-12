@@ -46,3 +46,24 @@ jobs:
         with:
           name: CanvasArchive-${{ matrix.os }}
           path: CanvasArchive/windows/dist/*
+
+  installer:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
+    needs: test
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: CanvasArchive/windows
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -e . pyinstaller
+      - run: python packaging/build.py
+      - run: choco install innosetup -y --no-progress
+      - run: iscc packaging\windows\CanvasArchive.iss /DAppVersion=0.1.0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CanvasArchive-Setup
+          path: CanvasArchive/windows/dist/CanvasArchive-Setup-*.exe

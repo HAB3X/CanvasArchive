@@ -214,6 +214,13 @@ def cmd_schedule(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_doctor(args: argparse.Namespace) -> int:
+    from . import doctor
+    checks = doctor.run_checks(_settings(args))
+    print(doctor.format_checks(checks))
+    return 1 if any(c.status == "fail" for c in checks) else 0
+
+
 def cmd_serve(args: argparse.Namespace) -> int:
     from .web import serve
     serve(args.port, not args.no_browser)
@@ -258,6 +265,9 @@ def main(argv: list[str] | None = None) -> int:
     sc.add_argument("--archive")
     sc.add_argument("--dry-run", action="store_true")
     sc.set_defaults(fn=cmd_schedule)
+    dr = sub.add_parser("doctor", help="check your setup and say what is wrong")
+    dr.add_argument("--archive")
+    dr.set_defaults(fn=cmd_doctor)
     sv = sub.add_parser("serve", help="run the local web UI")
     sv.add_argument("--port", type=int, default=8765)
     sv.add_argument("--no-browser", action="store_true")

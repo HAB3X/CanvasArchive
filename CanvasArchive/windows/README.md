@@ -17,6 +17,9 @@ writes the same on-disk layout as the Swift engine.
 
 ## Use it
 
+> New to this? Read **[docs/GUIDE.md](docs/GUIDE.md)** — plain-English setup, what you get,
+> and troubleshooting.
+
 ```bash
 cd windows
 python -m venv .venv && . .venv/bin/activate        # Windows: .venv\Scripts\activate
@@ -27,6 +30,10 @@ canvasarchive sync --dry-run   # show what would change
 canvasarchive sync             # download / update; rebuilds the static site
 canvasarchive search essay     # full-text search
 canvasarchive serve            # local web UI at http://127.0.0.1:8765
+canvasarchive doctor           # checks your token, Canvas address, folders; says how to fix problems
+canvasarchive report           # what changed / failed in the last sync
+canvasarchive verify --deep --repair   # find damaged or missing files, re-fetch on next sync
+canvasarchive schedule install --at 07:30   # daily automatic sync
 ```
 
 With no arguments, `python -m canvasarchive` (and the packaged executable) opens
