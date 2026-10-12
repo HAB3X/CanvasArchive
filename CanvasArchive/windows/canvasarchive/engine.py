@@ -44,6 +44,11 @@ Progress = Callable[[str, Optional[int], int, int, str], None]
 # --------------------------------------------------------------------------
 # small value types
 # --------------------------------------------------------------------------
+# record kinds whose creation/update is worth telling the student about
+NEWS_KINDS = frozenset({"syllabus", "page", "assignment", "quiz", "announcement", "discussion",
+                        "file", "groupPage", "groupDiscussion", "conversation", "event",
+                        "courseGrade", "person", "myFile"})
+
 PLANNED_KINDS = frozenset({"syllabus", "page", "assignment", "quiz", "announcement",
                            "discussion", "module", "moduleItem", "file"})
 
@@ -135,6 +140,7 @@ class RunSummary:
     cancelled: bool = False
     failures: list[dict] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    changes: list[dict] = field(default_factory=list)
 
 
 class _NullBatch:
@@ -520,6 +526,7 @@ class SyncEngine(ExtrasMixin, GroupsMixin, UserLevelMixin):
         self._progress = progress
         self.vendor_source = vendor_source
         self._planner = DefaultPathPlanner()
+        self._changes: list[dict] = []
 
     # ------------------------------------------------------------- helpers
     def _report(self, phase: str, course_id: Optional[int] = None, done: int = 0,
@@ -966,6 +973,7 @@ class SyncEngine(ExtrasMixin, GroupsMixin, UserLevelMixin):
             raise PlanRejected("the plan is stale; generate a new one")
 
         started = datetime.now(timezone.utc)
+        self._changes = []
         ledger = FailureLedger()
         warnings: list[str] = []
         requests_before = self.client.request_count
@@ -1021,11 +1029,12 @@ class SyncEngine(ExtrasMixin, GroupsMixin, UserLevelMixin):
         finished = datetime.now(timezone.utc)
         summary = RunSummary(started, finished, plan.course_ids, discovered, updated, nbytes,
                              self.client.request_count - requests_before, cancel.is_cancelled,
-                             ledger.entries, warnings)
+                             ledger.entries, warnings, list(self._changes))
         self.store.add_run(started_at=iso(started), finished_at=iso(finished),
                            courses=plan.course_ids, items_discovered=discovered,
-                           items_updated=updated, bytes=nbytes, cancelled=cancel.is_cancelled,
-                           failures=ledger.entries)
+                           items_updated=updated, bytes=nbytes, requests=summary.request_count,
+                           cancelled=cancel.is_cancelled, failures=ledger.entries,
+                           changes=self._changes)
         self._report("done", detail=f"{updated} updated, {len(ledger.entries)} failure(s)")
         return summary
 
@@ -1737,6 +1746,16 @@ class SyncEngine(ExtrasMixin, GroupsMixin, UserLevelMixin):
             discovered += 1
             if state == "updated":
                 updated += 1
+                if kind in NEWS_KINDS:
+                    change = {"course_id": cid, "kind": kind, "key": key,
+                              "title": w.get("title") or key, "path": w.get("local_path"),
+                              "new": prior is None}
+                    if kind == "courseGrade":
+                        e = w.get("extra") or {}
+                        change["title"] = "Official grade: " + (
+                            f"{e['current_score']:.1f}%" if isinstance(e.get("current_score"),
+                                                                       (int, float)) else "updated")
+                    self._changes.append(change)
             fields = {k: v for k, v in w.items()
                       if k in ("canvas_id", "title", "local_path", "content_hash",
                                "canvas_updated_at", "etag", "locked", "unlock_at", "lock_at",

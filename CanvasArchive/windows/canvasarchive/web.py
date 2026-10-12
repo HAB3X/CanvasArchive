@@ -59,6 +59,7 @@ _PAGE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
   <button id="cancel" disabled>Cancel</button>
   <button id="export">Rebuild site</button>
   <a class="btn" href="/archive/index.html" target="_blank">Open archive ↗</a>
+  <a class="btn" href="/archive/whats-new.html" target="_blank">Sync report ↗</a>
   <button id="forget">Forget token</button>
  </div>
  <progress id="prog" value="0" max="1" hidden></progress>

@@ -89,3 +89,48 @@ def test_new_pages_and_a_clean_link_crawl(tmp_path):
                 if not (page.parent / unquote(urlsplit(v).path)).exists():
                     broken.append((page.name, v))
     assert not broken, broken
+
+
+def test_sync_report_lists_changes_and_problems(tmp_path):
+    import httpx
+    fake, engine, layout, store, index = build(tmp_path)
+    orig = fake.handler
+
+    def flaky(req):
+        if req.url.path == "/files/71/download":
+            return httpx.Response(500)
+        return orig(req)
+
+    engine.client._http = httpx.Client(transport=httpx.MockTransport(flaky))
+    engine.client.max_retries = 0
+    summary = engine.run(course_ids=[7])
+    assert any(c["kind"] == "assignment" and c["new"] for c in summary.changes)
+    assert any(c["kind"] == "courseGrade" for c in summary.changes)
+    StaticSiteExporter(store, layout).export()
+    page = (layout.root / "whats-new.html").read_text(encoding="utf-8")
+    assert "What changed in the last sync" in page and "Assignment 1: Essay" in page
+    assert "Needs attention" in page and "could not be downloaded" in page and "diagram.png" in page
+    assert 'href="whats-new.html"' in layout.index_html.read_text(encoding="utf-8")
+    assert store.runs(1)[0]["changes"]
+
+    # second run: nothing new; the failed file is retried and cleared
+    engine.client._http = httpx.Client(transport=httpx.MockTransport(orig))
+    s2 = engine.run(course_ids=[7])
+    assert [c for c in s2.changes if c["kind"] in ("page", "assignment")] == []
+    StaticSiteExporter(store, layout).export()
+    page2 = (layout.root / "whats-new.html").read_text(encoding="utf-8")
+    assert "Nothing — everything that could be saved was saved." in page2
+    assert "Earlier syncs" in page2
+
+
+def test_report_command(tmp_path, monkeypatch, capsys):
+    from canvasarchive import cli
+    fake, engine, layout, store, index = build(tmp_path)
+    engine.run(course_ids=[7])
+    store.close()
+    index.close()
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "cfg"))
+    assert cli.main(["report", "--archive", str(layout.root)]) == 0
+    out = capsys.readouterr().out
+    assert "last sync:" in out and "Assignment 1: Essay" in out

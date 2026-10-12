@@ -112,9 +112,83 @@ class StaticSiteExporter:
         tmp.replace(path)
         return path
 
+    # ------------------------------------------------------------------ report
+    def _report_page(self, stamp: str) -> str:
+        runs = self.store.runs(10)
+        names = {c["canvas_id"]: c["name"] for c in self.store.courses()}
+        kinds = {"syllabus": "Syllabus", "page": "Page", "assignment": "Assignment", "quiz": "Quiz",
+                 "announcement": "Announcement", "discussion": "Discussion", "file": "File",
+                 "groupPage": "Group page", "groupDiscussion": "Group discussion",
+                 "conversation": "Message", "event": "Event", "courseGrade": "Grade",
+                 "person": "Staff", "myFile": "My file"}
+        out = ['<main class="content"><header class="page-head"><h1>Sync report</h1>'
+               '<p><a href="index.html">← All courses</a></p></header>']
+        if not runs:
+            out.append('<p class="muted">No sync has run yet.</p></main>')
+            return _document("Sync report", 0, "".join(out), stamp)
+        last = runs[0]
+        when = _date(last["finished_at"])
+        out.append(f'<p>Last sync finished <strong>{esc(when)}</strong>: '
+                   f'{last["items_updated"]} new or changed, {len(last["failures"])} problem(s), '
+                   f'{last["requests"]} requests'
+                   + (", cancelled" if last["cancelled"] else "") + ".</p>")
+
+        # ---- needs attention
+        failed = self.store.assets(state="failed")
+        problems = last["failures"]
+        out.append("<h2>Needs attention</h2>")
+        if not failed and not problems:
+            out.append('<p class="muted">Nothing — everything that could be saved was saved.</p>')
+        if failed:
+            lis = "".join(f'<li>{esc(a["relative_path"])}<span class="row-sub muted">'
+                          f'{esc(a.get("last_error") or "download failed")}</span></li>'
+                          for a in failed[:200])
+            out.append(f'<h3>{len(failed)} file(s) that could not be downloaded</h3>'
+                       f'<p class="muted small">They are retried on the next sync.</p>'
+                       f'<ul class="rows">{lis}</ul>')
+        other = [p for p in problems if p.get("kind") != "asset"]
+        if other:
+            lis = "".join(f'<li>{esc(p.get("kind", ""))} {esc(p.get("key", ""))}'
+                          f'<span class="row-sub muted">{esc(p.get("message", ""))}</span></li>'
+                          for p in other[:200])
+            out.append(f'<h3>{len(other)} item(s) that could not be fetched</h3>'
+                       f'<ul class="rows">{lis}</ul>')
+
+        # ---- what changed
+        out.append("<h2>What changed in the last sync</h2>")
+        changes = last["changes"]
+        if not changes:
+            out.append('<p class="muted">Nothing new.</p>')
+        by_course: dict = {}
+        for ch in changes:
+            by_course.setdefault(ch["course_id"], []).append(ch)
+        for cid, items in by_course.items():
+            title = names.get(cid) or ("Inbox, files and calendar" if cid == 0 else f"Course {cid}")
+            lis = []
+            for ch in items[:300]:
+                label = kinds.get(ch["kind"], ch["kind"])
+                tag = "new" if ch.get("new") else "updated"
+                text = esc(ch["title"])
+                if ch.get("path") and (self.layout.root / ch["path"]).is_file():
+                    text = f'<a href="{_u(ch["path"])}">{text}</a>'
+                lis.append(f'<li>{text} <span class="chip">{esc(label)}</span> '
+                           f'<span class="chip {"done" if tag == "new" else "progress"}">{tag}</span></li>')
+            more = f'<li class="muted">…and {len(items) - 300} more</li>' if len(items) > 300 else ""
+            out.append(f"<h3>{esc(title)}</h3><ul class=\"rows\">{''.join(lis)}{more}</ul>")
+
+        # ---- history
+        if len(runs) > 1:
+            lis = "".join(
+                f'<li>{esc(_date(r["finished_at"]))}<span class="row-sub muted">'
+                f'{r["items_updated"]} changed, {len(r["failures"])} problem(s)</span></li>'
+                for r in runs[1:])
+            out.append(f'<h2>Earlier syncs</h2><ul class="rows">{lis}</ul>')
+        out.append("</main>")
+        return _document("Sync report", 0, "".join(out), stamp)
+
     # ------------------------------------------------------------------ root pages
     def _root_pages(self, stamp: str) -> list[Path]:
-        out: list[Path] = []
+        out: list[Path] = [self._write(self.layout.root / "whats-new.html", self._report_page(stamp))]
         convs = self.store.records(0, "conversation", include_orphans=False)
         convs.sort(key=lambda r: r.get("posted_at") or "", reverse=True)
         if convs:
@@ -160,6 +234,7 @@ class StaticSiteExporter:
             extras.append('<a href="inbox.html">Inbox</a>')
         if self.store.records(0, "myFile", include_orphans=False):
             extras.append('<a href="my-files.html">My files</a>')
+        extras.append('<a href="whats-new.html">Sync report</a>')
         extras.append('<a href="calendar.ics">Calendar (.ics)</a>')
         body = (f'<main class="content home">\n  <header class="page-head">\n'
                 f'    <h1>{esc(self.title)}</h1>\n    <p class="muted">{esc(self.base_url)}</p>\n'

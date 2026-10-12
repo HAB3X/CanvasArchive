@@ -52,7 +52,7 @@ CREATE TABLE IF NOT EXISTS assets (
 CREATE TABLE IF NOT EXISTS sync_runs (
   id INTEGER PRIMARY KEY AUTOINCREMENT, started_at TEXT, finished_at TEXT,
   courses TEXT, items_discovered INTEGER, items_updated INTEGER, bytes INTEGER,
-  requests INTEGER, cancelled INTEGER, failures TEXT
+  requests INTEGER, cancelled INTEGER, failures TEXT, changes TEXT
 );
 """
 
@@ -79,6 +79,9 @@ class Store:
             cols = {r[1] for r in self._db.execute("PRAGMA table_info(entries)")}
             if "attachments" not in cols:          # archives written before attachments existed
                 self._db.execute("ALTER TABLE entries ADD COLUMN attachments TEXT")
+            run_cols = {r[1] for r in self._db.execute("PRAGMA table_info(sync_runs)")}
+            if "changes" not in run_cols:
+                self._db.execute("ALTER TABLE sync_runs ADD COLUMN changes TEXT")
             self._db.execute("INSERT OR IGNORE INTO meta(key,value) VALUES('schema_version', ?)",
                              (str(SCHEMA_VERSION),))
             self._commit()
@@ -225,17 +228,25 @@ class Store:
         with self._lock:
             cur = self._db.execute(
                 "INSERT INTO sync_runs(started_at,finished_at,courses,items_discovered,items_updated,"
-                "bytes,requests,cancelled,failures) VALUES (?,?,?,?,?,?,?,?,?)",
+                "bytes,requests,cancelled,failures,changes) VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (f.get("started_at"), f.get("finished_at"), json.dumps(f.get("courses", [])),
                  f.get("items_discovered", 0), f.get("items_updated", 0), f.get("bytes", 0),
                  f.get("requests", 0), 1 if f.get("cancelled") else 0,
-                 json.dumps(f.get("failures", []))))
+                 json.dumps(f.get("failures", [])), json.dumps(f.get("changes", []))))
             self._commit()
             return int(cur.lastrowid)
 
     def runs(self, limit: int = 20) -> list[dict]:
-        return [dict(r) for r in self.execute(
-            "SELECT * FROM sync_runs ORDER BY id DESC LIMIT ?", (limit,))]
+        out = []
+        for r in self.execute("SELECT * FROM sync_runs ORDER BY id DESC LIMIT ?", (limit,)):
+            d = dict(r)
+            for k in ("courses", "failures", "changes"):
+                try:
+                    d[k] = json.loads(d.get(k) or "[]")
+                except ValueError:
+                    d[k] = []
+            out.append(d)
+        return out
 
 
 def _record(row: sqlite3.Row) -> dict:

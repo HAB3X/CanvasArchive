@@ -116,6 +116,10 @@ def cmd_sync(args: argparse.Namespace) -> int:
             svc.store.close()
     for w in summary.warnings:
         print(f"warning: {w}", file=sys.stderr)
+    for ch in summary.changes[:20]:
+        print(f"  {'new    ' if ch.get('new') else 'updated'} {ch['kind']:<14} {ch['title']}")
+    if len(summary.changes) > 20:
+        print(f"  …and {len(summary.changes) - 20} more (see whats-new.html)")
     print(f"updated {summary.items_updated} of {summary.items_discovered}, "
           f"{summary.bytes_downloaded} bytes, {len(summary.failures)} failure(s)")
     for f in summary.failures[:25]:
@@ -152,6 +156,27 @@ def cmd_search(args: argparse.Namespace) -> int:
     return 0 if hits else 1
 
 
+def cmd_report(args: argparse.Namespace) -> int:
+    layout, store, index = open_archive(_settings(args))
+    try:
+        runs = store.runs(1)
+        failed = store.assets(state="failed")
+    finally:
+        index.close()
+        store.close()
+    if not runs:
+        print("no sync has run yet")
+        return 1
+    r = runs[0]
+    print(f"last sync: {r['finished_at']}  {r['items_updated']} changed, "
+          f"{len(r['failures'])} problem(s), {r['requests']} requests")
+    for ch in r["changes"][:50]:
+        print(f"  {'new    ' if ch.get('new') else 'updated'} {ch['kind']:<14} {ch['title']}")
+    for a in failed[:50]:
+        print(f"  FAILED {a['relative_path']}: {a.get('last_error')}")
+    return 1 if failed else 0
+
+
 def cmd_serve(args: argparse.Namespace) -> int:
     from .web import serve
     serve(args.port, not args.no_browser)
@@ -182,6 +207,9 @@ def main(argv: list[str] | None = None) -> int:
     se.add_argument("--archive")
     se.add_argument("--limit", type=int, default=10)
     se.set_defaults(fn=cmd_search)
+    rp = sub.add_parser("report", help="what changed and what failed in the last sync")
+    rp.add_argument("--archive")
+    rp.set_defaults(fn=cmd_report)
     sv = sub.add_parser("serve", help="run the local web UI")
     sv.add_argument("--port", type=int, default=8765)
     sv.add_argument("--no-browser", action="store_true")
