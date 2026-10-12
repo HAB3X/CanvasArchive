@@ -53,4 +53,21 @@ struct MojibakeRepairTests {
         let s = "meet at the caf\u{00E9}"                           // one real é, zero tell-tales
         #expect(HTMLParsing.repairDoubleEncodedUTF8(s) == s)
     }
+
+    /// The form real Canvas content arrives in: bytes decoded as Windows-1252,
+    /// so U+201C becomes the three characters `â€œ` (with a real euro sign).
+    @Test("Repairs Windows-1252-mangled text (the € form), including undefined bytes")
+    func repairsWindows1252Form() {
+        let correct = "\u{201C}Hello\u{201D} \u{2014} caf\u{00E9}"
+        var mangled = ""
+        for byte in correct.utf8 {
+            if let s = String(data: Data([byte]), encoding: .windowsCP1252) {
+                mangled += s
+            } else {
+                mangled += String(UnicodeScalar(byte))     // undefined in cp1252 -> C1 control
+            }
+        }
+        #expect(mangled.contains("\u{20AC}"))
+        #expect(HTMLParsing.repairDoubleEncodedUTF8(mangled) == correct)
+    }
 }

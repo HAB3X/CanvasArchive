@@ -701,6 +701,27 @@ extension HTMLParsing {
     /// it as Latin-1 bytes and decode those bytes as UTF-8. Only keep the
     /// result if it strictly REDUCES the telltale count (so clean text, and
     /// text that isn't actually mojibake, is returned untouched). Idempotent.
+    /// Recover the bytes a mangled string was decoded from. Browsers (and
+    /// Canvas's own pipeline) decode as Windows-1252, where a byte like 0x80
+    /// becomes `€` — which Latin-1 cannot represent — while the five bytes
+    /// cp1252 leaves undefined (0x81, 0x8D, 0x8F, 0x90, 0x9D) surface as the
+    /// matching C1 control character. So: try cp1252 per character, fall back to
+    /// the code point itself when it is below 256, give up otherwise.
+    private static func originalBytes(of s: String) -> Data? {
+        var bytes = Data()
+        bytes.reserveCapacity(s.utf16.count)
+        for ch in s {
+            if let d = String(ch).data(using: .windowsCP1252), d.count == 1 {
+                bytes.append(d[0])
+            } else if ch.unicodeScalars.count == 1, let v = ch.unicodeScalars.first?.value, v < 256 {
+                bytes.append(UInt8(v))
+            } else {
+                return nil
+            }
+        }
+        return bytes
+    }
+
     public static func repairDoubleEncodedUTF8(_ s: String) -> String {
         var current = s
         // Double-double-encoding happens; allow up to two corrective passes,
@@ -708,8 +729,8 @@ extension HTMLParsing {
         for _ in 0..<2 {
             let before = mojibakeTelltaleCount(current)
             guard before >= 2 else { break }
-            guard let latin1 = current.data(using: .isoLatin1) else { return current }
-            guard let decoded = String(data: latin1, encoding: .utf8) else { return current }
+            guard let original = originalBytes(of: current) else { return current }
+            guard let decoded = String(data: original, encoding: .utf8) else { return current }
             let after = mojibakeTelltaleCount(decoded)
             guard after < before else { break }
             current = decoded

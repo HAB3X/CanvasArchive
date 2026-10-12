@@ -65,6 +65,10 @@ that is still a "keep a link" card to see what Canvas actually returns.
 
 ## Still open
 
+- *(fixed 2026-10-12)* `repairDoubleEncodedUTF8` only handled the Latin-1 form of
+  mojibake, not the common Windows-1252 `â€œ` form; both are repaired now. Text
+  in existing archives is only fixed on the next sync that re-localizes it.
+
 - **Studio video download is not verified end to end.** The parsing is tested
   against synthetic payloads only; no live Canvas was reachable in the pass that
   added the new endpoints. Run `studio-probe` on a real embed's media id and, if

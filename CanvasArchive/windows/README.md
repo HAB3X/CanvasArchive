@@ -22,8 +22,12 @@ with PyInstaller, and `sqlite3` ships FTS5.
 | `Networking/Keychain.swift` / `CanvasAuthentication.swift` | `credentials.py` | done (keyring) |
 | `canvasarchive-cli` | `cli.py` (`login`, `logout`, `courses`, `studio-probe`) | done |
 | *(Windows MAX_PATH)* | `fsutil.py` | done, tested |
+| `Storage/ArchiveLayout.swift` | `layout.py` | done, tested |
+| `Assets/CanvasAssetHosts.swift` | `asset_hosts.py` | done, tested |
+| `Sync/ContentHasher.swift` | `content_hasher.py` | done, tested |
+| `Assets/HTMLParsing.swift` | `html_scan.py` | done, tested (+ cp1252 mojibake repair) |
 | `Networking/CanvasDTOs.swift` | — | todo (plain dicts for now) |
-| `Assets/HTMLParsing.swift`, `CanvasReferenceResolver.swift`, `AssetPipeline.swift` | — | todo |
+| `Assets/CanvasReferenceResolver.swift`, `YouTubeAndMediaDetector.swift`, `AssetPipeline.swift` | — | todo |
 | `Models/*` (SwiftData) | — | todo (plain `sqlite3`) |
 | `Search/FTS5Index.swift` | — | todo (`sqlite3` FTS5) |
 | `Sync/IncrementalSyncEngine.swift` (2,600 lines) | — | todo |
