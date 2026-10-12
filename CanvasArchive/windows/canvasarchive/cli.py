@@ -114,6 +114,8 @@ def cmd_sync(args: argparse.Namespace) -> int:
         finally:
             svc.index.close()
             svc.store.close()
+    for w in summary.warnings:
+        print(f"warning: {w}", file=sys.stderr)
     print(f"updated {summary.items_updated} of {summary.items_discovered}, "
           f"{summary.bytes_downloaded} bytes, {len(summary.failures)} failure(s)")
     for f in summary.failures[:25]:

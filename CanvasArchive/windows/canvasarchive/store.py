@@ -71,6 +71,7 @@ class Store:
         self._db = sqlite3.connect(self.path, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
         self._lock = threading.RLock()
+        self._batching = False
         with self._lock:
             if self.path != ":memory:":
                 self._db.execute("PRAGMA journal_mode=WAL")
@@ -80,18 +81,27 @@ class Store:
                 self._db.execute("ALTER TABLE entries ADD COLUMN attachments TEXT")
             self._db.execute("INSERT OR IGNORE INTO meta(key,value) VALUES('schema_version', ?)",
                              (str(SCHEMA_VERSION),))
-            self._db.commit()
+            self._commit()
 
     def close(self) -> None:
         with self._lock:
+            self._db.commit()
             self._db.close()
+
+    def _commit(self) -> None:
+        if not self._batching:
+            self._db.commit()
+
+    def batch(self):
+        """Group many writes into one transaction (one fsync, not thousands)."""
+        return _Batch(self)
 
     # ------------------------------------------------------------- generic
     def execute(self, sql: str, params: Iterable[Any] = ()) -> list[sqlite3.Row]:
         with self._lock:
             cur = self._db.execute(sql, tuple(params))
             rows = cur.fetchall()
-            self._db.commit()
+            self._commit()
             return rows
 
     def transaction(self):
@@ -108,7 +118,7 @@ class Store:
                 ",".join("?" * len(cols)) + ") ON CONFLICT(canvas_id) DO UPDATE SET " +
                 ",".join(f"{c}=excluded.{c}" for c in cols),
                 [canvas_id, *vals])
-            self._db.commit()
+            self._commit()
 
     def courses(self) -> list[dict]:
         return [dict(r) for r in self.execute("SELECT * FROM courses ORDER BY name COLLATE NOCASE")]
@@ -137,7 +147,7 @@ class Store:
                     ",".join("?" * len(cols)) + ") ON CONFLICT(course_id,kind,key) DO UPDATE SET " +
                     ",".join(f"{c}=excluded.{c}" for c in cols),
                     [course_id, kind, key, *[values[c] for c in cols]])
-            self._db.commit()
+            self._commit()
 
     def record(self, course_id: int, kind: str, key: str) -> Optional[dict]:
         rows = self.execute("SELECT * FROM records WHERE course_id=? AND kind=? AND key=?",
@@ -173,7 +183,7 @@ class Store:
                 [(course_id, topic_id, e["canvas_id"], e.get("parent_id"), e.get("author"),
                   e.get("message_html"), e.get("created_at"), e.get("updated_at"),
                   e.get("depth", 0), json.dumps(e.get("attachments") or [])) for e in entries])
-            self._db.commit()
+            self._commit()
 
     def entries(self, course_id: int, topic_id: int) -> list[dict]:
         out = []
@@ -196,7 +206,7 @@ class Store:
                 ",".join("?" * len(present)) + ") ON CONFLICT(relative_path) DO UPDATE SET " +
                 ",".join(f"{c}=excluded.{c}" for c in present),
                 [relative_path, *[fields[c] for c in present]])
-            self._db.commit()
+            self._commit()
 
     def asset(self, relative_path: str) -> Optional[dict]:
         rows = self.execute("SELECT * FROM assets WHERE relative_path=?", (relative_path,))
@@ -220,7 +230,7 @@ class Store:
                  f.get("items_discovered", 0), f.get("items_updated", 0), f.get("bytes", 0),
                  f.get("requests", 0), 1 if f.get("cancelled") else 0,
                  json.dumps(f.get("failures", []))))
-            self._db.commit()
+            self._commit()
             return int(cur.lastrowid)
 
     def runs(self, limit: int = 20) -> list[dict]:
@@ -248,3 +258,23 @@ class _Tx:
 
     def __exit__(self, *exc: object) -> None:
         self.store._lock.release()
+
+
+class _Batch:
+    def __init__(self, store: Store) -> None:
+        self.store = store
+
+    def __enter__(self) -> Store:
+        self.store._lock.acquire()
+        self.store._batching = True
+        return self.store
+
+    def __exit__(self, exc_type, *rest) -> None:
+        try:
+            self.store._batching = False
+            if exc_type is None:
+                self.store._db.commit()
+            else:
+                self.store._db.rollback()
+        finally:
+            self.store._lock.release()

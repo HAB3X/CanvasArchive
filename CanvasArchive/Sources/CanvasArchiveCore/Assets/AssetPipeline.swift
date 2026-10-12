@@ -91,7 +91,9 @@ public actor AssetPipeline: AssetPipelining {
             guard let res = resolver.resolve(rawValue: value, tag: tag, attr: attr) else { return nil }
             if let ref = res.ref { box.add(ref) }
             guard let target = res.rewrittenTarget else { return nil }
-            return prefix + target
+            // The path on disk is literal; the link must be a valid URL, or a
+            // name containing '#', '%' or '?' (e.g. "Lecture #3.pdf") breaks.
+            return prefix + (target.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? target)
         }
 
         // -- Pass 2: media ---------------------------------------------------

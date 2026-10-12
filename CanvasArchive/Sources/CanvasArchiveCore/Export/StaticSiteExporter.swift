@@ -245,7 +245,7 @@ public struct StaticSiteExporter: Sendable {
         let cards = snapshot.courses
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
             .map { course -> String in
-                let href = esc("\(course.directoryRelativePath)/course.html")
+                let href = url("\(course.directoryRelativePath)/course.html")
                 let term = course.term.map { "<p class=\"muted\">\(esc($0))</p>" } ?? ""
                 let counts = "\(course.modules.count) modules · \(course.pages.count) pages · \(course.assignments.count) assignments"
                 return """
@@ -313,7 +313,7 @@ public struct StaticSiteExporter: Sendable {
 
         // Syllabus landing page (only if there is localized syllabus HTML).
         if let syllabusPath = course.syllabusRelativePath {
-            let link = rel(depth) + esc(syllabusPath)
+            let link = rel(depth) + url(syllabusPath)
             try write(
                 sectionPage(
                     course: course, snapshot: snapshot, depth: depth, active: "syllabus",
@@ -509,7 +509,7 @@ public struct StaticSiteExporter: Sendable {
 
         let inner: String
         if let path = item.relativePath, !path.isEmpty {
-            inner = "<a href=\"\(rel(depth))\(esc(path))\">\(esc(item.title))</a>"
+            inner = "<a href=\"\(rel(depth))\(url(path))\">\(esc(item.title))</a>"
         } else if let ext = item.externalURL, let safe = Self.safeExternalURL(ext) {
             inner = "<a href=\"\(esc(safe))\" rel=\"noopener noreferrer\">\(esc(item.title))</a> <span class=\"chip ext\">external</span>"
         } else {
@@ -532,7 +532,7 @@ public struct StaticSiteExporter: Sendable {
         let items = rows.map { row -> String in
             let sub = row.subtitle.isEmpty ? "" : "<span class=\"row-sub muted\">\(esc(row.subtitle))</span>"
             if let path = row.relativePath, !path.isEmpty {
-                return "<li><a href=\"\(rel(depth))\(esc(path))\">\(esc(row.title))</a>\(sub)</li>"
+                return "<li><a href=\"\(rel(depth))\(url(path))\">\(esc(row.title))</a>\(sub)</li>"
             }
             return "<li><span class=\"unlinked\">\(esc(row.title))</span> <span class=\"chip\">not saved</span>\(sub)</li>"
         }.joined(separator: "\n")
@@ -571,7 +571,7 @@ public struct StaticSiteExporter: Sendable {
                 let size = node.sizeBytes > 0 ? " <span class=\"row-sub muted\">\(byteSize(node.sizeBytes))</span>" : ""
                 let lock = node.locked ? " <span class=\"chip locked\">Locked</span>" : ""
                 if let path = node.relativePath, !path.isEmpty {
-                    return "<li class=\"file\"><a href=\"\(rel(depth))\(esc(path))\">\(esc(node.name))</a>\(size)\(lock)</li>"
+                    return "<li class=\"file\"><a href=\"\(rel(depth))\(url(path))\">\(esc(node.name))</a>\(size)\(lock)</li>"
                 }
                 return "<li class=\"file\"><span class=\"unlinked\">\(esc(node.name))</span> <span class=\"chip\">not downloaded</span>\(size)\(lock)</li>"
             }
@@ -652,6 +652,12 @@ public struct StaticSiteExporter: Sendable {
 
     private func byteSize(_ bytes: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+
+    /// A filesystem path as an attribute-safe URL: '#', '%', '?' and spaces are
+    /// percent-encoded so a name like "Lecture #3.pdf" links correctly.
+    private func url(_ path: String) -> String {
+        esc(path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? path)
     }
 
     /// HTML-escape text for both element content and double-quoted attributes.

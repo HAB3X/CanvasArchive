@@ -143,3 +143,47 @@ def test_viewing_state_does_not_create_the_archive(running, tmp_path):
     json.loads(get(url + "/api/search?q=x")[1])
     assert post(url + "/api/export", {}, app.csrf)[1].get("error")
     assert not (tmp_path / "arc").exists()
+
+
+def _synced(running):
+    app, url, fake = running
+    post(url + "/api/sync", {}, app.csrf)
+    for _ in range(300):
+        if not app.job.snapshot()["running"]:
+            break
+        threading.Event().wait(0.05)
+    return app, url, fake
+
+
+def test_search_snippets_cannot_inject_html(tmp_path, running):
+    app, url, fake = running
+    fake.pages["week-1"]["body"] = "<p>essay &lt;script&gt;alert(1)&lt;/script&gt; <img src=x onerror=alert(2)></p>"
+    fake.pages["week-1"]["updated_at"] = "2026-09-09T00:00:00Z"
+    _synced(running)
+    hits = json.loads(get(url + "/api/search?q=essay")[1])["hits"]
+    snippets = " ".join(h["snippet"] for h in hits)
+    assert "<script" not in snippets.lower() and "onerror" not in snippets.lower().replace("&", "")\
+        or "&lt;" in snippets
+    assert "<img" not in snippets
+    assert "<b>" in snippets          # our own highlight markers survive
+
+
+def test_archived_html_is_sandboxed_and_assets_are_cors_readable(running):
+    app, url, _ = _synced(running)
+    status, _, headers = get(url + "/archive/index.html")
+    assert status == 200
+    assert "sandbox" in headers["Content-Security-Policy"]
+    assert "allow-same-origin" not in headers["Content-Security-Policy"]
+    assert headers["Access-Control-Allow-Origin"] == "*"
+    status, _, headers = get(url + "/archive/assets/style.css")
+    assert status == 200 and "Content-Security-Policy" not in headers
+
+
+def test_bad_settings_values_do_not_crash(running):
+    app, url, _ = running
+    r = post(url + "/api/settings", {"max_video_height": "banana", "studio": "x",
+                                      "images": "nope", "download_youtube": 1}, app.csrf)
+    assert r[0] == 200
+    s = json.loads(get(url + "/api/state")[1])["settings"]
+    assert s["max_video_height"] == 720 and s["studio"] == "downloadWhenPermitted"
+    assert s["images"] == "localizeAll" and s["download_youtube"] is True

@@ -38,7 +38,7 @@ def test_localize_repoints_files_and_images_relative_to_html_dir(tmp_path):
             '<a href="https://example.com/x">ext</a></p>')
     idx = {5: FileNameHint("Slides.pdf", "course files/Week 1")}
     r = pipe.localize(html, 9, course / "pages", file_index=idx)
-    assert 'href="../files/Week 1/Slides.pdf"' in r.html
+    assert 'href="../files/Week%201/Slides.pdf"' in r.html
     assert 'src="../files/by-id/6"' in r.html
     assert 'href="../pages/intro.html"' in r.html
     assert 'href="https://example.com/x"' in r.html

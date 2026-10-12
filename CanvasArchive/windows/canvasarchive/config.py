@@ -48,7 +48,14 @@ class Settings:
         return MediaPreferences(
             youtube="downloadAndLocalize" if self.download_youtube else "embedLinkOnly",
             max_video_height=self.max_video_height, canvas_studio=self.studio,
-            images=ImageStrategy(self.images))
+            images=_image_strategy(self.images))
+
+
+def _image_strategy(value: str) -> ImageStrategy:
+    try:
+        return ImageStrategy(value)
+    except ValueError:
+        return ImageStrategy.LOCALIZE_ALL
 
 
 def settings_path() -> Path:

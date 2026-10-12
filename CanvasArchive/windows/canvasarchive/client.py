@@ -12,11 +12,12 @@ from __future__ import annotations
 
 import hashlib
 import os
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping
-from urllib.parse import urlencode, urljoin, urlparse
+from urllib.parse import urlencode, urljoin, urlparse, urlsplit
 
 import httpx
 
@@ -105,6 +106,8 @@ class CanvasClient:
         self.per_page = per_page
         self.max_retries = max_retries
         self._sleep = sleeper
+        self.request_count = 0
+        self._count_lock = threading.Lock()
         self._http = httpx.Client(transport=transport, timeout=timeout, follow_redirects=False)
 
     # -- lifecycle ---------------------------------------------------------
@@ -179,7 +182,13 @@ class CanvasClient:
             host = (urlparse(current).hostname or "").lower()
             if not is_canvas_origin(host, self.canvas_host):
                 send_auth = False
-            h = {"Accept": "application/json+canvas-string-ids, application/json", **headers}
+            # JSON negotiation only for API calls; a file download must not ask
+            # Canvas for JSON (it may answer with metadata instead of the bytes).
+            is_api = urlsplit(current).path.startswith("/api/") and stream_to is None
+            accept = "application/json+canvas-string-ids, application/json" if is_api else "*/*"
+            h = {"Accept": accept, **headers}
+            with self._count_lock:
+                self.request_count += 1
             if send_auth:
                 h["Authorization"] = f"Bearer {self._token()}"
             # Never pass a Cookie header to an off-origin hop.

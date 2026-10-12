@@ -43,7 +43,7 @@ def utc_timestamp(d: datetime) -> str:
 def escape(raw: str) -> str:
     s = raw.replace("\\", "\\\\")
     s = s.replace("\r\n", "\\n").replace("\n", "\\n").replace("\r", "\\n")
-    return s.replace(",", "\\,").replace(";", "\;")
+    return s.replace(",", "\\,").replace(";", "\\;")
 
 
 def fold(line: str, max_octets: int = 75) -> str:

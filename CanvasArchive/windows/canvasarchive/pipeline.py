@@ -16,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional, Union
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from . import html_scan as hs
 from . import math_inject, studio_sources
@@ -160,7 +160,11 @@ class AssetPipeline:
                 return None
             if res.ref:
                 add(res.ref)
-            return prefix + res.rewritten_target if res.rewritten_target else None
+            if not res.rewritten_target:
+                return None
+            # The path on disk is literal; the link must be a valid URL, or a
+            # name containing '#', '%' or '?' (e.g. "Lecture #3.pdf") breaks.
+            return prefix + quote(res.rewritten_target, safe="/")
 
         repointed = hs.rewrite_attributes(html, transform)
         after_media, outcomes = self._apply_media_policy(repointed, host, ctx.course_dir, prefix, media)
@@ -358,24 +362,28 @@ class AssetPipeline:
             ref.original_url if ref.original_url.startswith("http") else None)
         if not url:
             raise CanvasError(f"not fetchable: {ref.original_url}")
-        raw, headers = self.client.get_bytes(url)
-        data = normalized_text_data(raw, dest.suffix.lstrip("."), headers.get("content-type"))
-        tmp = dest.with_name(dest.name + ".part")
-        tmp.write_bytes(data)
-        tmp.replace(dest)
-        return Download(dest, len(data), hashlib.sha256(data).hexdigest(), headers.get("etag"))
+        # Streamed to disk (a remote <video> can be gigabytes); the token is only
+        # attached when the host is Canvas, by the client.
+        d = self.client.download(url, dest)
+        if self._normalize_text_file(dest):
+            data = dest.read_bytes()
+            return Download(dest, len(data), hashlib.sha256(data).hexdigest(), d.etag)
+        return d
 
     @staticmethod
-    def _normalize_text_file(path: Path) -> None:
+    def _normalize_text_file(path: Path) -> bool:
+        """Re-encode a caption/plain-text file to UTF-8 in place; True if changed."""
         if path.suffix.lstrip(".").lower() not in _TEXT_EXTENSIONS:
-            return
+            return False
         try:
             raw = path.read_bytes()
         except OSError:
-            return
+            return False
         fixed = normalized_text_data(raw, path.suffix.lstrip("."), None)
         if fixed != raw:
             path.write_bytes(fixed)
+            return True
+        return False
 
     # --------------------------------------------------------------- url helpers
     def _same_host(self, host: str) -> bool:

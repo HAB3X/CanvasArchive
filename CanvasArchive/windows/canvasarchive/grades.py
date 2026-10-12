@@ -200,6 +200,8 @@ def courses_needed(courses: list[CourseMark], target_wam: float,
 # ---------------------------------------------------------------------------
 def course_groups(store: Store, course_id: int) -> list[tuple[str, WeightedGroup, list[dict]]]:
     """Assignment groups for a course as (name, WeightedGroup, assignment rows)."""
+    settings = store.record(course_id, "courseSettings", "course")
+    weighted = bool(settings["extra"].get("apply_weights")) if settings else True
     groups = {r["canvas_id"]: r for r in store.records(course_id, "assignmentGroup")}
     buckets: dict[Optional[int], list[dict]] = {}
     for a in store.records(course_id, "assignment", include_orphans=False):
@@ -209,13 +211,16 @@ def course_groups(store: Store, course_id: int) -> list[tuple[str, WeightedGroup
         g = groups.get(gid)
         items = []
         for a in rows:
+            if a["extra"].get("omit_from_final_grade"):
+                continue                  # "Do not count this assignment towards the final grade"
             sub = a["extra"].get("submission") or {}
             score = sub.get("score")
             items.append(ScoredItem(a["extra"].get("points"),
                                     float(score) if score is not None else None,
                                     bool(sub.get("excused")), a.get("canvas_id")))
         out.append((g["title"] if g else "Assignments",
-                    WeightedGroup(float(g["extra"].get("weight") or 0) if g else 0.0, items), rows))
+                    WeightedGroup(float(g["extra"].get("weight") or 0) if (g and weighted) else 0.0,
+                                  items), rows))
     return sorted(out, key=lambda t: (groups.get(next(iter(
         [k for k, v in groups.items() if v["title"] == t[0]]), None), {}).get("position") or 0, t[0]))
 

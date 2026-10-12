@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import random
+import threading
 import time
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
@@ -65,27 +66,32 @@ class RateLimiter:
         self.remaining: float | None = None
         self.escalation = 0
         self._penalty_until: float | None = None
+        self._lock = threading.Lock()      # one limiter is shared by every worker thread
 
     def will_send(self) -> None:
         cfg = self.config
-        if self._penalty_until is not None:
-            until, self._penalty_until = self._penalty_until, None
-            delta = until - self._now()
-            if delta > 0:
-                self._sleep(min(delta, cfg.max_backoff))
-            return
-        if self.remaining is None:
-            return
-        if self.remaining <= cfg.critical_remaining:
-            self._sleep(cfg.max_proactive_delay)
-        elif self.remaining < cfg.low_remaining:
-            span = max(1.0, cfg.low_remaining - cfg.critical_remaining)
-            fraction = max(0.0, min(1.0, (cfg.low_remaining - self.remaining) / span))
-            delay = fraction * cfg.max_proactive_delay
-            if delay > 0.001:
-                self._sleep(delay)
+        with self._lock:            # decide under the lock, sleep outside it
+            delay = 0.0
+            if self._penalty_until is not None:
+                until, self._penalty_until = self._penalty_until, None
+                delay = min(max(0.0, until - self._now()), cfg.max_backoff)
+            elif self.remaining is not None:
+                if self.remaining <= cfg.critical_remaining:
+                    delay = cfg.max_proactive_delay
+                elif self.remaining < cfg.low_remaining:
+                    span = max(1.0, cfg.low_remaining - cfg.critical_remaining)
+                    fraction = max(0.0, min(1.0, (cfg.low_remaining - self.remaining) / span))
+                    delay = fraction * cfg.max_proactive_delay
+                    if delay <= 0.001:
+                        delay = 0.0
+        if delay > 0:
+            self._sleep(delay)
 
     def observe(self, status: int, headers: Mapping[str, str], body: bytes | None = None) -> None:
+        with self._lock:
+            self._observe(status, headers, body)
+
+    def _observe(self, status: int, headers: Mapping[str, str], body: bytes | None) -> None:
         h = {k.lower(): v for k, v in headers.items()}
         raw = h.get("x-rate-limit-remaining")
         if raw is not None:
@@ -106,6 +112,10 @@ class RateLimiter:
             self.escalation = 0
 
     def register_retryable_failure(self, attempt: int, retry_after: float | None = None) -> None:
+        with self._lock:
+            self._register(attempt, retry_after)
+
+    def _register(self, attempt: int, retry_after: float | None) -> None:
         self.escalation = max(self.escalation, attempt)
         base = retry_after if retry_after is not None else self._backoff(attempt)
         if retry_after is None:

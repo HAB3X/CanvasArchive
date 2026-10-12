@@ -8,6 +8,7 @@ read it back.
 
 from __future__ import annotations
 
+import html as _html
 import json
 import mimetypes
 import secrets
@@ -92,7 +93,7 @@ async function refresh() {
   $("sStudio").checked = s.settings.studio === "downloadWhenPermitted";
   if (document.activeElement !== $("sHeight")) $("sHeight").value = s.settings.max_video_height;
   $("courses").innerHTML = s.courses.map(c => `<div class="card">
-    <h2><a href="/archive/${esc(c.directory)}/course.html" target="_blank">${esc(c.name)}</a></h2>
+    <h2><a href="/archive/${encodeURI(c.directory)}/course.html" target="_blank">${esc(c.name)}</a></h2>
     <p class="code">${esc(c.code)}</p>
     <p class="muted small">${c.last_synced_at ? "synced " + esc(c.last_synced_at) : "not synced"}</p>
     <button data-sync="${c.canvas_id}">Sync this course</button></div>`).join("")
@@ -137,7 +138,7 @@ let t;
 $("q").oninput = () => { clearTimeout(t); t = setTimeout(async () => {
   const q = $("q").value.trim(); if (!q) { $("hits").innerHTML = ""; return; }
   const r = await api("/api/search?q=" + encodeURIComponent(q));
-  $("hits").innerHTML = r.hits.map(h => `<li class="hit"><a href="/archive/${esc(h.path)}" target="_blank">${esc(h.title)}</a>
+  $("hits").innerHTML = r.hits.map(h => `<li class="hit"><a href="/archive/${encodeURI(h.path).replace(/#/g, '%23').replace(/\?/g, '%3F')}" target="_blank">${esc(h.title)}</a>
     <span class="chip">${esc(h.kind)}</span><span class="row-sub muted">${h.snippet}</span></li>`).join("")
     || '<li class="muted">No results.</li>'; }, 250); };
 refresh().then(() => { if (busy) poll(); });
@@ -214,12 +215,19 @@ class App:
         return {"ok": True}
 
     def update_settings(self, data: dict) -> dict:
-        for key in ("download_youtube", "studio", "max_video_height", "images", "ytdlp_path"):
-            if key in data:
-                setattr(self.settings, key, data[key])
-        if self.settings.studio not in ("downloadWhenPermitted", "embedOnly"):
-            self.settings.studio = "downloadWhenPermitted"
-        self.settings.max_video_height = max(144, min(4320, int(self.settings.max_video_height or 720)))
+        if "download_youtube" in data:
+            self.settings.download_youtube = bool(data["download_youtube"])
+        if data.get("studio") in ("downloadWhenPermitted", "embedOnly"):
+            self.settings.studio = data["studio"]
+        if data.get("images") in ("localizeAll", "localizeCanvasAndKnownCDNs", "keepRemote"):
+            self.settings.images = data["images"]
+        if "ytdlp_path" in data:
+            self.settings.ytdlp_path = str(data["ytdlp_path"])[:1024]
+        if "max_video_height" in data:
+            try:
+                self.settings.max_video_height = max(144, min(4320, int(data["max_video_height"])))
+            except (TypeError, ValueError):
+                pass
         save_settings(self.settings)
         return {"ok": True}
 
@@ -307,7 +315,14 @@ class App:
             return {"hits": []}
         layout, store, index = open_archive(self.settings)
         try:
-            return {"hits": [h.__dict__ for h in index.search(q, 30)]}
+            hits = []
+            for h in index.search(q, 30, mark=("\x01", "\x02")):
+                d = dict(h.__dict__)
+                # indexed text is untrusted (instructors/students wrote it): escape
+                # everything, then re-introduce only our own <b> markers
+                d["snippet"] = (_html.escape(h.snippet).replace("\x01", "<b>").replace("\x02", "</b>"))
+                hits.append(d)
+            return {"hits": hits}
         finally:
             index.close()
             store.close()
@@ -334,11 +349,14 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _send_bytes(self, body: bytes, ctype: str, status: int = 200) -> None:
+    def _send_bytes(self, body: bytes, ctype: str, status: int = 200,
+                    extra: Optional[dict] = None) -> None:
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("X-Content-Type-Options", "nosniff")
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
 
@@ -380,7 +398,14 @@ class Handler(BaseHTTPRequestHandler):
         ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
         if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
             ctype += "; charset=utf-8"
-        self._send_bytes(target.read_bytes(), ctype)
+        # Archived pages are somebody else's HTML and may carry scripts. Sandbox
+        # them into an opaque origin so they cannot reach this app's API (which
+        # shares the origin); fonts/CSS still load because we allow CORS reads.
+        extra = {"Access-Control-Allow-Origin": "*"}
+        if ctype.startswith("text/html"):
+            extra["Content-Security-Policy"] = ("sandbox allow-scripts allow-popups "
+                                                "allow-forms allow-downloads")
+        self._send_bytes(target.read_bytes(), ctype, extra=extra)
 
     # ------------------------------------------------------------- POST
     def do_POST(self) -> None:   # noqa: N802

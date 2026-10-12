@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from html import escape as _escape
+from urllib.parse import quote
 from pathlib import Path
 from typing import Optional
 
@@ -37,9 +38,15 @@ def _rel(depth: int) -> str:
     return "../" * max(0, depth)
 
 
+def _u(path: str) -> str:
+    """A filesystem path as an attribute-safe URL ('#', '%', '?', spaces encoded)."""
+    return esc(quote(path, safe="/"))
+
+
 def _date(value: Optional[str]) -> str:
     d = parse_iso(value)
-    return d.strftime("%d %b %Y, %H:%M") if d else ""
+    # Canvas timestamps are UTC; show them in the viewer's own time zone.
+    return d.astimezone().strftime("%d %b %Y, %H:%M") if d else ""
 
 
 def _byte_size(n: int) -> str:
@@ -112,7 +119,7 @@ class StaticSiteExporter:
             n_mod = len(self.store.records(c["canvas_id"], "module", include_orphans=False))
             n_pg = len(self.store.records(c["canvas_id"], "page", include_orphans=False))
             n_as = len(self.store.records(c["canvas_id"], "assignment", include_orphans=False))
-            href = esc(f"{c['directory']}/course.html")
+            href = _u(f"{c['directory']}/course.html")
             term = f'<p class="muted">{esc(c["term"])}</p>' if c.get("term") else ""
             cards.append(
                 f'<a class="card" href="{href}">\n  <h2>{esc(c["name"])}</h2>\n'
@@ -147,7 +154,7 @@ class StaticSiteExporter:
         out.append(self._write(course_dir / "course.html", _document(c["name"], depth, body, stamp)))
 
         if has_syllabus:
-            link = _rel(depth) + esc(syllabus["local_path"])
+            link = _rel(depth) + _u(syllabus["local_path"])
             page("syllabus", "Syllabus",
                  f'<p><a class="open" href="{link}">Open the syllabus</a></p>', "syllabus.html")
 
@@ -264,7 +271,7 @@ class StaticSiteExporter:
         chip = f'<span class="chip kind">{esc(_KIND_LABELS.get(kind, kind))}</span>'
         ext = safe_external_url(e.get("external_url") or "")
         if i.get("local_path"):
-            inner = f'<a href="{_rel(depth)}{esc(i["local_path"])}">{esc(i["title"])}</a>'
+            inner = f'<a href="{_rel(depth)}{_u(i["local_path"])}">{esc(i["title"])}</a>'
         elif ext:
             inner = (f'<a href="{esc(ext)}" rel="noopener noreferrer">{esc(i["title"])}</a> '
                      '<span class="chip ext">external</span>')
@@ -281,7 +288,7 @@ class StaticSiteExporter:
         for title, sub, path in rows:
             s = f'<span class="row-sub muted">{esc(sub)}</span>' if sub else ""
             if path:
-                out.append(f'<li><a href="{_rel(depth)}{esc(path)}">{esc(title)}</a>{s}</li>')
+                out.append(f'<li><a href="{_rel(depth)}{_u(path)}">{esc(title)}</a>{s}</li>')
             else:
                 out.append(f'<li><span class="unlinked">{esc(title)}</span> '
                            f'<span class="chip">not saved</span>{s}</li>')
@@ -352,7 +359,7 @@ class StaticSiteExporter:
             path = f.get("local_path")
             on_disk = path and (self.layout.root / path).is_file()
             if on_disk:
-                out.append(f'<li class="file"><a href="{_rel(depth)}{esc(path)}">{esc(f["title"])}</a>'
+                out.append(f'<li class="file"><a href="{_rel(depth)}{_u(path)}">{esc(f["title"])}</a>'
                            f"{size}{lock}</li>")
             else:
                 out.append(f'<li class="file"><span class="unlinked">{esc(f["title"])}</span> '

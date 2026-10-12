@@ -134,6 +134,14 @@ class ArchiveLayout:
             sub.mkdir(parents=True, exist_ok=True)
         return d
 
+    def ensure_course_directories_at(self, d: Path) -> Path:
+        for sub in (
+            d, self.files_dir(d), self.pages_dir(d), self.media_dir(d),
+            self.media_shortcuts_dir(d), *(self.html_dir(d, s) for s in SECTIONS),
+        ):
+            sub.mkdir(parents=True, exist_ok=True)
+        return d
+
     # vendor payload
     def install_vendor_assets(self, source: Path) -> None:
         """Copy the bundled vendor/ payload once; a digest of VENDOR.md is the marker."""

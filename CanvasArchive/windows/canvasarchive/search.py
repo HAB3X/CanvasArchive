@@ -68,14 +68,15 @@ class SearchIndex:
         with self._lock:
             return self._db.execute("SELECT count(*) FROM docs").fetchone()[0]
 
-    def search(self, query: str, limit: int = 25, course_id: Optional[int] = None) -> list[SearchHit]:
+    def search(self, query: str, limit: int = 25, course_id: Optional[int] = None,
+               mark: tuple[str, str] = ("<b>", "</b>")) -> list[SearchHit]:
         q = _fts_query(query)
         if not q:
             return []
         sql = ("SELECT course_id, kind, key, title, path, "
-               "snippet(docs, 1, '<b>', '</b>', '…', 12), bm25(docs, 5.0, 1.0) "
+               "snippet(docs, 1, ?, ?, '…', 12), bm25(docs, 5.0, 1.0) "
                "FROM docs WHERE docs MATCH ?")
-        params: list = [q]
+        params: list = [mark[0], mark[1], q]
         if course_id is not None:
             sql += " AND course_id = ?"
             params.append(course_id)

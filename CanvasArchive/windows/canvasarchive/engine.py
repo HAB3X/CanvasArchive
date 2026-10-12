@@ -16,6 +16,7 @@ import os
 import re
 import shutil
 import threading
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -128,6 +129,7 @@ class RunSummary:
     request_count: int = 0
     cancelled: bool = False
     failures: list[dict] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
 
 
 class FailureLedger:
@@ -164,6 +166,11 @@ def superseded_relative_path(live: str, revision: int) -> str:
     p = Path(live)
     name = f"{p.stem}.r{revision}{p.suffix}"
     return str(p.with_name(name)).replace("\\", "/")
+
+
+def _dicts(value: Any) -> list[dict]:
+    """The dict entries of a list Canvas sent; anything else (null, junk) is dropped."""
+    return [x for x in value if isinstance(x, dict)] if isinstance(value, list) else []
 
 
 def _attachments(raw: Any) -> list[dict]:
@@ -270,6 +277,7 @@ class CourseGraph:
     updated_at: Optional[str] = None
     syllabus_body: Optional[str] = None
     image_url: Optional[str] = None
+    apply_weights: bool = True
     tabs: list[dict] = field(default_factory=list)
     modules: list[dict] = field(default_factory=list)
     pages: list[dict] = field(default_factory=list)
@@ -303,19 +311,20 @@ def _submission_dict(s: Optional[dict]) -> Optional[dict]:
         "attachments": [
             {"id": _int(a.get("id")), "name": a.get("display_name") or a.get("filename"),
              "url": a.get("url"), "size": a.get("size"), "mime": a.get("content-type")}
-            for a in (s.get("attachments") or [])],
+            for a in _dicts(s.get("attachments"))],
         "comments": [
             {"author": c.get("author_name"), "comment": c.get("comment"),
-             "created_at": c.get("created_at")} for c in (s.get("submission_comments") or [])],
+             "created_at": c.get("created_at")} for c in _dicts(s.get("submission_comments"))],
     }
 
 
 def _rubric(a: dict, assessment_source: Optional[dict]) -> list[dict]:
     out = []
-    assessment = (assessment_source or {}).get("rubric_assessment") or {}
-    for idx, crit in enumerate(a.get("rubric") or []):
+    assessment = (assessment_source or {}).get("rubric_assessment")
+    assessment = assessment if isinstance(assessment, dict) else {}
+    for idx, crit in enumerate(_dicts(a.get("rubric"))):
         cid = str(crit.get("id"))
-        scored = assessment.get(cid) or {}
+        scored = assessment.get(cid) if isinstance(assessment.get(cid), dict) else {}
         out.append({"id": cid, "description": crit.get("description") or "",
                     "long_description": crit.get("long_description"),
                     "points": crit.get("points") or 0, "earned_points": scored.get("points"),
@@ -356,6 +365,14 @@ class SyncEngine:
         except Exception as e:   # noqa: BLE001 - one bad record must not stop the course
             ledger.record(kind, key, phase, e)
         return None
+
+    @contextmanager
+    def _section(self, ledger: FailureLedger, kind: str, key: str):
+        """A malformed payload in one part of a course loses that part only."""
+        try:
+            yield
+        except Exception as e:   # noqa: BLE001
+            ledger.record(kind, key, "fetchingMetadata", e)
 
     def _guard_optional(self, kind: str, key: str, phase: str, ledger: FailureLedger,
                         fn: Callable[[], Any]):
@@ -404,197 +421,208 @@ class SyncEngine:
             g.updated_at = course.get("updated_at")
             g.syllabus_body = course.get("syllabus_body")
             g.image_url = course.get("image_download_url")
+            g.apply_weights = bool(course.get("apply_assignment_group_weights", True))
 
-        tabs = self._guard("courseTab", key, "fetchingMetadata", ledger,
-                           lambda: self._list(f"courses/{course_id}/tabs"))
-        for t in tabs or []:
-            g.tabs.append({"id": str(t.get("id")), "label": t.get("label") or str(t.get("id")),
-                           "position": t.get("position") or 0, "hidden": bool(t.get("hidden")),
-                           "unused": (t.get("visibility") or "") == "none",
-                           "url": t.get("url") or t.get("full_url")})
+        with self._section(ledger, "courseTab", key):
+            tabs = self._guard("courseTab", key, "fetchingMetadata", ledger,
+                               lambda: self._list(f"courses/{course_id}/tabs"))
+            for t in _dicts(tabs):
+                g.tabs.append({"id": str(t.get("id")), "label": t.get("label") or str(t.get("id")),
+                               "position": t.get("position") or 0, "hidden": bool(t.get("hidden")),
+                               "unused": (t.get("visibility") or "") == "none",
+                               "url": t.get("url") or t.get("full_url")})
 
-        # modules + items
-        mods = self._guard("module", key, "fetchingMetadata", ledger, lambda: self._list(
-            f"courses/{course_id}/modules", {"include[]": ["content_details"]}))
-        for m in mods or []:
-            if cancel.is_cancelled:
-                break
-            mid = _int(m.get("id"))
-            items = self._guard("moduleItem", str(mid), "fetchingMetadata", ledger, lambda: self._list(
-                f"courses/{course_id}/modules/{mid}/items", {"include[]": ["content_details"]})) or []
-            g.modules.append({
-                "id": mid, "name": m.get("name") or "", "position": m.get("position") or 0,
-                "unlock_at": m.get("unlock_at"),
-                "require_sequential_progress": bool(m.get("require_sequential_progress")),
-                "published": m.get("published", True), "state": m.get("state"),
-                "updated_at": m.get("updated_at"),
-                "hash": signature([m.get("name"), str(m.get("position") or 0), m.get("state"),
-                                   m.get("unlock_at")]),
-                "items": [{
-                    "id": _int(it.get("id")), "title": it.get("title") or "",
-                    "position": it.get("position") or 0, "indent": it.get("indent") or 0,
-                    "type": it.get("type") or "", "content_id": _int(it.get("content_id")),
-                    "page_url": it.get("page_url"), "external_url": it.get("external_url"),
-                    "html_url": it.get("html_url"),
-                    "completion_requirement": (it.get("completion_requirement") or {}).get("type"),
-                    "completed": bool((it.get("completion_requirement") or {}).get("completed")),
-                    "updated_at": it.get("updated_at"),
-                    "hash": signature([it.get("title"), it.get("type"), it.get("page_url"),
-                                       it.get("external_url"),
-                                       (it.get("completion_requirement") or {}).get("type")]),
-                    "locked": bool((it.get("content_details") or {}).get("locked_for_user")),
-                    "unlock_at": (it.get("content_details") or {}).get("unlock_at"),
-                    "lock_at": (it.get("content_details") or {}).get("lock_at"),
-                    "lock_explanation": (it.get("content_details") or {}).get("lock_explanation"),
-                } for it in items]})
+        with self._section(ledger, "module", key):
+            # modules + items
+            mods = self._guard("module", key, "fetchingMetadata", ledger, lambda: self._list(
+                f"courses/{course_id}/modules", {"include[]": ["content_details"]}))
+            for m in _dicts(mods):
+                if cancel.is_cancelled:
+                    break
+                mid = _int(m.get("id"))
+                items = _dicts(self._guard("moduleItem", str(mid), "fetchingMetadata", ledger,
+                                           lambda: self._list(f"courses/{course_id}/modules/{mid}/items",
+                                                              {"include[]": ["content_details"]})))
+                g.modules.append({
+                    "id": mid, "name": m.get("name") or "", "position": m.get("position") or 0,
+                    "unlock_at": m.get("unlock_at"),
+                    "require_sequential_progress": bool(m.get("require_sequential_progress")),
+                    "published": m.get("published", True), "state": m.get("state"),
+                    "updated_at": m.get("updated_at"),
+                    "hash": signature([m.get("name"), str(m.get("position") or 0), m.get("state"),
+                                       m.get("unlock_at")]),
+                    "items": [{
+                        "id": _int(it.get("id")), "title": it.get("title") or "",
+                        "position": it.get("position") or 0, "indent": it.get("indent") or 0,
+                        "type": it.get("type") or "", "content_id": _int(it.get("content_id")),
+                        "page_url": it.get("page_url"), "external_url": it.get("external_url"),
+                        "html_url": it.get("html_url"),
+                        "completion_requirement": (it.get("completion_requirement") or {}).get("type"),
+                        "completed": bool((it.get("completion_requirement") or {}).get("completed")),
+                        "updated_at": it.get("updated_at"),
+                        "hash": signature([it.get("title"), it.get("type"), it.get("page_url"),
+                                           it.get("external_url"),
+                                           (it.get("completion_requirement") or {}).get("type")]),
+                        "locked": bool((it.get("content_details") or {}).get("locked_for_user")),
+                        "unlock_at": (it.get("content_details") or {}).get("unlock_at"),
+                        "lock_at": (it.get("content_details") or {}).get("lock_at"),
+                        "lock_explanation": (it.get("content_details") or {}).get("lock_explanation"),
+                    } for it in items]})
 
-        # pages (+ a disabled-index fallback via module links)
-        listing = self._guard("page", key, "fetchingMetadata", ledger,
-                              lambda: self._list(f"courses/{course_id}/pages")) or []
-        for p in listing:
-            if cancel.is_cancelled:
-                break
-            slug = p.get("url")
-            body = None
-            if with_page_bodies:
+        with self._section(ledger, "page", key):
+            # pages (+ a disabled-index fallback via module links)
+            listing = self._guard("page", key, "fetchingMetadata", ledger,
+                                  lambda: self._list(f"courses/{course_id}/pages")) or []
+            for p in _dicts(listing):
+                if cancel.is_cancelled:
+                    break
+                slug = p.get("url")
+                body = None
+                if with_page_bodies:
+                    full = self._guard("page", slug, "fetchingMetadata", ledger,
+                                       lambda: self.client.get_json(f"courses/{course_id}/pages/{slug}"))
+                    body = full.get("body") if isinstance(full, dict) else p.get("body")
+                g.pages.append(self._page_dict(p, body))
+            seen_slugs = {p["slug"] for p in g.pages}
+            linked = sorted({it["page_url"] for m in g.modules for it in m["items"]
+                             if it.get("page_url")} - seen_slugs)
+            for slug in linked:
+                if cancel.is_cancelled:
+                    break
                 full = self._guard("page", slug, "fetchingMetadata", ledger,
                                    lambda: self.client.get_json(f"courses/{course_id}/pages/{slug}"))
-                body = full.get("body") if isinstance(full, dict) else p.get("body")
-            g.pages.append(self._page_dict(p, body))
-        seen_slugs = {p["slug"] for p in g.pages}
-        linked = sorted({it["page_url"] for m in g.modules for it in m["items"]
-                         if it.get("page_url")} - seen_slugs)
-        for slug in linked:
-            if cancel.is_cancelled:
-                break
-            full = self._guard("page", slug, "fetchingMetadata", ledger,
-                               lambda: self.client.get_json(f"courses/{course_id}/pages/{slug}"))
-            if isinstance(full, dict):
-                g.pages.append(self._page_dict(full, full.get("body") if with_page_bodies else None))
+                if isinstance(full, dict):
+                    g.pages.append(self._page_dict(full, full.get("body") if with_page_bodies else None))
 
-        # assignments (+ own submission, rubric)
-        alist = self._guard("assignment", key, "fetchingMetadata", ledger, lambda: self._list(
-            f"courses/{course_id}/assignments",
-            {"include[]": ["submission", "all_dates", "rubric_assessment", "submission_comments"]}))
-        for a in alist or []:
-            if cancel.is_cancelled:
-                break
-            aid = _int(a.get("id"))
-            sub = a.get("submission")
-            if not sub and (a.get("submission_types") or []):
-                fetched = self._guard("submission", str(aid), "fetchingMetadata", ledger,
-                                      lambda: self.client.get_json(
-                                          f"courses/{course_id}/assignments/{aid}/submissions/self",
-                                          {"include[]": ["submission_comments", "rubric_assessment"]}))
-                if isinstance(fetched, dict):
-                    sub = fetched
-            rubric = _rubric(a, sub)
-            all_dates = a.get("all_dates") or []
-            base = next((d for d in all_dates if d.get("base")), {})
-            dues = [d.get("due_at") for d in all_dates if d.get("due_at")]
-            locks = [d.get("lock_at") for d in all_dates if d.get("lock_at")]
-            g.assignments.append({
-                "id": aid, "name": a.get("name") or "", "description": a.get("description"),
-                "updated_at": a.get("updated_at"),
-                "due_at": a.get("due_at") or base.get("due_at") or (min(dues) if dues else None),
-                "lock_at": a.get("lock_at") or base.get("lock_at") or (min(locks) if locks else None),
-                "unlock_at": a.get("unlock_at"), "points": a.get("points_possible"),
-                "submission_types": a.get("submission_types") or [], "html_url": a.get("html_url"),
-                "locked": bool(a.get("locked_for_user")), "lock_explanation": a.get("lock_explanation"),
-                "submission": _submission_dict(sub), "rubric": rubric,
-                "group_id": _int(a.get("assignment_group_id")),
-            })
+        with self._section(ledger, "assignment", key):
+            # assignments (+ own submission, rubric)
+            alist = self._guard("assignment", key, "fetchingMetadata", ledger, lambda: self._list(
+                f"courses/{course_id}/assignments",
+                {"include[]": ["submission", "all_dates", "rubric_assessment", "submission_comments"]}))
+            for a in _dicts(alist):
+                if cancel.is_cancelled:
+                    break
+                aid = _int(a.get("id"))
+                sub = a.get("submission")
+                if not sub and (a.get("submission_types") or []):
+                    fetched = self._guard("submission", str(aid), "fetchingMetadata", ledger,
+                                          lambda: self.client.get_json(
+                                              f"courses/{course_id}/assignments/{aid}/submissions/self",
+                                              {"include[]": ["submission_comments", "rubric_assessment"]}))
+                    if isinstance(fetched, dict):
+                        sub = fetched
+                rubric = _rubric(a, sub)
+                all_dates = _dicts(a.get("all_dates"))
+                base = next((d for d in all_dates if d.get("base")), {})
+                dues = [d.get("due_at") for d in all_dates if d.get("due_at")]
+                locks = [d.get("lock_at") for d in all_dates if d.get("lock_at")]
+                g.assignments.append({
+                    "id": aid, "name": a.get("name") or "", "description": a.get("description"),
+                    "updated_at": a.get("updated_at"),
+                    "due_at": a.get("due_at") or base.get("due_at") or (min(dues) if dues else None),
+                    "lock_at": a.get("lock_at") or base.get("lock_at") or (min(locks) if locks else None),
+                    "unlock_at": a.get("unlock_at"), "points": a.get("points_possible"),
+                    "submission_types": a.get("submission_types") or [], "html_url": a.get("html_url"),
+                    "locked": bool(a.get("locked_for_user")), "lock_explanation": a.get("lock_explanation"),
+                    "submission": _submission_dict(sub), "rubric": rubric,
+                    "group_id": _int(a.get("assignment_group_id")),
+                    "omit": bool(a.get("omit_from_final_grade")),
+                })
 
-        groups = self._guard("assignmentGroup", key, "fetchingMetadata", ledger,
-                             lambda: self._list(f"courses/{course_id}/assignment_groups"))
-        for gr in groups or []:
-            g.assignment_groups.append({"id": _int(gr.get("id")), "name": gr.get("name") or "",
-                                        "weight": gr.get("group_weight") or 0,
-                                        "position": gr.get("position") or 0})
+        with self._section(ledger, "assignmentGroup", key):
+            groups = self._guard("assignmentGroup", key, "fetchingMetadata", ledger,
+                                 lambda: self._list(f"courses/{course_id}/assignment_groups"))
+            for gr in _dicts(groups):
+                g.assignment_groups.append({"id": _int(gr.get("id")), "name": gr.get("name") or "",
+                                            "weight": gr.get("group_weight") or 0,
+                                            "position": gr.get("position") or 0})
 
-        # quizzes (classic). Details need the questions endpoint, which is often
-        # closed to students, so fall back to the attempt's own question list.
-        qlist = self._guard_optional("quiz", key, "fetchingMetadata", ledger,
-                                    lambda: self._list(f"courses/{course_id}/quizzes"))
-        for q in qlist or []:
-            if cancel.is_cancelled:
-                break
-            qid = _int(q.get("id"))
-            d = {"id": qid, "title": q.get("title") or "", "description": q.get("description"),
-                 "quiz_type": q.get("quiz_type"), "due_at": q.get("due_at"),
-                 "lock_at": q.get("lock_at"), "unlock_at": q.get("unlock_at"),
-                 "points": q.get("points_possible"), "question_count": q.get("question_count"),
-                 "time_limit": q.get("time_limit"), "allowed_attempts": q.get("allowed_attempts"),
-                 "locked": bool(q.get("locked_for_user")), "lock_explanation": q.get("lock_explanation"),
-                 "html_url": q.get("html_url"), "published": q.get("published", True),
-                 "updated_at": q.get("updated_at"), "attempts": [], "questions": [],
-                 "questions_unavailable": False}
-            if with_page_bodies:
-                subs = self._silent(lambda: self.client.get_json(
-                    f"courses/{course_id}/quizzes/{qid}/submissions"))
-                attempts = (subs or {}).get("quiz_submissions") if isinstance(subs, dict) else None
-                d["attempts"] = [{k: a.get(k) for k in ("id", "attempt", "score", "kept_score",
-                                                        "started_at", "finished_at", "time_spent",
-                                                        "workflow_state", "quiz_points_possible")}
-                                 for a in (attempts or [])]
-                raw_q = self._silent(lambda: self._list(f"courses/{course_id}/quizzes/{qid}/questions"))
-                if not raw_q and d["attempts"]:
-                    last = max(d["attempts"], key=lambda a: a.get("attempt") or 0)
-                    sq = self._silent(lambda: self.client.get_json(
-                        f"quiz_submissions/{last['id']}/questions"))
-                    raw_q = (sq or {}).get("quiz_submission_questions") if isinstance(sq, dict) else None
-                for n, rq in enumerate(raw_q or []):
-                    d["questions"].append({
-                        "id": _int(rq.get("id")), "name": rq.get("question_name") or f"Question {n + 1}",
-                        "text": rq.get("question_text"), "type": rq.get("question_type"),
-                        "points": rq.get("points_possible"), "position": rq.get("position") or n,
-                        "answers": [{"text": a.get("text"), "html": a.get("html"),
-                                     "correct": bool(a.get("weight") and a.get("weight") > 0)}
-                                    for a in (rq.get("answers") or []) if isinstance(a, dict)],
-                        "answer": rq.get("answer")})
-                d["questions_unavailable"] = not d["questions"]
-            g.quizzes.append(d)
+        with self._section(ledger, "quiz", key):
+            # quizzes (classic). Details need the questions endpoint, which is often
+            # closed to students, so fall back to the attempt's own question list.
+            qlist = self._guard_optional("quiz", key, "fetchingMetadata", ledger,
+                                        lambda: self._list(f"courses/{course_id}/quizzes"))
+            for q in _dicts(qlist):
+                if cancel.is_cancelled:
+                    break
+                qid = _int(q.get("id"))
+                d = {"id": qid, "title": q.get("title") or "", "description": q.get("description"),
+                     "quiz_type": q.get("quiz_type"), "due_at": q.get("due_at"),
+                     "lock_at": q.get("lock_at"), "unlock_at": q.get("unlock_at"),
+                     "points": q.get("points_possible"), "question_count": q.get("question_count"),
+                     "time_limit": q.get("time_limit"), "allowed_attempts": q.get("allowed_attempts"),
+                     "locked": bool(q.get("locked_for_user")), "lock_explanation": q.get("lock_explanation"),
+                     "html_url": q.get("html_url"), "published": q.get("published", True),
+                     "updated_at": q.get("updated_at"), "attempts": [], "questions": [],
+                     "questions_unavailable": False}
+                if with_page_bodies:
+                    subs = self._silent(lambda: self.client.get_json(
+                        f"courses/{course_id}/quizzes/{qid}/submissions"))
+                    attempts = (subs or {}).get("quiz_submissions") if isinstance(subs, dict) else None
+                    d["attempts"] = [{k: a.get(k) for k in ("id", "attempt", "score", "kept_score",
+                                                            "started_at", "finished_at", "time_spent",
+                                                            "workflow_state", "quiz_points_possible")}
+                                     for a in (attempts or [])]
+                    raw_q = self._silent(lambda: self._list(f"courses/{course_id}/quizzes/{qid}/questions"))
+                    if not raw_q and d["attempts"]:
+                        last = max(d["attempts"], key=lambda a: a.get("attempt") or 0)
+                        sq = self._silent(lambda: self.client.get_json(
+                            f"quiz_submissions/{last['id']}/questions"))
+                        raw_q = (sq or {}).get("quiz_submission_questions") if isinstance(sq, dict) else None
+                    for n, rq in enumerate(raw_q or []):
+                        d["questions"].append({
+                            "id": _int(rq.get("id")), "name": rq.get("question_name") or f"Question {n + 1}",
+                            "text": rq.get("question_text"), "type": rq.get("question_type"),
+                            "points": rq.get("points_possible"), "position": rq.get("position") or n,
+                            "answers": [{"text": a.get("text"), "html": a.get("html"),
+                                         "correct": bool(a.get("weight") and a.get("weight") > 0)}
+                                        for a in (rq.get("answers") or []) if isinstance(a, dict)],
+                            "answer": rq.get("answer")})
+                    d["questions_unavailable"] = not d["questions"]
+                g.quizzes.append(d)
 
-        # discussions + announcements
-        seen_topics: set[int] = set()
-        topics = self._guard("discussion", key, "fetchingMetadata", ledger,
-                             lambda: self._list(f"courses/{course_id}/discussion_topics"))
-        for t in topics or []:
-            tid = _int(t.get("id"))
-            seen_topics.add(tid)
-            g.topics.append(self._topic_dict(t, bool(t.get("is_announcement"))))
-        anns = self._guard("announcement", key, "fetchingMetadata", ledger, lambda: self._list(
-            f"courses/{course_id}/discussion_topics", {"only_announcements": "true"}))
-        for t in anns or []:
-            if _int(t.get("id")) not in seen_topics:
-                g.topics.append(self._topic_dict(t, True))
+        with self._section(ledger, "discussion", key):
+            # discussions + announcements
+            seen_topics: set[int] = set()
+            topics = self._guard("discussion", key, "fetchingMetadata", ledger,
+                                 lambda: self._list(f"courses/{course_id}/discussion_topics"))
+            for t in _dicts(topics):
+                tid = _int(t.get("id"))
+                seen_topics.add(tid)
+                g.topics.append(self._topic_dict(t, bool(t.get("is_announcement"))))
+            anns = self._guard("announcement", key, "fetchingMetadata", ledger, lambda: self._list(
+                f"courses/{course_id}/discussion_topics", {"only_announcements": "true"}))
+            for t in _dicts(anns):
+                if _int(t.get("id")) not in seen_topics:
+                    g.topics.append(self._topic_dict(t, True))
 
-        # folders + files (+ a restricted-browser fallback via module links)
-        folders = self._guard("folder", key, "fetchingMetadata", ledger,
-                              lambda: self._list(f"courses/{course_id}/folders")) or []
-        for f in folders:
-            fid = _int(f.get("id"))
-            g.folder_names[fid] = f.get("full_name") or ""
-            g.folders.append({"id": fid, "name": f.get("name") or "",
-                              "parent_id": _int(f.get("parent_folder_id")),
-                              "full_path": f.get("full_name") or "",
-                              "updated_at": f.get("updated_at"),
-                              "locked": bool(f.get("locked_for_user")),
-                              "hidden": bool(f.get("hidden_for_user"))})
-        files = self._guard("file", key, "fetchingMetadata", ledger,
-                            lambda: self._list(f"courses/{course_id}/files")) or []
-        for f in files:
-            g.files.append(self._file_dict(f))
-        have = {f["id"] for f in g.files}
-        linked_files = sorted({it["content_id"] for m in g.modules for it in m["items"]
-                               if it["type"] == "File" and it.get("content_id")} - have)
-        for fid in linked_files:
-            if cancel.is_cancelled:
-                break
-            f = self._guard("file", str(fid), "fetchingMetadata", ledger,
-                            lambda: self.client.get_json(f"courses/{course_id}/files/{fid}"))
-            if isinstance(f, dict):
+        with self._section(ledger, "file", key):
+            # folders + files (+ a restricted-browser fallback via module links)
+            folders = self._guard("folder", key, "fetchingMetadata", ledger,
+                                  lambda: self._list(f"courses/{course_id}/folders")) or []
+            for f in _dicts(folders):
+                fid = _int(f.get("id"))
+                g.folder_names[fid] = f.get("full_name") or ""
+                g.folders.append({"id": fid, "name": f.get("name") or "",
+                                  "parent_id": _int(f.get("parent_folder_id")),
+                                  "full_path": f.get("full_name") or "",
+                                  "updated_at": f.get("updated_at"),
+                                  "locked": bool(f.get("locked_for_user")),
+                                  "hidden": bool(f.get("hidden_for_user"))})
+            files = self._guard("file", key, "fetchingMetadata", ledger,
+                                lambda: self._list(f"courses/{course_id}/files")) or []
+            for f in _dicts(files):
                 g.files.append(self._file_dict(f))
+            have = {f["id"] for f in g.files}
+            linked_files = sorted({it["content_id"] for m in g.modules for it in m["items"]
+                                   if it["type"] == "File" and it.get("content_id")} - have)
+            for fid in linked_files:
+                if cancel.is_cancelled:
+                    break
+                f = self._guard("file", str(fid), "fetchingMetadata", ledger,
+                                lambda: self.client.get_json(f"courses/{course_id}/files/{fid}"))
+                if isinstance(f, dict):
+                    g.files.append(self._file_dict(f))
         return g
 
     @staticmethod
@@ -717,7 +745,12 @@ class SyncEngine:
 
         started = datetime.now(timezone.utc)
         ledger = FailureLedger()
+        warnings: list[str] = []
+        requests_before = self.client.request_count
         self.layout.ensure_directories()
+        if not self.vendor_source:
+            warnings.append("The KaTeX/MathJax files were not found, so equations will show "
+                            "as plain LaTeX. Set CANVASARCHIVE_VENDOR or build from a checkout.")
         if self.vendor_source:
             try:
                 self.layout.install_vendor_assets(self.vendor_source)
@@ -736,7 +769,8 @@ class SyncEngine:
                 except Exception as e:   # noqa: BLE001
                     ledger.record("course", str(cid), "fetchingMetadata", e)
                     continue
-                d, u = self._apply(result)
+                with self.store.batch():
+                    d, u = self._apply(result)
                 discovered += d
                 updated += u
                 nbytes += result["bytes"]
@@ -747,7 +781,8 @@ class SyncEngine:
         self._report("exporting", detail="Writing site")
         finished = datetime.now(timezone.utc)
         summary = RunSummary(started, finished, plan.course_ids, discovered, updated, nbytes,
-                             0, cancel.is_cancelled, ledger.entries)
+                             self.client.request_count - requests_before, cancel.is_cancelled,
+                             ledger.entries, warnings)
         self.store.add_run(started_at=iso(started), finished_at=iso(finished),
                            courses=plan.course_ids, items_discovered=discovered,
                            items_updated=updated, bytes=nbytes, cancelled=cancel.is_cancelled,
@@ -815,7 +850,13 @@ class SyncEngine:
         self._report("fetchingMetadata", course_id, detail=f"Fetching course {course_id}")
         g = self.fetch_course_graph(course_id, True, ledger, cancel)
         code = g.code or f"course-{course_id}"
-        course_dir = self.layout.ensure_course_directories(code, course_id)
+        # A renamed course code must not fork the archive into a second folder:
+        # keep using the directory this course already has.
+        known = self.store.course(course_id)
+        if known and known.get("directory") and (self.layout.root / known["directory"]).is_dir():
+            course_dir = self.layout.ensure_course_directories_at(self.layout.root / known["directory"])
+        else:
+            course_dir = self.layout.ensure_course_directories(code, course_id)
 
         writes: list[tuple[str, str, dict]] = []
         entries: dict[int, list[dict]] = {}
@@ -892,7 +933,8 @@ class SyncEngine:
                     extra={"due_at": a["due_at"], "points": a["points"],
                            "submission_types": a["submission_types"], "html_url": a["html_url"],
                            "submission": a["submission"], "rubric": a["rubric"],
-                           "group_id": a["group_id"], "lock_explanation": a["lock_explanation"]},
+                           "group_id": a["group_id"], "lock_explanation": a["lock_explanation"],
+                           "omit_from_final_grade": a["omit"]},
                     canvas_id=a["id"])
 
         for q in g.quizzes:
@@ -1086,6 +1128,7 @@ class SyncEngine:
                        "start_at": g.start_at, "end_at": g.end_at, "canvas_updated_at": g.updated_at,
                        "content_hash": course_hash, "banner_path": banner_rel,
                        "directory": self.layout.relative_path(course_dir)},
+            "settings": {"apply_weights": g.apply_weights},
             "writes": writes, "files": files_written, "entries": entries, "tabs": g.tabs,
             "groups": g.assignment_groups, "folders": g.folders, "placeholders": placeholders,
             "assets": asset_outcomes, "seen": seen, "bytes": nbytes, "failures": batch_failures,
@@ -1219,6 +1262,7 @@ class SyncEngine:
             if index and w.get("title"):
                 index.upsert(cid, "file", key, w["title"], w["extra"].get("full_path", ""),
                              w.get("local_path") or "")
+        store.upsert_record(cid, "courseSettings", "course", state="fresh", extra=r["settings"])
         for f in r["folders"]:
             store.upsert_record(cid, "folder", str(f["id"]), canvas_id=f["id"], title=f["name"],
                                 parent_key=str(f["parent_id"] or ""), locked=f["locked"],

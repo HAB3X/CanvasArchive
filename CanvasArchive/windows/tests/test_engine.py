@@ -254,3 +254,101 @@ def test_quiz_change_makes_a_new_revision(tmp_path):
     assert rec["revision"] == 2
     assert "<td>18</td>" in (layout.course_dir("ECON101", 7) / "quizzes/60.html").read_text(
         encoding="utf-8")
+
+
+# ----------------------------------------------------------------- audit regressions
+def test_links_to_awkward_file_names_resolve(tmp_path):
+    from pathlib import Path
+    from urllib.parse import unquote, urlsplit
+    from canvasarchive import html_scan as hs
+    from canvasarchive.exporter import StaticSiteExporter
+
+    fake = FakeCanvas()
+    fake.files[0].update(display_name="Lecture #3 (50% done).pdf", filename="lec3.pdf")
+    fake.pages["intro"]["body"] += '<a href="/courses/7/files/70/download">hash file</a>'
+    _, engine, layout, store, index = build(tmp_path, fake)
+    engine.run(course_ids=[7])
+    StaticSiteExporter(store, layout).export()
+    checked = 0
+    for page in layout.root.rglob("*.html"):
+        html = page.read_text(encoding="utf-8")
+        for tag in hs.scan_tags(html):
+            for attr in ("href", "src"):
+                v = tag.attr(attr)
+                if not v or v.startswith(("http", "mailto:", "#", "javascript:")) \
+                        or "vendor/katex" in v:
+                    continue
+                u = urlsplit(v)
+                assert (page.parent / unquote(u.path)).exists(), (page.name, v)
+                checked += 1
+    assert checked > 20
+
+
+def test_course_dir_survives_a_code_rename(tmp_path):
+    fake, engine, layout, store, index = build(tmp_path)
+    engine.run(course_ids=[7])
+    original = layout.course_dir("ECON101", 7)
+    orig_get = fake.handler
+
+    def renamed(req):
+        r = orig_get(req)
+        if req.url.path == "/api/v1/courses/7":
+            data = json.loads(r.content)
+            data["course_code"] = "ECON101-RENAMED"
+            return httpx.Response(200, json=data)
+        return r
+
+    engine.client._http = httpx.Client(transport=httpx.MockTransport(renamed))
+    engine.run(course_ids=[7])
+    assert not layout.course_dir("ECON101-RENAMED", 7).exists()
+    assert (original / "pages/intro.html").is_file()
+
+
+def test_unweighted_course_and_omitted_assignments_in_grades(tmp_path):
+    from canvasarchive import grades
+    fake = FakeCanvas()
+    fake.assignments.append({
+        "id": "51", "name": "Practice", "description": "", "points_possible": 10,
+        "assignment_group_id": "5", "omit_from_final_grade": True,
+        "submission": {"score": 0}, "updated_at": "2026-08-03T00:00:00Z"})
+    _, engine, layout, store, index = build(tmp_path, fake)
+    engine.run(course_ids=[7])
+    assert grades.course_percentage(store, 7) == pytest.approx(82.5)   # the omitted 0/10 is ignored
+    assert store.record(7, "courseSettings", "course")["extra"]["apply_weights"] is True
+
+
+def test_run_reports_request_count_and_missing_vendor_warning(tmp_path):
+    fake, engine, layout, store, index = build(tmp_path)
+    s = engine.run(course_ids=[7])
+    assert s.request_count > 10
+    assert any("KaTeX" in w for w in s.warnings)
+
+
+def test_downloads_do_not_ask_for_json(tmp_path):
+    fake, engine, layout, store, index = build(tmp_path)
+    engine.run(course_ids=[7])
+    dl = [r for r in fake.requests if "/download" in r.url.path]
+    api = [r for r in fake.requests if r.url.path.startswith("/api/")]
+    assert dl and all(r.headers["accept"] == "*/*" for r in dl)
+    assert api and all("json" in r.headers["accept"] for r in api)
+
+
+def test_archive_is_windows_safe(tmp_path):
+    """Every path component the engine wrote must be legal on NTFS."""
+    import re
+    fake = FakeCanvas()
+    fake.files[0].update(display_name="CON.pdf", filename="x.pdf")
+    fake.files[1].update(display_name='a<b>:c"d?.png', filename="y.png")
+    _, engine, layout, store, index = build(tmp_path, fake)
+    engine.run(course_ids=[7])
+    reserved = {"CON", "PRN", "AUX", "NUL"} | {f"COM{i}" for i in range(1, 10)} | \
+        {f"LPT{i}" for i in range(1, 10)}
+    longest = 0
+    for p in layout.root.rglob("*"):
+        rel = p.relative_to(layout.root)
+        longest = max(longest, len(str(rel)))
+        for part in rel.parts:
+            assert not re.search(r'[<>:"|?*\x00-\x1f]', part), part
+            assert part == part.rstrip(" .") or part in (".", ".."), part
+            assert part.split(".")[0].upper() not in reserved, part
+    assert longest < 200
