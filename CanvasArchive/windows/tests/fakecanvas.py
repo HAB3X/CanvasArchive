@@ -30,9 +30,27 @@ class FakeCanvas:
             "updated_at": "2026-08-03T00:00:00Z", "due_at": "2026-09-01T00:00:00Z",
             "points_possible": 40, "submission_types": ["online_upload"],
             "html_url": f"{self.base}/courses/7/assignments/50", "assignment_group_id": "5",
-            "submission": {"workflow_state": "graded", "score": 33, "grade": "33",
-                           "attachments": [{"id": "80", "display_name": "essay.docx",
-                                            "url": f"{self.base}/files/80/download"}]},
+            "submission": {
+                "workflow_state": "graded", "score": 33, "grade": "33", "attempt": 2,
+                "submitted_at": "2026-08-30T10:00:00Z",
+                "attachments": [{"id": "80", "display_name": "essay.docx",
+                                 "url": f"{self.base}/files/80/download"}],
+                "submission_history": [
+                    {"attempt": 1, "score": 20, "submitted_at": "2026-08-20T10:00:00Z",
+                     "attachments": [{"id": "81", "display_name": "essay-draft.docx",
+                                      "url": f"{self.base}/files/81/download"}]},
+                    {"attempt": 2, "score": 33, "submitted_at": "2026-08-30T10:00:00Z",
+                     "attachments": [{"id": "80", "display_name": "essay.docx",
+                                      "url": f"{self.base}/files/80/download"}]}],
+                "submission_comments": [
+                    {"author_name": "Prof X", "comment": "Good argument.\nWatch the citations.",
+                     "created_at": "2026-09-02T09:00:00Z",
+                     "attachments": [{"id": "82", "display_name": "marked-up.pdf",
+                                      "url": f"{self.base}/files/82/download"}]},
+                    {"author_name": "Prof X", "comment": "", "created_at": "2026-09-02T09:05:00Z",
+                     "media_comment": {"url": f"{self.base}/media_comments/mc1",
+                                       "media_type": "video", "content-type": "video/mp4",
+                                       "media_id": "m_abc", "display_name": "Feedback"}}]},
             "rubric": [{"id": "r1", "description": "Clarity", "points": 10}],
         }]
         self.files = [
@@ -44,7 +62,7 @@ class FakeCanvas:
              "md5": "m71", "url": f"{self.base}/files/71/download"},
         ]
         self.file_bytes = {"70": b"%PDF-slides", "71": b"\x89PNG", "80": b"DOCX", "90": b"RULES",
-                           "91": b"REPLYFILE"}
+                           "91": b"REPLYFILE", "81": b"DRAFT", "82": b"MARKEDUP"}
         self.topics = [{"id": "30", "title": "Introduce yourself", "message": "<p>Say hi</p>",
                         "updated_at": "2026-08-04T00:00:00Z", "posted_at": "2026-08-04T00:00:00Z",
                         "user_name": "Prof X", "is_announcement": False,
@@ -65,6 +83,7 @@ class FakeCanvas:
              "points_possible": 10, "question_type": "essay_question", "answers": []}]}
         self.quiz_questions_open = True
         self.file_bytes_extra = {"90": b"RULES", "91": b"REPLYFILE"}
+        self.media = {"/media_comments/mc1": b"VIDEOFEEDBACK"}
         self.announcements = [{"id": "31", "title": "Welcome!", "message": "<p>Term starts Monday</p>",
                                "updated_at": "2026-08-05T00:00:00Z", "posted_at": "2026-08-05T00:00:00Z",
                                "user_name": "Prof X", "is_announcement": True}]
@@ -85,6 +104,8 @@ class FakeCanvas:
         path = u.path
         if u.hostname != self.host:
             return httpx.Response(404)
+        if path in self.media:
+            return httpx.Response(200, content=self.media[path])
         if path.startswith("/files/") and path.endswith("/download"):
             fid = path.split("/")[2]
             return httpx.Response(200, content=self.file_bytes.get(fid, b""))

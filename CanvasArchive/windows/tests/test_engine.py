@@ -405,3 +405,40 @@ def test_stale_part_files_are_cleaned_up(tmp_path):
     leftover.write_bytes(b"half")
     engine.run(course_ids=[7])
     assert not leftover.exists()
+
+
+def test_feedback_files_media_and_earlier_attempts_are_saved(tmp_path):
+    fake, engine, layout, store, index = build(tmp_path)
+    summary = engine.run(course_ids=[7])
+    assert not summary.failures, summary.failures
+    course = layout.course_dir("ECON101", 7)
+    assert (course / "submissions/50/attempt-1/81-essay-draft.docx").read_bytes() == b"DRAFT"
+    assert (course / "submissions/50/feedback/82-marked-up.pdf").read_bytes() == b"MARKEDUP"
+    media = next((course / "submissions/50/feedback").glob("media-*.mp4"))
+    assert media.read_bytes() == b"VIDEOFEEDBACK"
+    page = (course / "assignments/50.html").read_text(encoding="utf-8")
+    assert "Your submission" in page and "Good argument." in page and "Watch the citations." in page
+    assert "Attempt 1" in page and "Attempt 2" in page
+    assert 'href="../submissions/50/feedback/82-marked-up.pdf"' in page
+    assert f'<video controls preload="metadata" src="../submissions/50/feedback/{media.name}">' in page
+    assert "Clarity" in page and "Rubric" in page
+    assert store.record(7, "assignment", "50")["extra"]["submission"]["history"][0]["attempt"] == 1
+    assert any("Good argument" in h.snippet or "argument" in h.snippet
+               for h in index.search("argument"))
+
+
+def test_per_attempt_quiz_answers_are_rendered(tmp_path):
+    fake = FakeCanvas()
+    orig = fake.handler
+
+    def with_answers(req):
+        if req.url.path == "/api/v1/quiz_submissions/600/questions":
+            return httpx.Response(200, json={"quiz_submission_questions": [
+                {"question_name": "Q1", "question_text": "<p>What is GDP?</p>", "answer": "Output"}]})
+        return orig(req)
+
+    f_, engine, layout, store, index = build(tmp_path, fake)
+    engine.client._http = httpx.Client(transport=httpx.MockTransport(with_answers))
+    engine.run(course_ids=[7])
+    page = (layout.course_dir("ECON101", 7) / "quizzes/60.html").read_text(encoding="utf-8")
+    assert "Attempt 1 — your answers" in page and "Your answer:</em> Output" in page

@@ -256,6 +256,14 @@ def quiz_html(q: dict) -> str:
         out.append('<h2>Your attempts</h2><table class="quiz-attempts"><tr><th>Attempt</th>'
                    "<th>Score</th><th>Kept</th><th>Finished</th><th>State</th></tr>" + trs +
                    "</table>")
+        for a in attempts:
+            if a.get("answers"):
+                lis = "".join(
+                    '<li><div class="qtext">%s</div><p class="your-answer"><em>Your answer:</em> %s</p></li>'
+                    % (r.get("text") or e(r.get("name") or ""), e(_fmt(r.get("answer"))))
+                    for r in a["answers"])
+                out.append('<h3>Attempt %s — your answers</h3><ol class="quiz-answers">%s</ol>'
+                           % (e(_fmt(a.get("attempt"))), lis))
 
     questions = q.get("questions") or []
     if questions:
@@ -321,23 +329,161 @@ def _disk_name(f: dict) -> str:
     return disk
 
 
-def _submission_dict(s: Optional[dict]) -> Optional[dict]:
+def _file_obj(a: dict) -> dict:
+    return {"id": _int(a.get("id")), "name": a.get("display_name") or a.get("filename"),
+            "url": a.get("url"), "size": a.get("size"),
+            "mime": a.get("content-type") or a.get("content_type")}
+
+
+def _media_comment(m: Any) -> Optional[dict]:
+    if not isinstance(m, dict) or not m.get("url"):
+        return None
+    return {"url": m["url"], "media_id": m.get("media_id"), "media_type": m.get("media_type"),
+            "content_type": m.get("content-type") or m.get("content_type"),
+            "name": m.get("display_name")}
+
+
+def _submission_dict(s: Optional[dict], with_history: bool = True) -> Optional[dict]:
     if not s:
         return None
-    return {
+    d = {
         "workflow_state": s.get("workflow_state"), "score": s.get("score"), "grade": s.get("grade"),
         "submitted_at": s.get("submitted_at"), "graded_at": s.get("graded_at"),
         "late": bool(s.get("late")), "missing": bool(s.get("missing")),
         "excused": bool(s.get("excused")), "attempt": s.get("attempt"),
+        "submission_type": s.get("submission_type"),
         "body": s.get("body"), "url": s.get("url"),
-        "attachments": [
-            {"id": _int(a.get("id")), "name": a.get("display_name") or a.get("filename"),
-             "url": a.get("url"), "size": a.get("size"), "mime": a.get("content-type")}
-            for a in _dicts(s.get("attachments"))],
+        "attachments": [_file_obj(a) for a in _dicts(s.get("attachments"))],
         "comments": [
             {"author": c.get("author_name"), "comment": c.get("comment"),
-             "created_at": c.get("created_at")} for c in _dicts(s.get("submission_comments"))],
+             "created_at": c.get("created_at"),
+             "attachments": [_file_obj(a) for a in _dicts(c.get("attachments"))],
+             "media": _media_comment(c.get("media_comment"))}
+            for c in _dicts(s.get("submission_comments"))],
+        "history": [],
     }
+    if with_history:
+        # earlier attempts (the top-level object is only the latest one)
+        for v in _dicts(s.get("submission_history")):
+            h = _submission_dict(v, with_history=False)
+            if h and h.get("attempt") != s.get("attempt"):
+                d["history"].append(h)
+    return d
+
+
+def feedback_path(assignment_id: int, att: dict, attempt: Optional[int] = None) -> str:
+    """Course-relative home of a submitted / feedback file."""
+    name = sanitize_component(f"{att['id']}-{att['name']}" if att.get("id") else att["name"])
+    if attempt is not None:
+        return f"submissions/{assignment_id}/attempt-{attempt}/{name}"
+    return f"submissions/{assignment_id}/feedback/{name}"
+
+
+def media_comment_path(assignment_id: int, m: dict) -> str:
+    import hashlib as _h
+    kind = (m.get("media_type") or "video").lower()
+    ctype = (m.get("content_type") or "").lower()
+    ext = "mp3" if (kind == "audio" or ctype.startswith("audio/")) else "mp4"
+    if "/" in ctype and ctype.split("/")[1].isalnum() and len(ctype.split("/")[1]) <= 5 \
+            and ctype.split("/")[0] in ("audio", "video"):
+        ext = {"mpeg": "mp3", "quicktime": "mov"}.get(ctype.split("/")[1], ctype.split("/")[1])
+    key = _h.sha256((m.get("media_id") or m["url"]).encode()).hexdigest()[:10]
+    return f"submissions/{assignment_id}/feedback/media-{key}.{ext}"
+
+
+def _href(rel: str) -> str:
+    return hs.encode_attribute(quote("../" + rel, safe="/"))
+
+
+def _date_utc(value: Optional[str]) -> str:
+    d = parse_iso(value)
+    return d.strftime("%Y-%m-%d %H:%M UTC") if d else ""
+
+
+def submission_html(a: dict) -> str:
+    """'Your submission' block appended to an assignment page: status, attempts,
+    feedback (text, files, audio/video) and the rubric as marked."""
+    sub = a.get("submission")
+    rubric = a.get("rubric") or []
+    if not sub and not rubric:
+        return ""
+    e = hs.encode_text
+    out = ['<hr><section class="my-submission"><h2>Your submission</h2>']
+
+    if sub:
+        bits = []
+        if sub.get("workflow_state"):
+            bits.append(e(sub["workflow_state"]))
+        if sub.get("score") is not None:
+            pts = f" / {a['points']:g}" if isinstance(a.get("points"), (int, float)) else ""
+            bits.append(f"score {e(_fmt(sub['score']))}{pts}")
+        if sub.get("grade") and sub.get("grade") != _fmt(sub.get("score")):
+            bits.append(f"grade {e(_fmt(sub['grade']))}")
+        if sub.get("submitted_at"):
+            bits.append("submitted " + e(_date_utc(sub["submitted_at"])))
+        for flag in ("late", "missing", "excused"):
+            if sub.get(flag):
+                bits.append(flag)
+        out.append("<p>" + " · ".join(bits) + "</p>")
+
+        def attempt_block(v: dict, title: str, attempt_key: Optional[int]) -> None:
+            lis = []
+            for att in v.get("attachments", []):
+                if att.get("id") and att.get("name"):
+                    rel = (feedback_path(a["id"], att, attempt_key) if attempt_key is not None
+                           else f"submissions/{a['id']}/" + sanitize_component(att["name"]))
+                    lis.append(f'<li><a href="{_href(rel)}">{e(att["name"])}</a></li>')
+            body = v.get("body")
+            if not lis and not body and not v.get("url"):
+                return
+            out.append(f"<h3>{e(title)}</h3>")
+            if v.get("submitted_at"):
+                out.append(f'<p class="muted">{e(_date_utc(v["submitted_at"]))}'
+                           + (f" · score {e(_fmt(v['score']))}" if v.get("score") is not None else "")
+                           + "</p>")
+            if lis:
+                out.append("<ul>" + "".join(lis) + "</ul>")
+            if v.get("url"):
+                out.append(f'<p><a href="{hs.encode_attribute(v["url"])}" '
+                           f'rel="noopener noreferrer">Submitted link</a></p>')
+            if body:
+                out.append(f'<div class="submission-body">{body}</div>')
+
+        for h in sorted(sub.get("history") or [], key=lambda v: v.get("attempt") or 0):
+            attempt_block(h, f"Attempt {h.get('attempt')}", h.get("attempt") or 0)
+        attempt_block(sub, f"Attempt {sub.get('attempt')}" if sub.get("attempt") else "Latest attempt",
+                      None)
+
+        comments = sub.get("comments") or []
+        if comments:
+            out.append("<h3>Feedback</h3>")
+            for c in comments:
+                who = e(c.get("author") or "Instructor")
+                when = e(_date_utc(c.get("created_at")))
+                text = e(c.get("comment") or "").replace("\n", "<br>")
+                parts = [f'<p><strong>{who}</strong> <span class="muted">{when}</span><br>{text}</p>']
+                for att in c.get("attachments", []):
+                    if att.get("id") and att.get("name"):
+                        parts.append(f'<p>\U0001F4CE <a href="{_href(feedback_path(a["id"], att))}">'
+                                     f'{e(att["name"])}</a></p>')
+                m = c.get("media")
+                if m:
+                    rel = media_comment_path(a["id"], m)
+                    tag = "audio" if rel.endswith(".mp3") else "video"
+                    parts.append(f'<{tag} controls preload="metadata" src="{_href(rel)}"></{tag}>')
+                out.append('<div class="feedback-comment">' + "".join(parts) + "</div>")
+
+    if rubric:
+        trs = []
+        for r in rubric:
+            earned = _fmt(r.get("earned_points"))
+            trs.append(f"<tr><td>{e(r.get('description') or '')}</td>"
+                       f"<td>{e(earned) or '—'} / {e(_fmt(r.get('points')))}</td>"
+                       f"<td>{e(r.get('earned_comments') or '')}</td></tr>")
+        out.append('<h3>Rubric</h3><table class="rubric"><tr><th>Criterion</th><th>Points</th>'
+                   "<th>Comments</th></tr>" + "".join(trs) + "</table>")
+    out.append("</section>")
+    return "".join(out)
 
 
 def _rubric(a: dict, assessment_source: Optional[dict]) -> list[dict]:
@@ -520,7 +666,8 @@ class SyncEngine:
             # assignments (+ own submission, rubric)
             alist = self._guard("assignment", key, "fetchingMetadata", ledger, lambda: self._list(
                 f"courses/{course_id}/assignments",
-                {"include[]": ["submission", "all_dates", "rubric_assessment", "submission_comments"]}))
+                {"include[]": ["submission", "submission_history", "all_dates",
+                                   "rubric_assessment", "submission_comments"]}))
             for a in _dicts(alist):
                 if cancel.is_cancelled:
                     break
@@ -585,6 +732,18 @@ class SyncEngine:
                                                             "started_at", "finished_at", "time_spent",
                                                             "workflow_state", "quiz_points_possible")}
                                      for a in (attempts or [])]
+                    answers_by_attempt: dict[int, list[dict]] = {}
+                    for att in d["attempts"]:
+                        if att.get("id") is None:
+                            continue
+                        sq = self._silent(lambda: self.client.get_json(
+                            f"quiz_submissions/{att['id']}/questions"))
+                        given = (sq or {}).get("quiz_submission_questions") \
+                            if isinstance(sq, dict) else None
+                        att["answers"] = [
+                            {"name": r.get("question_name"), "text": r.get("question_text"),
+                             "answer": r.get("answer"), "flagged": bool(r.get("flagged"))}
+                            for r in _dicts(given)]
                     raw_q = self._silent(lambda: self._list(f"courses/{course_id}/quizzes/{qid}/questions"))
                     if not raw_q and d["attempts"]:
                         last = max(d["attempts"], key=lambda a: a.get("attempt") or 0)
@@ -955,7 +1114,24 @@ class SyncEngine:
                     if self._have_asset(course_dir, planned):
                         continue      # a submitted file never changes; don't refetch it
                     refs.append(DiscoveredAssetRef(Kind.FILE, att.get("url") or "", att["id"], planned))
-            section("assignment", str(a["id"]), a["name"], a["description"], "assignments",
+
+            def add_file(att: dict, planned: str) -> None:
+                if att.get("id") and att.get("name") and not self._have_asset(course_dir, planned):
+                    refs.append(DiscoveredAssetRef(Kind.FILE, att.get("url") or "", att["id"], planned))
+
+            for h in sub.get("history", []):                      # earlier attempts
+                for att in h.get("attachments", []):
+                    add_file(att, feedback_path(a["id"], att, h.get("attempt") or 0))
+            for c in sub.get("comments", []):                     # feedback files + audio/video
+                for att in c.get("attachments", []):
+                    add_file(att, feedback_path(a["id"], att))
+                m = c.get("media")
+                if m and m.get("url"):
+                    planned = media_comment_path(a["id"], m)
+                    if not self._have_asset(course_dir, planned):
+                        refs.append(DiscoveredAssetRef(Kind.MEDIA, m["url"], None, planned))
+            body_html = (a["description"] or "") + submission_html(a)
+            section("assignment", str(a["id"]), a["name"], body_html or None, "assignments",
                     str(a["id"]), a["updated_at"], a["locked"], a["unlock_at"], a["lock_at"],
                     extra={"due_at": a["due_at"], "points": a["points"],
                            "submission_types": a["submission_types"], "html_url": a["html_url"],
