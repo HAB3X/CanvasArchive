@@ -44,7 +44,7 @@ _PAGE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
  label.row{display:flex;gap:.5rem;align-items:center;margin:.3rem 0}
 </style></head><body><main class="content">
 <header class="page-head"><h1>CanvasArchive</h1>
-<p class="muted" id="where"></p></header>
+<p class="muted" id="where"></p><p><a href="/guide" target="_blank">Help &amp; troubleshooting</a></p></header>
 
 <section id="connect" hidden><h2>Connect to Canvas</h2>
 <p class="muted">Your access token is stored in this computer's credential store and is never shown again.</p>
@@ -196,6 +196,22 @@ class App:
         return {"archive_dir": str(Path(self.settings.archive_dir).expanduser()),
                 "base_url": base, "connected": connected, "courses": courses,
                 "settings": self.settings.__dict__, "job": self.job.snapshot()}
+
+    # --------------------------------------------------------------- help
+    def guide_page(self) -> str:
+        from .mdlite import render
+        here = Path(__file__).resolve().parent
+        for cand in (here / "static" / "GUIDE.md", here.parent / "docs" / "GUIDE.md"):
+            if cand.is_file():
+                body = render(cand.read_text(encoding="utf-8"))
+                break
+        else:
+            body = "<p>The guide is not included in this build.</p>"
+        return ('<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">'
+                '<meta name="viewport" content="width=device-width, initial-scale=1">'
+                '<meta name="color-scheme" content="light dark"><title>CanvasArchive guide</title>'
+                '<link rel="stylesheet" href="/_static/style.css"></head><body>'
+                '<main class="content"><p><a href="/">← Back</a></p>' + body + "</main></body></html>")
 
     # --------------------------------------------------------------- actions
     def login(self, url: str, token: str) -> dict:
@@ -373,6 +389,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/_static/style.css":
             css = (Path(__file__).parent / "static" / "style.css").read_bytes()
             return self._send_bytes(css, "text/css; charset=utf-8")
+        if path == "/guide":
+            return self._send_bytes(self.app.guide_page().encode("utf-8"), "text/html; charset=utf-8")
         if path == "/api/state":
             return self._send_json(self.app.state())
         if path == "/api/job":

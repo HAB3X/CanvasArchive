@@ -187,3 +187,10 @@ def test_bad_settings_values_do_not_crash(running):
     s = json.loads(get(url + "/api/state")[1])["settings"]
     assert s["max_video_height"] == 720 and s["studio"] == "downloadWhenPermitted"
     assert s["images"] == "localizeAll" and s["download_youtube"] is True
+
+
+def test_guide_page(running):
+    app, url, _ = running
+    status, body, headers = get(url + "/guide")
+    assert status == 200 and b"user guide" in body.lower() and headers["Content-Type"].startswith("text/html")
+    assert b"First run" in body

@@ -47,6 +47,10 @@ def main() -> int:
            "--add-data", f"{PKG / 'static'}{sep}canvasarchive/static"]
     if (PKG / "vendor").is_dir():
         cmd += ["--add-data", f"{PKG / 'vendor'}{sep}canvasarchive/vendor"]
+    guide = ROOT / "docs" / "GUIDE.md"
+    if guide.is_file():
+        shutil.copy2(guide, PKG / "static" / "GUIDE.md")
+        print("bundled the user guide")
     cmd += ["--paths", str(ROOT), str(HERE / "launcher.py")]
     return subprocess.call(cmd, cwd=ROOT)
 
