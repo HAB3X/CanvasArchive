@@ -27,6 +27,7 @@ class ExternalVendor(str, Enum):
     PERUSALL = "perusall"
     ZOOM = "zoom"
     VIMEO = "vimeo"
+    ECHO360 = "echo360"
     YOUTUBE = "youtube"
     GENERIC = "generic"
 
@@ -35,7 +36,7 @@ class ExternalVendor(str, Enum):
         return {
             "gradescope": "Gradescope", "edx": "Ed", "panopto": "Panopto",
             "perusall": "Perusall", "zoom": "Zoom", "vimeo": "Vimeo",
-            "youtube": "YouTube", "generic": "External Tool",
+            "echo360": "Echo360", "youtube": "YouTube", "generic": "External Tool",
         }[self.value]
 
     @property
@@ -47,7 +48,7 @@ class ExternalVendor(str, Enum):
         return {
             "gradescope": "gradescope", "edx": "edstem", "panopto": "panopto",
             "perusall": "perusall", "zoom": "zoom", "vimeo": "genericLTI",
-            "youtube": "youtube", "generic": "genericLTI",
+            "echo360": "genericLTI", "youtube": "youtube", "generic": "genericLTI",
         }[self.value]
 
     @staticmethod
@@ -63,6 +64,8 @@ class ExternalVendor(str, Enum):
             return ExternalVendor.ZOOM
         if "vimeo.com" in hay:
             return ExternalVendor.VIMEO
+        if "echo360" in hay:
+            return ExternalVendor.ECHO360
         if "youtube.com" in hay or "youtu.be" in hay:
             return ExternalVendor.YOUTUBE
         if "edstem.org" in hay or "edstem.com" in hay or "edx.org" in hay or ".edx." in hay:
@@ -243,9 +246,13 @@ class MediaDetector:
             if m:
                 return m
 
-        if ("/media_objects/" in lower or "/media_attachments" in lower
-                or "instructuremedia.com" in lower
-                or (host is not None and self._is_canvas_host(host) and "media" in lower)):
+        strong = ("/media_objects/" in lower or "/media_attachments" in lower
+                  or "instructuremedia.com" in lower)
+        # A bare "media" in a Canvas-host URL is weak evidence: an Echo360 LTI launch
+        # (`…/external_tools/retrieve?url=…echo360…?mediaId=…`) contains it too.
+        weak = (host is not None and self._is_canvas_host(host) and "media" in lower
+                and ExternalVendor.classify(host, src) is ExternalVendor.GENERIC)
+        if strong or weak:
             mid = (_first_match(r"media_objects(?:_iframe)?/([A-Za-z0-9_\-]+)", src)
                    or _first_match(r"media_attachments(?:_iframe)?/([0-9]+)", src)
                    or tag.attr("data-media-id"))

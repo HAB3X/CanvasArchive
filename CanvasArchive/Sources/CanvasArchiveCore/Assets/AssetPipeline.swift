@@ -372,7 +372,7 @@ public actor AssetPipeline: AssetPipelining {
     static func isDownloadableVideoVendor(_ vendor: ExternalVendor) -> Bool {
         switch vendor {
         case .panopto, .zoom, .vimeo: true
-        case .gradescope, .edx, .perusall, .youtube, .generic: false
+        case .gradescope, .edx, .perusall, .echo360, .youtube, .generic: false
         }
     }
 

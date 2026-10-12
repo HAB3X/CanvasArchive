@@ -41,6 +41,7 @@ public enum ExternalVendor: String, Sendable, CaseIterable, Equatable {
     case perusall
     case zoom
     case vimeo
+    case echo360
     case youtube
     case generic
 
@@ -53,6 +54,7 @@ public enum ExternalVendor: String, Sendable, CaseIterable, Equatable {
         case .perusall:   return "Perusall"
         case .zoom:       return "Zoom"
         case .vimeo:      return "Vimeo"
+        case .echo360:    return "Echo360"
         case .youtube:    return "YouTube"
         case .generic:    return "External Tool"
         }
@@ -76,6 +78,7 @@ public enum ExternalVendor: String, Sendable, CaseIterable, Equatable {
         case .perusall:   return "perusall"
         case .zoom:       return "zoom"
         case .vimeo:      return "genericLTI"
+        case .echo360:    return "genericLTI"
         case .youtube:    return "youtube"
         case .generic:    return "genericLTI"
         }
@@ -90,6 +93,7 @@ public enum ExternalVendor: String, Sendable, CaseIterable, Equatable {
         if hay.contains("panopto") { return .panopto }
         if hay.contains("zoom.us") || hay.contains("zoom.com") { return .zoom }
         if hay.contains("vimeo.com") { return .vimeo }
+        if hay.contains("echo360") { return .echo360 }
         if hay.contains("youtube.com") || hay.contains("youtu.be") { return .youtube }
         if hay.contains("edstem.org") || hay.contains("edstem.com")
             || hay.contains("edx.org") || hay.contains(".edx.") { return .edx }

@@ -141,4 +141,13 @@ struct YouTubeStudioTests {
         }
         #expect(detector.matches(in: #"<iframe src="https://griffith.h5p.com/content/1/embed"></iframe>"#).count == 1)
     }
+
+    @Test("An Echo360 LTI launch is its own vendor, not Canvas media")
+    func echo360IsAVendor() throws {
+        let url = "https://lms.griffith.edu.au/courses/16744/external_tools/retrieve?display=borderless&amp;"
+            + "url=https%3A%2F%2Fecho360.net.au%2Flti%2F96a1be19-2f64-4ddd%3FmediaId%3D931b56d7"
+        let m = try #require(YouTubeAndMediaDetector(canvasHost: "lms.griffith.edu.au")
+            .matches(in: "<iframe class=\"lti-embed\" src=\"\(url)\"></iframe>").first)
+        #expect(m.classification == .externalLTI(vendor: .echo360))
+    }
 }

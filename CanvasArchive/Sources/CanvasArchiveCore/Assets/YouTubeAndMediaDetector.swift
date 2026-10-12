@@ -175,9 +175,13 @@ public struct YouTubeAndMediaDetector: Sendable {
         }
 
         // Canvas media.
-        if lower.contains("/media_objects/") || lower.contains("/media_attachments")
+        // A bare "media" in a Canvas-host URL is weak evidence: an Echo360 LTI
+        // launch (`…/external_tools/retrieve?url=…echo360…?mediaId=…`) has it too.
+        let strongMedia = lower.contains("/media_objects/") || lower.contains("/media_attachments")
             || lower.contains("instructuremedia.com")
-            || (host.map(isCanvasHost) ?? false && lower.contains("media")) {
+        let weakMedia = (host.map(isCanvasHost) ?? false) && lower.contains("media")
+            && ExternalVendor.classify(host: host, launchURL: src) == .generic
+        if strongMedia || weakMedia {
             let mid = Self.firstMatch(#"media_objects(?:_iframe)?/([A-Za-z0-9_\-]+)"#, in: src)
                 ?? Self.firstMatch(#"media_attachments(?:_iframe)?/([0-9]+)"#, in: src)
                 ?? tag.attr("data-media-id")

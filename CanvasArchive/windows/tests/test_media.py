@@ -93,3 +93,12 @@ def test_page_chrome_frames_are_not_content():
         assert D.matches(f'<iframe src="{src}"></iframe>') == [], src
     # …but a genuine third-party embed still becomes a card
     assert len(D.matches('<iframe src="https://griffith.h5p.com/content/1/embed"></iframe>')) == 1
+
+
+def test_echo360_launch_is_a_vendor_not_canvas_media():
+    url = ("https://lms.griffith.edu.au/courses/16744/external_tools/retrieve?display=borderless&"
+           "url=https%3A%2F%2Fecho360.net.au%2Flti%2F96a1be19-2f64-4ddd-9c5e-f413043195c1"
+           "%3FmediaId%3D931b56d7-a32b-494a-bda6")
+    m = first(f'<iframe class="lti-embed" src="{url}"></iframe>')
+    assert m.classification == ExternalLTI(ExternalVendor.ECHO360)
+    assert ExternalVendor.ECHO360.display_name == "Echo360" and ExternalVendor.ECHO360.badge == "ECHO360"
