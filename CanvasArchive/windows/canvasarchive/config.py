@@ -1,0 +1,112 @@
+"""Per-user configuration and the service wiring shared by the CLI and web UI."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable, Optional
+
+from . import credentials
+from .client import CanvasClient
+from .engine import SyncEngine, find_vendor_dir
+from .layout import ArchiveLayout
+from .pipeline import AssetPipeline, MediaPreferences
+from .references import ImageStrategy
+from .search import SearchIndex
+from .store import Store
+from .video import DisabledVideoLocalizer, YtDlpLocalizer, find_ytdlp
+
+
+def config_dir() -> Path:
+    if os.name == "nt":
+        base = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support"
+    else:
+        base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    return base / "CanvasArchive"
+
+
+def default_archive_dir() -> Path:
+    docs = Path.home() / "Documents"
+    return (docs if docs.is_dir() else Path.home()) / "CanvasArchive"
+
+
+@dataclass
+class Settings:
+    archive_dir: str = ""
+    download_youtube: bool = False
+    studio: str = "downloadWhenPermitted"
+    images: str = "localizeAll"
+    max_video_height: int = 720
+    ytdlp_path: str = ""
+
+    def media(self) -> MediaPreferences:
+        return MediaPreferences(
+            youtube="downloadAndLocalize" if self.download_youtube else "embedLinkOnly",
+            max_video_height=self.max_video_height, canvas_studio=self.studio,
+            images=ImageStrategy(self.images))
+
+
+def settings_path() -> Path:
+    return config_dir() / "config.json"
+
+
+def load_settings(path: Optional[Path] = None) -> Settings:
+    path = path or settings_path()
+    s = Settings()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        for k, v in data.items():
+            if hasattr(s, k):
+                setattr(s, k, v)
+    except (OSError, ValueError):
+        pass
+    if not s.archive_dir:
+        s.archive_dir = str(default_archive_dir())
+    return s
+
+
+def save_settings(s: Settings, path: Optional[Path] = None) -> None:
+    path = path or settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(s.__dict__, indent=2), encoding="utf-8")
+
+
+@dataclass
+class Services:
+    client: CanvasClient
+    layout: ArchiveLayout
+    store: Store
+    index: SearchIndex
+    engine: SyncEngine
+    settings: Settings
+
+    def close(self) -> None:
+        self.client.close()
+        self.index.close()
+        self.store.close()
+
+
+def open_archive(settings: Settings) -> tuple[ArchiveLayout, Store, SearchIndex]:
+    layout = ArchiveLayout(Path(settings.archive_dir).expanduser())
+    layout.ensure_directories()
+    return layout, Store(layout.metadata_store), SearchIndex(layout.search_index)
+
+
+def build_services(settings: Settings, progress: Optional[Callable] = None,
+                   base_url: Optional[str] = None, token: Optional[str] = None) -> Services:
+    """Wire the engine from stored credentials (or explicit ones, for tests)."""
+    if base_url is None or token is None:
+        base_url, token = credentials.load()
+    layout, store, index = open_archive(settings)
+    client = CanvasClient(base_url, lambda: token)
+    helper = settings.ytdlp_path or find_ytdlp()
+    video = YtDlpLocalizer(helper) if (settings.download_youtube and helper) else DisabledVideoLocalizer()
+    pipeline = AssetPipeline(client, layout, video)
+    engine = SyncEngine(client, pipeline, layout, store, index, settings.media(),
+                        progress=progress, vendor_source=find_vendor_dir())
+    return Services(client, layout, store, index, engine, settings)

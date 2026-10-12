@@ -1,0 +1,307 @@
+"""Static site export — port of Export/StaticSiteExporter.swift.
+
+Renders the archive into a self-contained website that opens straight from
+file:// (no server, no external fonts or CDNs). Reads from the metadata store.
+
+  <root>/index.html                     course grid
+  <root>/assets/style.css, nav.js
+  <root>/courses/<dir>/course.html      sidebar + modules
+  <root>/courses/<dir>/{syllabus,announcements,discussions,assignments,pages,files}.html
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from html import escape as _escape
+from pathlib import Path
+from typing import Optional
+
+from .layout import ArchiveLayout
+from .store import Store
+from .textutil import parse_iso
+
+_STATIC = Path(__file__).resolve().parent / "static"
+MAX_TREE_DEPTH = 64
+
+
+def esc(s: object) -> str:
+    return _escape(str(s), quote=True).replace("&#x27;", "&#39;")
+
+
+def safe_external_url(raw: str) -> Optional[str]:
+    return raw if raw.lower().startswith(("http://", "https://", "mailto:")) else None
+
+
+def _rel(depth: int) -> str:
+    return "../" * max(0, depth)
+
+
+def _date(value: Optional[str]) -> str:
+    d = parse_iso(value)
+    return d.strftime("%d %b %Y, %H:%M") if d else ""
+
+
+def _byte_size(n: int) -> str:
+    size = float(n)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if size < 1000 or unit == "TB":
+            return f"{int(size)} B" if unit == "B" else f"{size:.1f} {unit}".replace(".0 ", " ")
+        size /= 1000
+    return f"{n} B"
+
+
+def _trim(v: float) -> str:
+    return str(int(v)) if float(v).is_integer() else str(v)
+
+
+_KIND_LABELS = {"Page": "Page", "Assignment": "Assignment", "Quiz": "Quiz", "File": "File",
+                "Discussion": "Discussion", "ExternalUrl": "Link", "ExternalTool": "Tool"}
+
+
+def _document(title: str, depth: int, body: str, stamp: str) -> str:
+    p = _rel(depth)
+    return (
+        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n"
+        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+        "<meta name=\"color-scheme\" content=\"light dark\">\n"
+        f"<title>{esc(title)}</title>\n"
+        f"<link rel=\"stylesheet\" href=\"{esc(p)}assets/style.css\">\n</head>\n<body>\n"
+        f"{body}\n<footer class=\"site-foot\">\n"
+        f"  <span>Archived with CanvasArchive · generated {esc(stamp)}</span>\n</footer>\n"
+        f"<script src=\"{esc(p)}assets/nav.js\" defer></script>\n</body>\n</html>\n"
+    )
+
+
+class StaticSiteExporter:
+    def __init__(self, store: Store, layout: ArchiveLayout, title: str = "Canvas Archive",
+                 canvas_base_url: str = "") -> None:
+        self.store, self.layout = store, layout
+        self.title, self.base_url = title, canvas_base_url
+
+    # ------------------------------------------------------------------ entry
+    def export(self) -> list[Path]:
+        written: list[Path] = []
+        stamp = datetime.now(timezone.utc).astimezone().strftime("%d %b %Y, %H:%M")
+        assets = self.layout.shared_assets_dir
+        assets.mkdir(parents=True, exist_ok=True)
+        for name in ("style.css", "nav.js"):
+            (assets / name).write_text((_STATIC / name).read_text(encoding="utf-8"),
+                                       encoding="utf-8", newline="")
+        courses = self.store.courses()
+        written.append(self._write(self.layout.index_html, self._index(courses, stamp)))
+        for c in courses:
+            written += self._export_course(c, stamp)
+        return written
+
+    @staticmethod
+    def _write(path: Path, text: str) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".part")
+        tmp.write_text(text, encoding="utf-8", newline="")
+        tmp.replace(path)
+        return path
+
+    # ------------------------------------------------------------------ index
+    def _index(self, courses: list[dict], stamp: str) -> str:
+        cards = []
+        for c in courses:
+            n_mod = len(self.store.records(c["canvas_id"], "module", include_orphans=False))
+            n_pg = len(self.store.records(c["canvas_id"], "page", include_orphans=False))
+            n_as = len(self.store.records(c["canvas_id"], "assignment", include_orphans=False))
+            href = esc(f"{c['directory']}/course.html")
+            term = f'<p class="muted">{esc(c["term"])}</p>' if c.get("term") else ""
+            cards.append(
+                f'<a class="card" href="{href}">\n  <h2>{esc(c["name"])}</h2>\n'
+                f'  <p class="code">{esc(c["code"])}</p>\n  {term}\n'
+                f'  <p class="muted small">{n_mod} modules · {n_pg} pages · {n_as} assignments</p>\n</a>')
+        grid = "\n".join(cards) or '<p class="muted">No courses in this archive.</p>'
+        body = (f'<main class="content home">\n  <header class="page-head">\n'
+                f'    <h1>{esc(self.title)}</h1>\n    <p class="muted">{esc(self.base_url)}</p>\n'
+                f'  </header>\n  <section class="grid">\n{grid}\n  </section>\n</main>')
+        return _document(self.title, 0, body, stamp)
+
+    # ------------------------------------------------------------------ course
+    def _export_course(self, c: dict, stamp: str) -> list[Path]:
+        cid = c["canvas_id"]
+        course_dir = self.layout.root / c["directory"]
+        depth = len(c["directory"].split("/"))
+        syllabus = self.store.record(cid, "syllabus", "syllabus")
+        has_syllabus = bool(syllabus and syllabus.get("local_path"))
+        out: list[Path] = []
+
+        def page(active: str, heading: str, inner: str, filename: str) -> None:
+            body = (f'<div class="layout">\n{self._sidebar(c, depth, active, has_syllabus)}\n'
+                    f'  <main class="content">\n{self._header(c)}\n    <h2>{esc(heading)}</h2>\n'
+                    f'{inner}\n  </main>\n</div>')
+            out.append(self._write(course_dir / filename,
+                                   _document(f"{heading} · {c['name']}", depth, body, stamp)))
+
+        # course.html — modules
+        body = (f'<div class="layout">\n{self._sidebar(c, depth, "modules", has_syllabus)}\n'
+                f'  <main class="content">\n{self._header(c)}\n    <h2 id="modules">Modules</h2>\n'
+                f'{self._modules(cid, depth)}\n  </main>\n</div>')
+        out.append(self._write(course_dir / "course.html", _document(c["name"], depth, body, stamp)))
+
+        if has_syllabus:
+            link = _rel(depth) + esc(syllabus["local_path"])
+            page("syllabus", "Syllabus",
+                 f'<p><a class="open" href="{link}">Open the syllabus</a></p>', "syllabus.html")
+
+        anns = self.store.records(cid, "announcement", include_orphans=False)
+        page("announcements", "Announcements", self._list(
+            [(r["title"], _date(r.get("posted_at")), r.get("local_path")) for r in anns],
+            depth, "No announcements."), "announcements.html")
+
+        disc = self.store.records(cid, "discussion", include_orphans=False)
+        page("discussions", "Discussions", self._list(
+            [(r["title"], " · ".join(x for x in (
+                "Locked" if r["extra"].get("locked") or r["locked"] else "",
+                _date(r.get("posted_at"))) if x), r.get("local_path")) for r in disc],
+            depth, "No discussions."), "discussions.html")
+
+        asg = self.store.records(cid, "assignment", include_orphans=False)
+        rows = []
+        for r in asg:
+            e = r["extra"]
+            sub = " · ".join(x for x in (
+                f"Due {_date(e.get('due_at'))}" if e.get("due_at") else "",
+                f"{_trim(e['points'])} pts" if e.get("points") is not None else "") if x)
+            rows.append((r["title"], sub, r.get("local_path")))
+        page("assignments", "Assignments", self._list(rows, depth, "No assignments."),
+             "assignments.html")
+
+        pages = self.store.records(cid, "page", include_orphans=False)
+        pages.sort(key=lambda r: (0 if r["extra"].get("front_page") else 1, r["title"].lower()))
+        page("pages", "Pages", self._list(
+            [(r["title"] + ("  (front page)" if r["extra"].get("front_page") else ""), "",
+              r.get("local_path")) for r in pages], depth, "No pages."), "pages.html")
+
+        page("files", "Files", self._file_tree(cid, depth), "files.html")
+        return out
+
+    def _header(self, c: dict) -> str:
+        term = f" · {esc(c['term'])}" if c.get("term") else ""
+        return (f'    <header class="page-head">\n      <h1>{esc(c["name"])}</h1>\n'
+                f'      <p class="muted">{esc(c["code"])}{term}</p>\n    </header>')
+
+    def _sidebar(self, c: dict, depth: int, active: str, has_syllabus: bool) -> str:
+        links = [("modules", "Modules", "course.html"), ("syllabus", "Syllabus", "syllabus.html"),
+                 ("announcements", "Announcements", "announcements.html"),
+                 ("discussions", "Discussions", "discussions.html"),
+                 ("assignments", "Assignments", "assignments.html"),
+                 ("pages", "Pages", "pages.html"), ("files", "Files", "files.html")]
+        current = ' aria-current="page"'
+        items = "\n".join(
+            f'<li><a href="{esc(f)}"{current if k == active else ""}>{esc(lbl)}</a></li>'
+            for k, lbl, f in links if k != "syllabus" or has_syllabus)
+        return (f'  <nav class="sidebar" aria-label="Course sections">\n'
+                f'    <a class="home-link" href="{esc(_rel(depth))}index.html">← All courses</a>\n'
+                f'    <p class="sidebar-title">{esc(c["code"])}</p>\n'
+                f'    <button class="menu-toggle" type="button" aria-expanded="false">Sections</button>\n'
+                f'    <ul>\n{items}\n    </ul>\n  </nav>')
+
+    # ------------------------------------------------------------------ modules
+    def _modules(self, cid: int, depth: int) -> str:
+        mods = self.store.records(cid, "module", include_orphans=False)
+        if not mods:
+            return '<p class="muted">No modules.</p>'
+        items_all = self.store.records(cid, "moduleItem", include_orphans=False)
+        now = datetime.now(timezone.utc)
+        blocks = []
+        for m in sorted(mods, key=lambda r: (r.get("position") or 0)):
+            e = m["extra"]
+            state = e.get("state")
+            badge = {"completed": '<span class="chip done">Completed</span>',
+                     "started": '<span class="chip progress">In progress</span>',
+                     "locked": '<span class="chip locked">Locked</span>'}.get(state, "")
+            unlock = parse_iso(e.get("unlock_at"))
+            lock = ""
+            if unlock and unlock > now:
+                lock = f'<span class="chip locked">Unlocks {esc(_date(e.get("unlock_at")))}</span>'
+            draft = "" if e.get("published", True) else '<span class="chip draft">Unpublished</span>'
+            items = [i for i in items_all if i.get("parent_key") == m["key"]]
+            items.sort(key=lambda i: (i["extra"].get("indent", 0), i.get("position") or 0, i["key"]))
+            li = "\n".join(self._module_item(i, depth) for i in items) \
+                or '<li class="muted">No items.</li>'
+            blocks.append(
+                f'<details class="module" open>\n  <summary>\n'
+                f'    <span class="module-name">{esc(m["title"])}</span>\n    {badge}{lock}{draft}\n'
+                f'  </summary>\n  <ul class="module-items">\n{li}\n  </ul>\n</details>')
+        return "\n".join(blocks)
+
+    @staticmethod
+    def _module_item(i: dict, depth: int) -> str:
+        e = i["extra"]
+        indent = e.get("indent", 0)
+        style = f' style="margin-left:{min(indent, 6)}rem"' if indent > 0 else ""
+        kind = e.get("type", "")
+        if kind == "SubHeader":
+            return f'<li class="item subheader"{style}>{esc(i["title"])}</li>'
+        mark = '<span class="check" title="Completed">✓</span> ' if e.get("completed") else ""
+        lock = ' <span class="chip locked">Locked</span>' if i["locked"] else ""
+        chip = f'<span class="chip kind">{esc(_KIND_LABELS.get(kind, kind))}</span>'
+        ext = safe_external_url(e.get("external_url") or "")
+        if i.get("local_path"):
+            inner = f'<a href="{_rel(depth)}{esc(i["local_path"])}">{esc(i["title"])}</a>'
+        elif ext:
+            inner = (f'<a href="{esc(ext)}" rel="noopener noreferrer">{esc(i["title"])}</a> '
+                     '<span class="chip ext">external</span>')
+        else:
+            inner = f'<span class="unlinked">{esc(i["title"])}</span>'
+        return f'<li class="item"{style}>{mark}{inner} {chip}{lock}</li>'
+
+    # ------------------------------------------------------------------ lists
+    @staticmethod
+    def _list(rows: list[tuple], depth: int, empty: str) -> str:
+        if not rows:
+            return f'<p class="muted">{esc(empty)}</p>'
+        out = []
+        for title, sub, path in rows:
+            s = f'<span class="row-sub muted">{esc(sub)}</span>' if sub else ""
+            if path:
+                out.append(f'<li><a href="{_rel(depth)}{esc(path)}">{esc(title)}</a>{s}</li>')
+            else:
+                out.append(f'<li><span class="unlinked">{esc(title)}</span> '
+                           f'<span class="chip">not saved</span>{s}</li>')
+        return '<ul class="rows">\n' + "\n".join(out) + "\n</ul>"
+
+    # ------------------------------------------------------------------ files
+    def _file_tree(self, cid: int, depth: int) -> str:
+        files = self.store.records(cid, "file", include_orphans=False)
+        if not files:
+            return '<p class="muted">No files.</p>'
+        tree: dict = {}
+        for f in files:
+            full = f["extra"].get("full_path") or f["title"]
+            parts = [p for p in full.split("/") if p]
+            if parts and parts[0].lower() == "course files":
+                parts = parts[1:]
+            node = tree
+            for p in parts[:-1]:
+                node = node.setdefault(p, {})
+            node.setdefault("\0files", []).append(f)
+        return '<ul class="tree">\n' + self._tree_nodes(tree, depth, 0) + "\n</ul>"
+
+    def _tree_nodes(self, node: dict, depth: int, level: int) -> str:
+        if level >= MAX_TREE_DEPTH:
+            return '<li class="muted">…</li>'
+        out = []
+        folders = sorted((k for k in node if k != "\0files"), key=str.lower)
+        for name in folders:
+            kids = self._tree_nodes(node[name], depth, level + 1) or '<li class="muted">Empty</li>'
+            out.append(f'<li class="folder">\n  <details{" open" if level == 0 else ""}>\n'
+                       f'    <summary>{esc(name)}</summary>\n    <ul>\n{kids}\n    </ul>\n'
+                       f'  </details>\n</li>')
+        for f in sorted(node.get("\0files", []), key=lambda r: r["title"].lower()):
+            size = f' <span class="row-sub muted">{_byte_size(f["size_bytes"])}</span>' \
+                if f.get("size_bytes") else ""
+            lock = ' <span class="chip locked">Locked</span>' if f["locked"] else ""
+            path = f.get("local_path")
+            on_disk = path and (self.layout.root / path).is_file()
+            if on_disk:
+                out.append(f'<li class="file"><a href="{_rel(depth)}{esc(path)}">{esc(f["title"])}</a>'
+                           f"{size}{lock}</li>")
+            else:
+                out.append(f'<li class="file"><span class="unlinked">{esc(f["title"])}</span> '
+                           f'<span class="chip">not downloaded</span>{size}{lock}</li>')
+        return "\n".join(out)

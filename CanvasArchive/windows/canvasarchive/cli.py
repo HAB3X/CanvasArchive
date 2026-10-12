@@ -9,6 +9,8 @@ from urllib.parse import urlparse
 
 from . import credentials, studio_sources
 from .client import CanvasClient, CanvasError
+from .config import build_services, load_settings, open_archive
+from .exporter import StaticSiteExporter
 
 
 def _client() -> CanvasClient:
@@ -77,12 +79,106 @@ def cmd_studio_probe(args: argparse.Namespace) -> int:
     return 0
 
 
+def _settings(args: argparse.Namespace):
+    s = load_settings()
+    if getattr(args, "archive", None):
+        s.archive_dir = args.archive
+    return s
+
+
+def cmd_sync(args: argparse.Namespace) -> int:
+    def progress(phase, course_id, done, total, detail):
+        where = f" [{course_id}]" if course_id else ""
+        counts = f" {done}/{total}" if total else ""
+        print(f"{phase}{where}{counts} {detail}".rstrip(), file=sys.stderr)
+
+    try:
+        svc = build_services(_settings(args), progress=progress)
+    except credentials.CredentialsUnavailable as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    with svc.client:
+        try:
+            ids = args.course or [int(c["id"]) for c in svc.engine.discover_courses()]
+            plan = svc.engine.plan(ids)
+            print(f"planned {len(plan.plans)} course(s), {plan.total_items} item(s): "
+                  f"{plan.items('create')} new, {plan.items('updateRevision')} changed, "
+                  f"{plan.items('orphan')} gone from Canvas, ~{plan.download_estimate} bytes")
+            if args.dry_run:
+                return 0
+            summary = svc.engine.run(plan=plan)
+            StaticSiteExporter(svc.store, svc.layout, "Canvas Archive", svc.client.base_url).export()
+        except CanvasError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
+        finally:
+            svc.index.close()
+            svc.store.close()
+    print(f"updated {summary.items_updated} of {summary.items_discovered}, "
+          f"{summary.bytes_downloaded} bytes, {len(summary.failures)} failure(s)")
+    for f in summary.failures[:25]:
+        print(f"  failed {f['kind']} {f['key']}: {f['message']}")
+    print(f"archive: {svc.layout.index_html}")
+    return 1 if summary.failures else 0
+
+
+def cmd_export(args: argparse.Namespace) -> int:
+    layout, store, index = open_archive(_settings(args))
+    try:
+        try:
+            base, _ = credentials.load()
+        except credentials.CredentialsUnavailable:
+            base = ""
+        n = len(StaticSiteExporter(store, layout, "Canvas Archive", base).export())
+    finally:
+        index.close()
+        store.close()
+    print(f"wrote {n} pages to {layout.root}")
+    return 0
+
+
+def cmd_search(args: argparse.Namespace) -> int:
+    layout, store, index = open_archive(_settings(args))
+    try:
+        hits = index.search(" ".join(args.query), args.limit)
+    finally:
+        index.close()
+        store.close()
+    for h in hits:
+        snippet = h.snippet.replace("<b>", "[").replace("</b>", "]").replace("\n", " ")
+        print(f"{h.kind:12} {h.title}\n             {h.path}\n             {snippet}")
+    return 0 if hits else 1
+
+
+def cmd_serve(args: argparse.Namespace) -> int:
+    from .web import serve
+    serve(args.port, not args.no_browser)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="canvasarchive")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("login").set_defaults(fn=cmd_login)
     sub.add_parser("logout").set_defaults(fn=cmd_logout)
     sub.add_parser("courses").set_defaults(fn=cmd_courses)
+    sy = sub.add_parser("sync", help="download / update the archive")
+    sy.add_argument("--archive", help="archive folder (default from settings)")
+    sy.add_argument("--course", type=int, action="append", help="course id (repeatable)")
+    sy.add_argument("--dry-run", action="store_true", help="show the plan and stop")
+    sy.set_defaults(fn=cmd_sync)
+    ex = sub.add_parser("export", help="rebuild the static site from the local store")
+    ex.add_argument("--archive")
+    ex.set_defaults(fn=cmd_export)
+    se = sub.add_parser("search", help="full-text search the archive")
+    se.add_argument("query", nargs="+")
+    se.add_argument("--archive")
+    se.add_argument("--limit", type=int, default=10)
+    se.set_defaults(fn=cmd_search)
+    sv = sub.add_parser("serve", help="run the local web UI")
+    sv.add_argument("--port", type=int, default=8765)
+    sv.add_argument("--no-browser", action="store_true")
+    sv.set_defaults(fn=cmd_serve)
     sp = sub.add_parser("studio-probe")
     sp.add_argument("ident", help="media uuid or numeric file id")
     sp.set_defaults(fn=cmd_studio_probe)
