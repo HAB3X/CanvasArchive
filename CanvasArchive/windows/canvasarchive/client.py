@@ -247,6 +247,12 @@ class CanvasClient:
                 yield data
             url = link_header.next_url(resp.headers.get("link"), base=url)  # type: ignore[union-attr]
 
+    def get_bytes(self, url: str) -> tuple[bytes, dict[str, str]]:
+        """GET any absolute URL. The token is only sent to the Canvas origin, so
+        a non-Canvas asset host (S3 / CloudFront / inst-fs) gets no Authorization."""
+        resp = self._send(self._api_url(url))
+        return resp.content, {k.lower(): v for k, v in resp.headers.items()}  # type: ignore[union-attr]
+
     def download(self, url: str, dest: Path) -> Download:
         out = self._send(self._api_url(url), stream_to=dest)
         assert isinstance(out, Download)

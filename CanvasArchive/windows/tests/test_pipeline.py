@@ -1,0 +1,168 @@
+import httpx
+
+from canvasarchive.client import CanvasClient
+from canvasarchive.layout import ArchiveLayout
+from canvasarchive.pipeline import (
+    AssetPipeline, MediaPreferences, course_context, keep_embed, normalized_text_data,
+)
+from canvasarchive.ratelimit import RateLimiter
+from canvasarchive.references import FileNameHint, ImageStrategy, Kind
+from canvasarchive.video import DisabledVideoLocalizer
+
+BASE = "https://lms.example.edu"
+
+
+def make(tmp_path, handler=lambda r: httpx.Response(404), video=None):
+    layout = ArchiveLayout(tmp_path / "arc")
+    layout.ensure_directories()
+    client = CanvasClient(BASE, lambda: "TOKEN", transport=httpx.MockTransport(handler),
+                          rate_limiter=RateLimiter(sleeper=lambda s: None))
+    return AssetPipeline(client, layout, video or DisabledVideoLocalizer()), layout
+
+
+def test_course_context_depths(tmp_path):
+    root = tmp_path / "arc"
+    cd = root / "courses" / "X-1"
+    assert course_context(root, cd / "pages").depth_within_course == 1
+    assert course_context(root, cd / "pages").depth_from_archive_root == 3
+    assert course_context(root, cd).depth_within_course == 0
+    assert course_context(root, cd / "pages").course_dir == cd.resolve()
+    assert course_context(root, tmp_path / "elsewhere").depth_from_archive_root == 1
+
+
+def test_localize_repoints_files_and_images_relative_to_html_dir(tmp_path):
+    pipe, layout = make(tmp_path)
+    course = layout.course_dir("X", 9)
+    html = ('<p><a href="/courses/9/files/5/download?verifier=v">Slides</a>'
+            '<img src="/files/6/preview"><a href="/courses/9/pages/intro">Intro</a>'
+            '<a href="https://example.com/x">ext</a></p>')
+    idx = {5: FileNameHint("Slides.pdf", "course files/Week 1")}
+    r = pipe.localize(html, 9, course / "pages", file_index=idx)
+    assert 'href="../files/Week 1/Slides.pdf"' in r.html
+    assert 'src="../files/by-id/6"' in r.html
+    assert 'href="../pages/intro.html"' in r.html
+    assert 'href="https://example.com/x"' in r.html
+    kinds = {ref.canvas_file_id: ref.kind for ref in r.asset_refs if ref.canvas_file_id}
+    assert kinds == {5: Kind.FILE, 6: Kind.IMAGE}
+    assert '<meta charset="utf-8">' in r.html
+
+
+def test_youtube_kept_with_fallback_link(tmp_path):
+    pipe, layout = make(tmp_path)
+    html = '<iframe src="https://www.youtube.com/embed/dQw4w9WgXcQ"></iframe>'
+    r = pipe.localize(html, 1, layout.course_dir("X", 1) / "pages")
+    assert 'loading="lazy"' in r.html and "Watch on YouTube" in r.html
+    assert r.media_outcomes[0].kind == "keptRemoteEmbed"
+
+
+def test_external_tool_becomes_card_and_shortcuts_are_written(tmp_path):
+    pipe, layout = make(tmp_path)
+    course = layout.course_dir("X", 1)
+    html = '<iframe title="Quiz 1" src="https://www.gradescope.com/courses/1/assignments/2"></iframe>'
+    r = pipe.localize(html, 1, course / "pages")
+    assert "canvas-archive-card" in r.html and "<iframe" not in r.html
+    assert (course / "media/shortcuts/Quiz 1.webloc").is_file()
+    assert (course / "media/shortcuts/Quiz 1.url").read_bytes().startswith(b"[InternetShortcut]\r\n")
+    assert r.media_outcomes[0].kind == "placeholderCard"
+
+
+def test_studio_embed_downloads_best_rendition(tmp_path):
+    mid = "8f1b100a-4ea0-4137-965b-87ec05fd2163-24621"
+    calls = []
+
+    def handler(req):
+        calls.append(str(req.url))
+        if req.url.path == "/api/v1/media_attachments/24621/info":
+            return httpx.Response(200, json={"media_sources": [
+                {"url": "https://cdn.example.com/hi.mp4", "content_type": "video/mp4", "height": 1080},
+                {"url": "https://cdn.example.com/lo.mp4", "content_type": "video/mp4", "height": 720}]})
+        if req.url.host == "cdn.example.com":
+            assert "authorization" not in req.headers
+            return httpx.Response(200, content=b"VIDEO" if "lo.mp4" in req.url.path else b"BIG")
+        return httpx.Response(404)
+
+    pipe, layout = make(tmp_path, handler)
+    course = layout.course_dir("X", 1)
+    html = (f'<iframe class="lti-embed" title="Lecture 1" src="https://griffith.instructuremedia.com/lti/'
+            f'launch?custom_arc_media_id={mid}&amp;custom_arc_display_download=true"></iframe>')
+    r = pipe.localize(html, 1, course / "pages")
+    assert '<video controls preload="metadata" src="../media/video/Lecture 1.mp4">' in r.html
+    assert (course / "media/video/Lecture 1.mp4").read_bytes() == b"VIDEO"
+    assert r.media_outcomes[0].kind == "localizedVideo"
+
+
+def test_studio_failure_falls_back_to_card_with_reason(tmp_path):
+    pipe, layout = make(tmp_path)   # every endpoint 404s
+    html = ('<iframe src="https://x.instructuremedia.com/lti/launch?'
+            'custom_arc_media_id=e6fac58f-7c04-4339-9aee-8e64959957f8"></iframe>')
+    r = pipe.localize(html, 1, layout.course_dir("X", 1) / "pages")
+    assert "canvas-archive-card" in r.html and "didn't return a downloadable copy" in r.html
+
+
+def test_studio_disabled_by_policy(tmp_path):
+    pipe, layout = make(tmp_path)
+    html = ('<iframe src="https://x.instructuremedia.com/lti/launch?'
+            'custom_arc_media_id=aaaaaaaa-0000-0000-0000-000000000000-5"></iframe>')
+    r = pipe.localize(html, 1, layout.course_dir("X", 1) / "pages",
+                      media=MediaPreferences(canvas_studio="embedOnly"))
+    assert "turned off" in r.html
+
+
+def test_math_is_injected_with_depth(tmp_path):
+    pipe, layout = make(tmp_path)
+    r = pipe.localize(r"<p>\(x^2\)</p>", 1, layout.course_dir("X", 1) / "pages")
+    assert 'href="../../../vendor/katex/katex.min.css"' in r.html
+    assert any(a.kind == Kind.STYLESHEET for a in r.asset_refs)
+
+
+def test_mojibake_repaired_during_localize(tmp_path):
+    pipe, layout = make(tmp_path)
+    mangled = "“Hello” — café".encode("utf-8").decode("latin-1")
+    r = pipe.localize(f"<p>{mangled}</p>", 1, layout.course_dir("X", 1) / "pages")
+    assert "“Hello”" in r.html
+
+
+def test_fetch_assets_dedupes_and_strips_auth_for_remote(tmp_path):
+    seen = []
+
+    def handler(req):
+        seen.append(req)
+        if req.url.host == "lms.example.edu" and "/files/5/download" in req.url.path:
+            return httpx.Response(200, content=b"PDFDATA")
+        if req.url.host == "cdn.example.com":
+            return httpx.Response(200, content=b"IMG", headers={"content-type": "image/png"})
+        return httpx.Response(404)
+
+    pipe, layout = make(tmp_path, handler)
+    course = layout.course_dir("X", 1)
+    html = ('<a href="/files/5/download">a</a><a href="/courses/1/files/5">b</a>'
+            '<img src="https://cdn.example.com/p.png">')
+    r = pipe.localize(html, 1, course / "pages")
+    results = pipe.fetch_assets(r.asset_refs, course)
+    assert (course / "files/by-id/5").read_bytes() == b"PDFDATA"
+    assert (course / r.asset_refs[-1].planned_relative_path).read_bytes() == b"IMG"
+    cdn = [q for q in seen if q.url.host == "cdn.example.com"]
+    assert cdn and "authorization" not in cdn[0].headers
+    file_calls = [q for q in seen if "/files/5/download" in q.url.path]
+    assert len(file_calls) == 1               # two links, one download
+    assert len(results) == 3
+
+
+def test_fetch_failure_is_captured_not_raised(tmp_path):
+    pipe, layout = make(tmp_path)
+    course = layout.course_dir("X", 1)
+    r = pipe.localize('<a href="/files/9/download">a</a>', 1, course / "pages")
+    results = pipe.fetch_assets(r.asset_refs, course)
+    assert isinstance(next(iter(results.values())), Exception)
+
+
+def test_text_normalisation():
+    assert normalized_text_data(b"\xef\xbb\xbfWEBVTT", "vtt", None) == b"WEBVTT"
+    assert normalized_text_data("caf\xe9".encode("latin-1"), "srt", None) == "caf\xe9".encode()
+    assert normalized_text_data(b"\x89PNG\xff", "png", "image/png") == b"\x89PNG\xff"
+
+
+def test_keep_embed_is_lazy_once():
+    out = keep_embed('<iframe src="x"></iframe>', "https://y", "Watch")
+    assert out.count('loading="lazy"') == 1
+    assert keep_embed(out.split("\n")[0], "https://y", "Watch").count('loading="lazy"') == 1
