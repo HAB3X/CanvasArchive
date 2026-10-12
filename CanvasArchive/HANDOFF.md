@@ -88,3 +88,9 @@ that is still a "keep a link" card to see what Canvas actually returns.
 - Vendor payload (KaTeX 0.16.11 / MathJax 3.2.2) is present under
   `Sources/CanvasArchiveCore/Resources/vendor/`; re-run `fetch-vendor.sh` to
   refresh it.
+
+## Windows / Linux port
+
+Started 2026-10-12 in `windows/` (Python, runs on Windows/Linux/macOS). Only the
+foundation is ported — see `windows/README.md` for the port map and status.
+CI for all three OSes is in `../.github/workflows/python-port.yml` (not yet run).
