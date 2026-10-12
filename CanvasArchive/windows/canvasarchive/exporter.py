@@ -174,6 +174,20 @@ class StaticSiteExporter:
         page("assignments", "Assignments", self._list(rows, depth, "No assignments."),
              "assignments.html")
 
+        quizzes = self.store.records(cid, "quiz", include_orphans=False)
+        rows = []
+        for r in quizzes:
+            e = r["extra"]
+            best = max((a.get("kept_score") if a.get("kept_score") is not None else a.get("score")
+                        for a in e.get("attempts") or [] if a.get("score") is not None), default=None)
+            sub = " · ".join(x for x in (
+                f"Due {_date(e.get('due_at'))}" if e.get("due_at") else "",
+                f"{_trim(best)} / {_trim(e['points'])} pts" if best is not None and e.get("points")
+                else f"{_trim(e['points'])} pts" if e.get("points") else "",
+                "" if e.get("questions_available") else "questions not available") if x)
+            rows.append((r["title"], sub, r.get("local_path")))
+        page("quizzes", "Quizzes", self._list(rows, depth, "No quizzes."), "quizzes.html")
+
         page("grades", "Grades", self._grades(cid), "grades.html")
 
         pages = self.store.records(cid, "page", include_orphans=False)
@@ -195,6 +209,7 @@ class StaticSiteExporter:
                  ("announcements", "Announcements", "announcements.html"),
                  ("discussions", "Discussions", "discussions.html"),
                  ("assignments", "Assignments", "assignments.html"),
+                 ("quizzes", "Quizzes", "quizzes.html"),
                  ("grades", "Grades", "grades.html"),
                  ("pages", "Pages", "pages.html"), ("files", "Files", "files.html")]
         current = ' aria-current="page"'

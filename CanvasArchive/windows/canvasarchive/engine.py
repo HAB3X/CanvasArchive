@@ -25,7 +25,7 @@ from urllib.parse import quote, unquote
 
 from . import html_scan as hs
 from . import syncdiff
-from .client import CanvasClient, CanvasError
+from .client import CanvasClient, CanvasError, NotFoundError, UnauthorizedError
 from .content_hasher import hash_html, signature
 from .layout import ArchiveLayout
 from .pipeline import AssetPipeline, MediaPreferences
@@ -166,6 +166,95 @@ def superseded_relative_path(live: str, revision: int) -> str:
     return str(p.with_name(name)).replace("\\", "/")
 
 
+def _attachments(raw: Any) -> list[dict]:
+    """Canvas file objects on a topic / entry (`attachments`, or a single `attachment`)."""
+    items = raw if isinstance(raw, list) else ([raw] if isinstance(raw, dict) else [])
+    out = []
+    for a in items:
+        if not isinstance(a, dict) or _int(a.get("id")) is None:
+            continue
+        out.append({"id": _int(a["id"]),
+                    "name": a.get("display_name") or a.get("filename") or str(a["id"]),
+                    "url": a.get("url"), "size": a.get("size"),
+                    "mime": a.get("content-type") or a.get("content_type")})
+    return out
+
+
+def attachment_path(topic_id: int, att: dict) -> str:
+    """Course-relative home of a discussion attachment."""
+    return f"discussions/attachments/{topic_id}/" + sanitize_component(f"{att['id']}-{att['name']}")
+
+
+def _attachment_list_html(topic_id: int, atts: list[dict]) -> str:
+    if not atts:
+        return ""
+    lis = []
+    for a in atts:
+        href = quote("attachments/" + f"{topic_id}/" + sanitize_component(f"{a['id']}-{a['name']}"),
+                     safe="/")
+        lis.append(f'<li><a href="{hs.encode_attribute(href)}">{hs.encode_text(a["name"])}</a></li>')
+    return '<ul class="entry-attachments">' + "".join(lis) + "</ul>"
+
+
+def _fmt(value: Any) -> str:
+    return "" if value is None else str(value)
+
+
+def quiz_html(q: dict) -> str:
+    """The archived quiz page: description, settings, your attempts, questions."""
+    e = hs.encode_text
+    attempts_allowed = q.get("allowed_attempts")
+    rows = [("Type", q.get("quiz_type")), ("Points", q.get("points")),
+            ("Questions", q.get("question_count")), ("Time limit (min)", q.get("time_limit")),
+            ("Allowed attempts", "unlimited" if attempts_allowed == -1 else attempts_allowed),
+            ("Due", q.get("due_at")), ("Available from", q.get("unlock_at")),
+            ("Available until", q.get("lock_at"))]
+    meta = "".join("<tr><th>%s</th><td>%s</td></tr>" % (e(k), e(_fmt(v)))
+                   for k, v in rows if v not in (None, ""))
+    out = ["<h1>%s</h1>" % e(q.get("title") or "Quiz")]
+    if q.get("description"):
+        out.append('<div class="quiz-description">%s</div>' % q["description"])
+    if meta:
+        out.append('<table class="quiz-meta">%s</table>' % meta)
+
+    attempts = q.get("attempts") or []
+    if attempts:
+        trs = "".join(
+            "<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>" % (
+                e(_fmt(a.get("attempt"))), e(_fmt(a.get("score"))), e(_fmt(a.get("kept_score"))),
+                e(_fmt(a.get("finished_at"))), e(_fmt(a.get("workflow_state"))))
+            for a in attempts)
+        out.append('<h2>Your attempts</h2><table class="quiz-attempts"><tr><th>Attempt</th>'
+                   "<th>Score</th><th>Kept</th><th>Finished</th><th>State</th></tr>" + trs +
+                   "</table>")
+
+    questions = q.get("questions") or []
+    if questions:
+        out.append('<h2>Questions</h2><ol class="quiz-questions">')
+        for qu in questions:
+            pts = ""
+            if qu.get("points") is not None:
+                pts = ' <span class="muted">(%s pts)</span>' % e(_fmt(qu["points"]))
+            answers = []
+            for a in qu.get("answers") or []:
+                correct = bool(a.get("correct"))
+                answers.append("<li%s>%s%s</li>" % (
+                    ' class="correct"' if correct else "",
+                    a.get("html") or e(a.get("text") or ""), " ✓" if correct else ""))
+            answer_block = '<ul class="qanswers">%s</ul>' % "".join(answers) if answers else ""
+            given = ""
+            if qu.get("answer") not in (None, "", []):
+                given = '<p class="your-answer"><em>Your answer:</em> %s</p>' % e(_fmt(qu["answer"]))
+            out.append('<li><div class="qname"><strong>%s</strong>%s</div><div class="qtext">%s</div>'
+                       "%s%s</li>" % (e(qu.get("name") or ""), pts, qu.get("text") or "",
+                                      answer_block, given))
+        out.append("</ol>")
+    elif q.get("questions_unavailable"):
+        out.append('<p class="muted">Canvas did not make this quiz\'s questions available '
+                   "to your account.</p>")
+    return "\n".join(out)
+
+
 # --------------------------------------------------------------------------
 # course graph
 # --------------------------------------------------------------------------
@@ -186,6 +275,7 @@ class CourseGraph:
     pages: list[dict] = field(default_factory=list)
     assignments: list[dict] = field(default_factory=list)
     assignment_groups: list[dict] = field(default_factory=list)
+    quizzes: list[dict] = field(default_factory=list)
     topics: list[dict] = field(default_factory=list)
     folders: list[dict] = field(default_factory=list)
     files: list[dict] = field(default_factory=list)
@@ -266,6 +356,27 @@ class SyncEngine:
         except Exception as e:   # noqa: BLE001 - one bad record must not stop the course
             ledger.record(kind, key, phase, e)
         return None
+
+    def _guard_optional(self, kind: str, key: str, phase: str, ledger: FailureLedger,
+                        fn: Callable[[], Any]):
+        """Like _guard, but 401/403/404 mean "this course does not offer it" (a
+        disabled Quizzes tab, say) and are not failures."""
+        try:
+            return fn()
+        except (NotFoundError, UnauthorizedError):
+            return None
+        except Exception as e:   # noqa: BLE001
+            ledger.record(kind, key, phase, e)
+            return None
+
+    @staticmethod
+    def _silent(fn: Callable[[], Any]) -> Any:
+        """Optional detail: a 401/403/404 here is normal (the instructor hides it),
+        so it is not a failure and never reaches the ledger."""
+        try:
+            return fn()
+        except Exception:   # noqa: BLE001
+            return None
 
     def _list(self, path: str, params: Optional[dict] = None) -> list:
         return list(self.client.paginate(path, params))
@@ -401,6 +512,49 @@ class SyncEngine:
                                         "weight": gr.get("group_weight") or 0,
                                         "position": gr.get("position") or 0})
 
+        # quizzes (classic). Details need the questions endpoint, which is often
+        # closed to students, so fall back to the attempt's own question list.
+        qlist = self._guard_optional("quiz", key, "fetchingMetadata", ledger,
+                                    lambda: self._list(f"courses/{course_id}/quizzes"))
+        for q in qlist or []:
+            if cancel.is_cancelled:
+                break
+            qid = _int(q.get("id"))
+            d = {"id": qid, "title": q.get("title") or "", "description": q.get("description"),
+                 "quiz_type": q.get("quiz_type"), "due_at": q.get("due_at"),
+                 "lock_at": q.get("lock_at"), "unlock_at": q.get("unlock_at"),
+                 "points": q.get("points_possible"), "question_count": q.get("question_count"),
+                 "time_limit": q.get("time_limit"), "allowed_attempts": q.get("allowed_attempts"),
+                 "locked": bool(q.get("locked_for_user")), "lock_explanation": q.get("lock_explanation"),
+                 "html_url": q.get("html_url"), "published": q.get("published", True),
+                 "updated_at": q.get("updated_at"), "attempts": [], "questions": [],
+                 "questions_unavailable": False}
+            if with_page_bodies:
+                subs = self._silent(lambda: self.client.get_json(
+                    f"courses/{course_id}/quizzes/{qid}/submissions"))
+                attempts = (subs or {}).get("quiz_submissions") if isinstance(subs, dict) else None
+                d["attempts"] = [{k: a.get(k) for k in ("id", "attempt", "score", "kept_score",
+                                                        "started_at", "finished_at", "time_spent",
+                                                        "workflow_state", "quiz_points_possible")}
+                                 for a in (attempts or [])]
+                raw_q = self._silent(lambda: self._list(f"courses/{course_id}/quizzes/{qid}/questions"))
+                if not raw_q and d["attempts"]:
+                    last = max(d["attempts"], key=lambda a: a.get("attempt") or 0)
+                    sq = self._silent(lambda: self.client.get_json(
+                        f"quiz_submissions/{last['id']}/questions"))
+                    raw_q = (sq or {}).get("quiz_submission_questions") if isinstance(sq, dict) else None
+                for n, rq in enumerate(raw_q or []):
+                    d["questions"].append({
+                        "id": _int(rq.get("id")), "name": rq.get("question_name") or f"Question {n + 1}",
+                        "text": rq.get("question_text"), "type": rq.get("question_type"),
+                        "points": rq.get("points_possible"), "position": rq.get("position") or n,
+                        "answers": [{"text": a.get("text"), "html": a.get("html"),
+                                     "correct": bool(a.get("weight") and a.get("weight") > 0)}
+                                    for a in (rq.get("answers") or []) if isinstance(a, dict)],
+                        "answer": rq.get("answer")})
+                d["questions_unavailable"] = not d["questions"]
+            g.quizzes.append(d)
+
         # discussions + announcements
         seen_topics: set[int] = set()
         topics = self._guard("discussion", key, "fetchingMetadata", ledger,
@@ -458,7 +612,8 @@ class SyncEngine:
                 "updated_at": t.get("updated_at"), "posted_at": t.get("posted_at"),
                 "announcement": announcement, "locked_for_user": bool(t.get("locked_for_user")),
                 "locked": bool(t.get("locked")), "unlock_at": t.get("unlock_at"),
-                "lock_at": t.get("lock_at"), "author": author, "html_url": t.get("html_url")}
+                "lock_at": t.get("lock_at"), "author": author, "html_url": t.get("html_url"),
+                "attachments": _attachments(t.get("attachments"))}
 
     @staticmethod
     def _file_dict(f: dict) -> dict:
@@ -481,8 +636,8 @@ class SyncEngine:
 
     def _priors(self, course_id: int) -> dict[str, dict[str, dict]]:
         out: dict[str, dict[str, dict]] = {}
-        for kind in ("syllabus", "page", "assignment", "announcement", "discussion", "module",
-                     "moduleItem", "file"):
+        for kind in ("syllabus", "page", "assignment", "quiz", "announcement", "discussion",
+                     "module", "moduleItem", "file"):
             out[kind] = {r["key"]: r for r in self.store.records(course_id, kind)}
         return out
 
@@ -516,6 +671,14 @@ class SyncEngine:
                 add("assignment", str(a["id"]), syncdiff.Remote(
                     updated_at=parse_iso(a["updated_at"]), locked_for_user=a["locked"],
                     unlock_at=parse_iso(a["unlock_at"]), lock_at=parse_iso(a["lock_at"])))
+            for q in g.quizzes:
+                add("quiz", str(q["id"]), syncdiff.Remote(
+                    updated_at=parse_iso(q["updated_at"]),
+                    content_hash=signature([q["title"], q["due_at"], q["lock_at"], q["unlock_at"],
+                                            str(q["points"]), str(q["question_count"]),
+                                            q["description"]]),
+                    locked_for_user=q["locked"], unlock_at=parse_iso(q["unlock_at"]),
+                    lock_at=parse_iso(q["lock_at"])))
             for t in g.topics:
                 add("announcement" if t["announcement"] else "discussion", str(t["id"]),
                     syncdiff.Remote(updated_at=parse_iso(t["updated_at"]),
@@ -721,9 +884,7 @@ class SyncEngine:
                 if att.get("id"):
                     name = sanitize_component(att.get("name") or str(att["id"]))
                     planned = f"submissions/{a['id']}/{name}"
-                    done = self.store.asset(self.layout.relative_path(course_dir / planned))
-                    if done and done.get("state") == "complete" \
-                            and (course_dir / planned).is_file():
+                    if self._have_asset(course_dir, planned):
                         continue      # a submitted file never changes; don't refetch it
                     refs.append(DiscoveredAssetRef(Kind.FILE, att.get("url") or "", att["id"], planned))
             section("assignment", str(a["id"]), a["name"], a["description"], "assignments",
@@ -733,6 +894,20 @@ class SyncEngine:
                            "submission": a["submission"], "rubric": a["rubric"],
                            "group_id": a["group_id"], "lock_explanation": a["lock_explanation"]},
                     canvas_id=a["id"])
+
+        for q in g.quizzes:
+            if cancel.is_cancelled:
+                break
+            mark("quiz", str(q["id"]))
+            qdoc = quiz_html(q)
+            section("quiz", str(q["id"]), q["title"], qdoc, "quizzes", str(q["id"]),
+                    q["updated_at"], q["locked"], q["unlock_at"], q["lock_at"],
+                    extra={"points": q["points"], "question_count": q["question_count"],
+                           "due_at": q["due_at"], "quiz_type": q["quiz_type"],
+                           "attempts": q["attempts"], "html_url": q["html_url"],
+                           "questions_available": bool(q["questions"]),
+                           "lock_explanation": q["lock_explanation"]},
+                    canvas_id=q["id"])
 
         for t in g.topics:
             if cancel.is_cancelled:
@@ -752,7 +927,12 @@ class SyncEngine:
                                    f"courses/{course_id}/discussion_topics/{tid}/view"))
             if isinstance(view, dict):
                 flat = self._flatten_entries(view.get("view") or [], 0, None)
-            doc = t["message"] or ""
+            doc = (t["message"] or "") + _attachment_list_html(tid, t["attachments"])
+            for att in t["attachments"] + [a for e in flat for a in e["attachments"]]:
+                planned = attachment_path(tid, att)
+                if self._have_asset(course_dir, planned):
+                    continue      # an attachment never changes; don't refetch it
+                refs.append(DiscoveredAssetRef(Kind.FILE, att.get("url") or "", att["id"], planned))
             for e in flat:
                 who = e.get("author") or ""
                 doc += (f'\n<article class="discussion-entry" data-depth="{e["depth"]}" '
@@ -760,11 +940,13 @@ class SyncEngine:
                 if who:
                     doc += f'<p class="discussion-entry-author">{hs.encode_text(who)}</p>'
                 doc += e.get("message_html") or ""
+                doc += _attachment_list_html(tid, e["attachments"])
                 doc += "</article>"
             section("discussion", str(tid), t["title"], doc or None, "discussions", str(tid),
                     t["updated_at"], t["locked_for_user"], t["unlock_at"], t["lock_at"],
                     extra={"locked": t["locked"], "html_url": t["html_url"],
-                           "reply_count": len(flat)},
+                           "reply_count": len(flat),
+                           "attachments": t["attachments"]},
                     canvas_id=tid, author=t["author"], posted_at=t["posted_at"])
             entries[tid] = flat
 
@@ -910,6 +1092,10 @@ class SyncEngine:
             "folder_names": g.folder_names,
         }
 
+    def _have_asset(self, course_dir: Path, planned: str) -> bool:
+        done = self.store.asset(self.layout.relative_path(course_dir / planned))
+        return bool(done and done.get("state") == "complete" and (course_dir / planned).is_file())
+
     @property
     def media_keep_superseded(self) -> bool:
         return True
@@ -923,7 +1109,8 @@ class SyncEngine:
                         "message_html": ("<p><em>[deleted]</em></p>" if n.get("deleted")
                                          else n.get("message")),
                         "created_at": n.get("created_at"), "updated_at": n.get("updated_at"),
-                        "depth": depth})
+                        "depth": depth,
+                        "attachments": _attachments(n.get("attachments") or n.get("attachment"))})
             kids = n.get("replies") or []
             if kids:
                 out += SyncEngine._flatten_entries(kids, depth + 1, nid)
@@ -944,6 +1131,8 @@ class SyncEngine:
             target = "../../" + self._planner.assignment(cid)
         elif t == "Discussion" and cid:
             target = "../../" + self._planner.discussion(cid)
+        elif t == "Quiz" and cid:
+            target = "../../" + self._planner.quiz(cid)
         elif t == "File" and cid:
             hint = file_index.get(cid)
             target = "../../" + self._planner.file(cid, hint.display_name if hint else None,
@@ -1019,7 +1208,8 @@ class SyncEngine:
 
         for kind, key, w in r["writes"]:
             write_record(kind, key, w)
-            if index and kind in ("syllabus", "page", "assignment", "announcement", "discussion"):
+            if index and kind in ("syllabus", "page", "assignment", "quiz", "announcement",
+                                  "discussion"):
                 if w.get("plain") is not None and w.get("local_path"):
                     if w.get("wrote") or w.get("action") in (syncdiff.UNCHANGED, syncdiff.RELOCK):
                         index.upsert(cid, kind, key, w.get("title") or key, w.get("plain", ""),
@@ -1056,8 +1246,8 @@ class SyncEngine:
         for kind, seen_keys in r["seen"].items():
             store.mark_orphans(cid, kind, seen_keys)
         # kinds that exist locally but were not seen at all this run
-        for kind in ("syllabus", "page", "assignment", "announcement", "discussion", "module",
-                     "moduleItem", "file"):
+        for kind in ("syllabus", "page", "assignment", "quiz", "announcement", "discussion",
+                     "module", "moduleItem", "file"):
             if kind not in r["seen"]:
                 store.mark_orphans(cid, kind, set())
         return discovered, updated

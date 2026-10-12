@@ -40,7 +40,7 @@ CREATE INDEX IF NOT EXISTS records_kind ON records(kind);
 CREATE TABLE IF NOT EXISTS entries (
   course_id INTEGER NOT NULL, topic_id INTEGER NOT NULL, canvas_id INTEGER NOT NULL,
   parent_id INTEGER, author TEXT, message_html TEXT, created_at TEXT, updated_at TEXT,
-  depth INTEGER NOT NULL DEFAULT 0,
+  depth INTEGER NOT NULL DEFAULT 0, attachments TEXT,
   PRIMARY KEY (course_id, topic_id, canvas_id)
 );
 CREATE TABLE IF NOT EXISTS assets (
@@ -75,6 +75,9 @@ class Store:
             if self.path != ":memory:":
                 self._db.execute("PRAGMA journal_mode=WAL")
             self._db.executescript(_SCHEMA)
+            cols = {r[1] for r in self._db.execute("PRAGMA table_info(entries)")}
+            if "attachments" not in cols:          # archives written before attachments existed
+                self._db.execute("ALTER TABLE entries ADD COLUMN attachments TEXT")
             self._db.execute("INSERT OR IGNORE INTO meta(key,value) VALUES('schema_version', ?)",
                              (str(SCHEMA_VERSION),))
             self._db.commit()
@@ -166,16 +169,21 @@ class Store:
                              (course_id, topic_id))
             self._db.executemany(
                 "INSERT OR REPLACE INTO entries(course_id,topic_id,canvas_id,parent_id,author,"
-                "message_html,created_at,updated_at,depth) VALUES (?,?,?,?,?,?,?,?,?)",
+                "message_html,created_at,updated_at,depth,attachments) VALUES (?,?,?,?,?,?,?,?,?,?)",
                 [(course_id, topic_id, e["canvas_id"], e.get("parent_id"), e.get("author"),
                   e.get("message_html"), e.get("created_at"), e.get("updated_at"),
-                  e.get("depth", 0)) for e in entries])
+                  e.get("depth", 0), json.dumps(e.get("attachments") or [])) for e in entries])
             self._db.commit()
 
     def entries(self, course_id: int, topic_id: int) -> list[dict]:
-        return [dict(r) for r in self.execute(
-            "SELECT * FROM entries WHERE course_id=? AND topic_id=? ORDER BY created_at, canvas_id",
-            (course_id, topic_id))]
+        out = []
+        for r in self.execute(
+                "SELECT * FROM entries WHERE course_id=? AND topic_id=? ORDER BY created_at, canvas_id",
+                (course_id, topic_id)):
+            d = dict(r)
+            d["attachments"] = json.loads(d.get("attachments") or "[]")
+            out.append(d)
+        return out
 
     # ------------------------------------------------------------- assets
     def upsert_asset(self, relative_path: str, **fields: Any) -> None:

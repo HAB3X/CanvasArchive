@@ -349,6 +349,8 @@ class AssetPipeline:
         dest.parent.mkdir(parents=True, exist_ok=True)
         if ref.canvas_file_id is not None:
             url = f"{self.client.base_url}/files/{ref.canvas_file_id}/download?download_frd=1"
+            if self._is_http_on_canvas_host(ref.original_url):
+                url = ref.original_url      # carries Canvas' own verifier token
             d = self.client.download(url, dest)
             self._normalize_text_file(dest)
             return d

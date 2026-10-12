@@ -21,7 +21,7 @@ from pathlib import Path, PurePosixPath
 from .fsutil import long_path
 from .sanitize import sanitize_component
 
-SECTIONS = ("syllabus", "pages", "assignments", "announcements", "discussions")
+SECTIONS = ("syllabus", "pages", "assignments", "announcements", "discussions", "quizzes")
 
 
 class VendorPayloadMissing(Exception):

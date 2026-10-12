@@ -44,7 +44,8 @@ instead.
 | Canvas API client: pagination, retries, rate limits, token never sent to CDN hosts | `client.py`, `ratelimit.py`, `link_header.py` |
 | Incremental sync with a plan/diff step; removed items are flagged, never deleted | `engine.py`, `syncdiff.py`, `store.py` |
 | HTML localisation: link repointing, media policy, KaTeX, charset, mojibake repair | `pipeline.py`, `html_scan.py`, `references.py`, `media.py`, `math_inject.py` |
-| Downloads: files, images, submissions, Studio video, YouTube via yt-dlp | `pipeline.py`, `studio_sources.py`, `video.py` |
+| Downloads: files, images, submissions, discussion attachments, Studio video, YouTube via yt-dlp | `pipeline.py`, `studio_sources.py`, `video.py` |
+| Classic quizzes: settings, your attempts and scores, questions + answers when Canvas exposes them | `engine.py` (`quiz_html`) |
 | Module-item redirect stubs so internal links never dangle | `engine.py` |
 | Full-text search (FTS5) | `search.py` |
 | Static site, grades page, calendar (`calendar.ics`) | `exporter.py`, `grades.py`, `ics.py` |
@@ -73,11 +74,17 @@ copied from the Swift project's `Resources/vendor` at build time.
   version missed (fixed there too).
 - **ICS folding** keeps continuation lines to 75 octets including the space
   (fixed in Swift too).
+- **Quizzes and discussion attachments** are Python-only so far (not in the Swift app).
 - **Not ported (macOS-only by nature):** Spotlight indexing, security-scoped
   bookmarks, and the SwiftData model classes (a generic SQLite `records` table
   replaces them).
 
 ## Known risks
+
+- **Quizzes:** classic quizzes only. *New Quizzes* are an external tool and appear
+  as a link card. Canvas often hides a quiz's questions from students; the page
+  then shows your attempts and scores and says the questions were not available.
+  That case is deliberately not reported as a failure.
 
 - **Windows:** the 260-character path limit. The archive root is `\\?\`-prefixed
   on Windows to get around it; that code path is the least tested.

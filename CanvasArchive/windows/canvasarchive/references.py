@@ -142,6 +142,9 @@ class DefaultPathPlanner:
     def discussion(self, id: int, slug: Optional[str] = None) -> str:
         return self._doc("discussions", id, slug)
 
+    def quiz(self, id: int, slug: Optional[str] = None) -> str:
+        return self._doc("quizzes", id, slug)
+
     def module_item(self, id: int) -> str:
         return f"modules/items/{id}.html"
 
@@ -355,6 +358,8 @@ class CanvasReferenceResolver:
                     return self._internal_doc(original, self.planner.assignment(_int(tail[0])))
                 if thing == "discussion_topics" and tail and _int(tail[0]) is not None:
                     return self._internal_doc(original, self.planner.discussion(_int(tail[0])))
+                if thing == "quizzes" and tail and _int(tail[0]) is not None:
+                    return self._internal_doc(original, self.planner.quiz(_int(tail[0])))
                 if thing == "announcements" and tail and _int(tail[0]) is not None:
                     return self._internal_doc(original, self.planner.announcement(_int(tail[0])))
                 if thing == "modules" and len(tail) >= 2 and tail[0] == "items" \

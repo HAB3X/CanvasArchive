@@ -75,7 +75,7 @@ def test_full_sync_writes_site_files_and_store(tmp_path):
     a = store.record(7, "assignment", "50")
     assert a["extra"]["points"] == 40 and a["extra"]["submission"]["score"] == 33
     assert a["extra"]["rubric"][0]["description"] == "Clarity"
-    assert len(store.records(7, "moduleItem")) == 4
+    assert len(store.records(7, "moduleItem")) == 5
     assert [e["author"] for e in store.entries(7, 30)] == ["Sam", "Prof X"]
     assert store.entries(7, 30)[1]["parent_id"] == 1
     assert store.assets(7, "complete")
@@ -180,3 +180,77 @@ def test_helpers():
     assert safe_stem('a/b:c?"d') == "a-b-c--d"
     assert superseded_relative_path("files/x/lecture.pdf", 3) == "files/x/lecture.r3.pdf"
     assert superseded_relative_path("noext", 1) == "noext.r1"
+
+
+def test_quizzes_are_archived_with_attempts_and_questions(tmp_path):
+    fake, engine, layout, store, index = build(tmp_path)
+    summary = engine.run(course_ids=[7])
+    assert not summary.failures, summary.failures
+    course = layout.course_dir("ECON101", 7)
+    page = (course / "quizzes/60.html").read_text(encoding="utf-8")
+    assert "Midterm quiz" in page and "Closed book." in page
+    assert "What is GDP?" in page and "Define inflation." in page
+    assert '<li class="correct">Output \u2713</li>' in page
+    assert "<td>15</td>" in page and "2026-09-09T10:00:00Z" in page
+    rec = store.record(7, "quiz", "60")
+    assert rec["state"] == "updated" and rec["extra"]["questions_available"] is True
+    assert rec["extra"]["points"] == 20
+    assert any(h.kind == "quiz" for h in index.search("inflation"))
+    assert "url=../../quizzes/60.html" in (course / "modules/items/904.html").read_text()
+
+
+def test_quiz_with_closed_questions_still_archives_the_rest(tmp_path):
+    fake = FakeCanvas()
+    fake.quiz_questions_open = False
+    fake_, engine, layout, store, index = build(tmp_path, fake)
+    summary = engine.run(course_ids=[7])
+    assert not summary.failures, summary.failures           # a closed endpoint is not a failure
+    page = (layout.course_dir("ECON101", 7) / "quizzes/60.html").read_text(encoding="utf-8")
+    assert "did not make this quiz" in page and "Your attempts" in page
+    assert store.record(7, "quiz", "60")["extra"]["questions_available"] is False
+
+
+def test_course_without_quizzes_is_not_a_failure(tmp_path):
+    fake = FakeCanvas()
+    orig = fake.handler
+
+    def no_quizzes(req):
+        if req.url.path == "/api/v1/courses/7/quizzes":
+            return httpx.Response(404, json={"errors": [{"message": "disabled"}]})
+        return orig(req)
+
+    fake_, engine, layout, store, index = build(tmp_path, fake)
+    engine.client._http = httpx.Client(transport=httpx.MockTransport(no_quizzes))
+    assert not engine.run(course_ids=[7]).failures
+    assert store.records(7, "quiz") == []
+
+
+def test_discussion_attachments_are_downloaded_and_linked(tmp_path):
+    fake, engine, layout, store, index = build(tmp_path)
+    summary = engine.run(course_ids=[7])
+    assert not summary.failures, summary.failures
+    course = layout.course_dir("ECON101", 7)
+    assert (course / "discussions/attachments/30/90-rules.pdf").read_bytes() == b"RULES"
+    assert (course / "discussions/attachments/30/91-my notes.txt").read_bytes() == b"REPLYFILE"
+    doc = (course / "discussions/30.html").read_text(encoding="utf-8")
+    assert 'href="attachments/30/90-rules.pdf"' in doc
+    assert 'href="attachments/30/91-my%20notes.txt"' in doc
+    entries = store.entries(7, 30)
+    assert entries[0]["attachments"][0]["name"] == "my notes.txt"
+    assert store.record(7, "discussion", "30")["extra"]["attachments"][0]["id"] == 90
+    # downloaded with the signed URL Canvas supplied, not a synthesised one
+    urls = [str(r.url) for r in fake.requests if "/files/90/download" in str(r.url)]
+    assert urls and "verifier=abc" in urls[0]
+
+
+def test_quiz_change_makes_a_new_revision(tmp_path):
+    fake, engine, layout, store, index = build(tmp_path)
+    engine.run(course_ids=[7])
+    fake.quiz_submissions["60"].append({"id": "601", "attempt": 2, "score": 18, "kept_score": 18,
+                                        "finished_at": "2026-09-10T09:00:00Z",
+                                        "workflow_state": "complete"})
+    engine.run(course_ids=[7])
+    rec = store.record(7, "quiz", "60")
+    assert rec["revision"] == 2
+    assert "<td>18</td>" in (layout.course_dir("ECON101", 7) / "quizzes/60.html").read_text(
+        encoding="utf-8")
