@@ -10,6 +10,7 @@ from urllib.parse import urlparse
 from . import credentials, studio_sources
 from .client import CanvasClient, CanvasError
 from .config import build_services, load_settings, open_archive
+from .engine import InsufficientSpace
 from .exporter import StaticSiteExporter
 from .lock import SyncInProgress
 from .textutil import redact
@@ -113,6 +114,9 @@ def cmd_sync(args: argparse.Namespace) -> int:
         except SyncInProgress as e:
             print(f"error: {redact(str(e))}", file=sys.stderr)
             return 3
+        except InsufficientSpace as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 4
         except CanvasError as e:
             print(f"error: {redact(str(e))}", file=sys.stderr)
             return 1

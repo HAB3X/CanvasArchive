@@ -646,3 +646,18 @@ def test_requests_identify_themselves_and_errors_do_not_leak_urls(tmp_path, caps
     from canvasarchive.textutil import redact
     leaked = "GET https://x/files/1/download?verifier=SECRET&download_frd=1 failed"
     assert "SECRET" not in redact(leaked)
+
+
+def test_not_enough_disk_space_stops_before_downloading(tmp_path, monkeypatch):
+    import shutil
+    from collections import namedtuple
+    from canvasarchive.engine import InsufficientSpace
+    Usage = namedtuple("Usage", "total used free")
+    fake, engine, layout, store, index = build(tmp_path)
+    plan = engine.plan([7])
+    assert plan.download_estimate > 0
+    monkeypatch.setattr(shutil, "disk_usage", lambda p: Usage(10**12, 10**12 - 1000, 1000))
+    with pytest.raises(InsufficientSpace) as e:
+        engine.run(plan=plan)
+    assert "free" in str(e.value)
+    assert not (layout.course_dir("ECON101", 7) / "files/Readings/Slides.pdf").exists()

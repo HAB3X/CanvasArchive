@@ -7,7 +7,7 @@ name = "canvasarchive"
 version = "0.1.0"
 description = "Cross-platform (Windows / Linux / macOS) port of CanvasArchive: offline Canvas LMS archiver"
 requires-python = ">=3.10"
-dependencies = ["httpx>=0.27", "keyring>=24"]
+dependencies = ["httpx>=0.27", "keyring>=24", "truststore>=0.9"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]

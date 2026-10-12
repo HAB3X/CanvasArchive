@@ -59,6 +59,10 @@ class PlanRejected(Exception):
     pass
 
 
+class InsufficientSpace(Exception):
+    """Not enough free disk space for the planned download."""
+
+
 class Cancellation:
     def __init__(self) -> None:
         self._event = threading.Event()
@@ -979,6 +983,16 @@ class SyncEngine(ExtrasMixin, GroupsMixin, UserLevelMixin):
         if not plan.is_fresh(options.plan_max_age):
             raise PlanRejected("the plan is stale; generate a new one")
 
+        try:
+            free = shutil.disk_usage(self.layout.root if self.layout.root.exists()
+                                     else self.layout.root.parent).free
+        except OSError:
+            free = None
+        need = plan.download_estimate
+        if free is not None and need and free < need * 1.05 + 200_000_000:
+            raise InsufficientSpace(
+                f"About {need / 1e9:.1f} GB needs downloading but only {free / 1e9:.1f} GB is free "
+                f"on the archive's drive. Free some space or choose another archive folder.")
         started = datetime.now(timezone.utc)
         self._changes = []
         ledger = FailureLedger()

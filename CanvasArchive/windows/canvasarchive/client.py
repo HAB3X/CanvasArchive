@@ -39,6 +39,18 @@ MAX_REDIRECTS = 10
 USER_AGENT = "CanvasArchive/0.1 (personal offline archive of my own courses)"
 
 
+def _tls_verify():
+    """Verify TLS against the operating system's trust store when `truststore` is
+    available (Windows/macOS/Linux), so a university or corporate proxy whose
+    root certificate is installed in the OS just works. Falls back to certifi."""
+    try:
+        import ssl
+        import truststore
+        return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    except Exception:   # noqa: BLE001 - optional dependency / unsupported platform
+        return True
+
+
 class CanvasError(Exception):
     pass
 
@@ -109,7 +121,9 @@ class CanvasClient:
         self._sleep = sleeper
         self.request_count = 0
         self._count_lock = threading.Lock()
-        self._http = httpx.Client(transport=transport, timeout=timeout, follow_redirects=False)
+        kwargs: dict = {} if transport is not None else {"verify": _tls_verify()}
+        self._http = httpx.Client(transport=transport, timeout=timeout, follow_redirects=False,
+                                  **kwargs)
 
     # -- lifecycle ---------------------------------------------------------
     def close(self) -> None:
