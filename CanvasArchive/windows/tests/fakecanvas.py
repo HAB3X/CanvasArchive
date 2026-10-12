@@ -12,7 +12,9 @@ BASE = f"https://{HOST}"
 
 
 class FakeCanvas:
-    def __init__(self) -> None:
+    def __init__(self, base: str = BASE) -> None:
+        self.base = base
+        self.host = urlsplit(base).hostname
         self.requests: list[httpx.Request] = []
         self.pages = {
             "intro": {"url": "intro", "page_id": 1, "title": "Intro", "updated_at": "2026-08-01T00:00:00Z",
@@ -27,19 +29,19 @@ class FakeCanvas:
             "id": "50", "name": "Assignment 1: Essay", "description": "<p>Write an essay on markets.</p>",
             "updated_at": "2026-08-03T00:00:00Z", "due_at": "2026-09-01T00:00:00Z",
             "points_possible": 40, "submission_types": ["online_upload"],
-            "html_url": f"{BASE}/courses/7/assignments/50", "assignment_group_id": "5",
+            "html_url": f"{self.base}/courses/7/assignments/50", "assignment_group_id": "5",
             "submission": {"workflow_state": "graded", "score": 33, "grade": "33",
                            "attachments": [{"id": "80", "display_name": "essay.docx",
-                                            "url": f"{BASE}/files/80/download"}]},
+                                            "url": f"{self.base}/files/80/download"}]},
             "rubric": [{"id": "r1", "description": "Clarity", "points": 10}],
         }]
         self.files = [
             {"id": "70", "display_name": "Slides.pdf", "filename": "slides.pdf", "folder_id": "20",
              "content-type": "application/pdf", "size": 11, "updated_at": "2026-08-01T00:00:00Z",
-             "md5": "m70", "url": f"{BASE}/files/70/download"},
+             "md5": "m70", "url": f"{self.base}/files/70/download"},
             {"id": "71", "display_name": "diagram.png", "filename": "diagram.png", "folder_id": "20",
              "content-type": "image/png", "size": 4, "updated_at": "2026-08-01T00:00:00Z",
-             "md5": "m71", "url": f"{BASE}/files/71/download"},
+             "md5": "m71", "url": f"{self.base}/files/71/download"},
         ]
         self.file_bytes = {"70": b"%PDF-slides", "71": b"\x89PNG", "80": b"DOCX", "90": b"RULES",
                            "91": b"REPLYFILE"}
@@ -47,11 +49,11 @@ class FakeCanvas:
                         "updated_at": "2026-08-04T00:00:00Z", "posted_at": "2026-08-04T00:00:00Z",
                         "user_name": "Prof X", "is_announcement": False,
                         "attachments": [{"id": "90", "display_name": "rules.pdf",
-                                         "url": f"{BASE}/files/90/download?verifier=abc"}]}]
+                                         "url": f"{self.base}/files/90/download?verifier=abc"}]}]
         self.quizzes = [{"id": "60", "title": "Midterm quiz", "description": "<p>Closed book.</p>",
                          "quiz_type": "assignment", "points_possible": 20, "question_count": 2,
                          "due_at": "2026-09-10T00:00:00Z", "time_limit": 30, "allowed_attempts": 2,
-                         "html_url": f"{BASE}/courses/7/quizzes/60"}]
+                         "html_url": f"{self.base}/courses/7/quizzes/60"}]
         self.quiz_submissions = {"60": [{"id": "600", "attempt": 1, "score": 15, "kept_score": 15,
                                          "finished_at": "2026-09-09T10:00:00Z",
                                          "workflow_state": "complete"}]}
@@ -81,7 +83,7 @@ class FakeCanvas:
         self.requests.append(req)
         u = urlsplit(str(req.url))
         path = u.path
-        if u.hostname != HOST:
+        if u.hostname != self.host:
             return httpx.Response(404)
         if path.startswith("/files/") and path.endswith("/download"):
             fid = path.split("/")[2]

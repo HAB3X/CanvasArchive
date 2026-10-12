@@ -352,3 +352,56 @@ def test_archive_is_windows_safe(tmp_path):
             assert part == part.rstrip(" .") or part in (".", ".."), part
             assert part.split(".")[0].upper() not in reserved, part
     assert longest < 200
+
+
+def test_failed_download_is_retried_on_the_next_run(tmp_path):
+    fake, engine, layout, store, index = build(tmp_path)
+    orig = fake.handler
+    state = {"fail": True}
+
+    def flaky(req):
+        if state["fail"] and req.url.path == "/files/71/download":
+            return httpx.Response(500)
+        return orig(req)
+
+    engine.client._http = httpx.Client(transport=httpx.MockTransport(flaky))
+    engine.client.max_retries = 0
+    first = engine.run(course_ids=[7])
+    assert any(f["kind"] == "asset" for f in first.failures)
+    assert store.record(7, "file", "71")["state"] == "failed"
+    state["fail"] = False
+    second = engine.run(course_ids=[7])
+    assert not second.failures
+    assert store.record(7, "file", "71")["state"] == "updated"
+    assert (layout.course_dir("ECON101", 7) / "files/Readings/diagram.png").read_bytes() == b"\x89PNG"
+
+
+def test_orphan_that_comes_back_is_revived(tmp_path):
+    fake, engine, layout, store, index = build(tmp_path)
+    engine.run(course_ids=[7])
+    saved = fake.pages.pop("week-1")
+    engine.run(course_ids=[7])
+    assert store.record(7, "page", "week-1")["state"] == "orphaned"
+    fake.pages["week-1"] = saved
+    engine.run(course_ids=[7])
+    assert store.record(7, "page", "week-1")["state"] == "fresh"
+
+
+def test_verifier_tokens_are_not_stored(tmp_path):
+    fake, engine, layout, store, index = build(tmp_path)
+    fake.files[0]["url"] = f"{BASE}/files/70/download?download_frd=1&verifier=SUPERSECRET123"
+    engine.run(course_ids=[7])
+    blob = layout.metadata_store.read_bytes() + (layout.metadata_store.parent / "archive.sqlite-wal").read_bytes() \
+        if (layout.metadata_store.parent / "archive.sqlite-wal").exists() else layout.metadata_store.read_bytes()
+    store.close()
+    assert b"SUPERSECRET123" not in blob
+    assert b"verifier=REDACTED" in blob or b"download_frd" in blob
+
+
+def test_stale_part_files_are_cleaned_up(tmp_path):
+    fake, engine, layout, store, index = build(tmp_path)
+    layout.ensure_directories()
+    leftover = layout.courses_root / "old.bin.part"
+    leftover.write_bytes(b"half")
+    engine.run(course_ids=[7])
+    assert not leftover.exists()

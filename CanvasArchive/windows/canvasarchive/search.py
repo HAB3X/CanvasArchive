@@ -38,16 +38,40 @@ class SearchIndex:
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self._db = sqlite3.connect(self.path, check_same_thread=False)
         self._lock = threading.RLock()
+        self._batching = False
         with self._lock:
             self._db.execute(
                 "CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5("
                 "title, body, course_id UNINDEXED, kind UNINDEXED, key UNINDEXED, path UNINDEXED,"
                 " tokenize='unicode61 remove_diacritics 2')")
-            self._db.commit()
+            self._commit()
 
     def close(self) -> None:
         with self._lock:
+            self._db.commit()
             self._db.close()
+
+    def _commit(self) -> None:
+        if not self._batching:
+            self._db.commit()
+
+    def batch(self):
+        """One transaction for many upserts."""
+        idx = self
+
+        class _B:
+            def __enter__(self_inner):
+                idx._lock.acquire()
+                idx._batching = True
+                return idx
+
+            def __exit__(self_inner, exc_type, *rest):
+                try:
+                    idx._batching = False
+                    idx._db.rollback() if exc_type else idx._db.commit()
+                finally:
+                    idx._lock.release()
+        return _B()
 
     def upsert(self, course_id: int, kind: str, key: str, title: str, body: str, path: str) -> None:
         with self._lock:
@@ -56,13 +80,13 @@ class SearchIndex:
             self._db.execute(
                 "INSERT INTO docs(title, body, course_id, kind, key, path) VALUES (?,?,?,?,?,?)",
                 (title, body, course_id, kind, key, path))
-            self._db.commit()
+            self._commit()
 
     def remove(self, course_id: int, kind: str, key: str) -> None:
         with self._lock:
             self._db.execute("DELETE FROM docs WHERE course_id=? AND kind=? AND key=?",
                              (course_id, kind, key))
-            self._db.commit()
+            self._commit()
 
     def count(self) -> int:
         with self._lock:

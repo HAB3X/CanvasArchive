@@ -132,6 +132,14 @@ class RunSummary:
     warnings: list[str] = field(default_factory=list)
 
 
+class _NullBatch:
+    def __enter__(self):
+        return None
+
+    def __exit__(self, *a):
+        return False
+
+
 class FailureLedger:
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -145,6 +153,20 @@ class FailureLedger:
     def extend(self, entries: list[dict]) -> None:
         with self._lock:
             self.entries.extend(entries)
+
+
+_SECRET_PARAMS = re.compile(
+    r"(?i)([?&](?:verifier|token|access_token|session|signature|x-amz-[a-z0-9-]+|"
+    r"policy|key-pair-id|expires)=)[^&#]*")
+
+
+def strip_secrets(url: Optional[str]) -> Optional[str]:
+    """Canvas file URLs carry a verifier token; the archive database is a file
+    people share, so it must not keep one."""
+    if not url:
+        return url
+    cleaned = _SECRET_PARAMS.sub(lambda m: m.group(1) + "REDACTED", url)
+    return cleaned
 
 
 def _int(v: Any) -> Optional[int]:
@@ -747,6 +769,11 @@ class SyncEngine:
         ledger = FailureLedger()
         warnings: list[str] = []
         requests_before = self.client.request_count
+        for stale in self.layout.root.rglob("*.part"):      # left by an interrupted download
+            try:
+                stale.unlink()
+            except OSError:
+                pass
         self.layout.ensure_directories()
         if not self.vendor_source:
             warnings.append("The KaTeX/MathJax files were not found, so equations will show "
@@ -769,7 +796,7 @@ class SyncEngine:
                 except Exception as e:   # noqa: BLE001
                     ledger.record("course", str(cid), "fetchingMetadata", e)
                     continue
-                with self.store.batch():
+                with self.store.batch(), (self.index.batch() if self.index else _NullBatch()):
                     d, u = self._apply(result)
                 discovered += d
                 updated += u
@@ -1057,7 +1084,7 @@ class SyncEngine:
                 "size_bytes": f["size"], "locked": f["locked"], "unlock_at": f["unlock_at"],
                 "lock_at": f["lock_at"], "parent_key": str(f.get("folder_id") or ""),
                 "extra": {"full_path": fullpath, "content_type": f["content_type"],
-                          "hidden": f["hidden"], "url": f["url"]},
+                          "hidden": f["hidden"], "url": strip_secrets(f["url"])},
                 "action": v.action, "reason": v.reason, "planned": planned}))
 
         # download
@@ -1282,7 +1309,7 @@ class SyncEngine:
             store.replace_entries(cid, topic_id, ents)
         for a in r["assets"]:
             store.upsert_asset(
-                a["relative_path"], course_id=cid, source_url=a.get("source_url"),
+                a["relative_path"], course_id=cid, source_url=strip_secrets(a.get("source_url")),
                 canvas_file_id=a.get("canvas_file_id"), role=a.get("role"), sha256=a.get("sha256"),
                 etag=a.get("etag"), bytes=a.get("bytes", 0), state=a["state"],
                 last_error=a.get("last_error"), supersedes=a.get("supersedes"),

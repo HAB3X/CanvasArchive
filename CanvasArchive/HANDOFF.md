@@ -118,3 +118,32 @@ Porting it surfaced bugs in the Swift engine that were fixed here too:
 `$CANVAS_COURSE_REFERENCE$` links, `media_objects_iframe/<id>` ids, the
 Windows-1252 mojibake form, four body-link/file-path mismatches (plus the missing
 `modules/items` stubs), and ICS continuation-line length.
+
+## Audit (2026-10-12)
+
+Automated link crawl of a generated archive, a fuzz/hostile-input suite, real
+sockets (CLI → HTTP server, cross-origin redirect), a 1,674-page real-HTML
+corpus, and a code review. Fixed in the Python port; items marked **(Swift)**
+also fixed in the Swift app.
+
+- Links to names containing `#`, `%`, `?` were broken **(Swift)**.
+- `Accept: application/json` was sent on file downloads (Canvas can answer
+  those with metadata instead of bytes); now only API calls ask for JSON.
+- Search snippets were injected as HTML in the web UI (stored XSS from
+  instructor/student text) and archived pages shared the API's origin; snippets
+  are escaped and archived HTML is served with a `sandbox` CSP.
+- One malformed item could fail an entire course and the plan step; graph
+  sections and list entries are now isolated.
+- Rate limiter shared across threads had unsynchronised state.
+- Remote assets were read fully into memory (a large `<video>`); now streamed.
+- Renaming a course code forked the archive into a second folder.
+- Dates in the site were UTC with no label; now local time.
+- Grades ignored "weights disabled" and "omit from final grade".
+- Verifier tokens were stored in the database; now redacted.
+- Thousands of single-row commits per sync; now one transaction per course.
+- `.part` files from interrupted downloads were never cleaned up.
+- ICS `"\;"` escape was an invalid Python escape sequence.
+
+Not fixed / not done: Swift lacks the grade-flag, secret-redaction, CSP and
+batched-commit changes; quizzes and discussion attachments are Python-only;
+nothing has run on Windows/Linux or against a real Canvas.
