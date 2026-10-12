@@ -45,7 +45,13 @@ instead.
 | Incremental sync with a plan/diff step; removed items are flagged, never deleted | `engine.py`, `syncdiff.py`, `store.py` |
 | HTML localisation: link repointing, media policy, KaTeX, charset, mojibake repair | `pipeline.py`, `html_scan.py`, `references.py`, `media.py`, `math_inject.py` |
 | Downloads: files, images, submissions, discussion attachments, Studio video, YouTube via yt-dlp | `pipeline.py`, `studio_sources.py`, `video.py` |
-| Classic quizzes: settings, your attempts and scores, questions + answers when Canvas exposes them | `engine.py` (`quiz_html`) |
+| Classic quizzes: settings, every attempt with your answers and score, questions + correct answers when Canvas exposes them | `engine.py` (`quiz_html`) |
+| Your submissions: every attempt's files, instructor feedback text, feedback attachments (annotated PDFs), audio/video feedback, rubric as marked | `engine.py` (`submission_html`) |
+| Your official grade (as Canvas computes it), learning-outcome results | `extras.py` |
+| Teaching staff + sections, calendar events, planner notes, personal events | `extras.py`, `ics.py` |
+| Student groups: files, pages, discussions (with attachments) | `extras.py` (`GroupsMixin`) |
+| Inbox conversations (+ attachments) and your personal files | `extras.py` (`UserLevelMixin`) |
+| Page revision history; Studio caption tracks (`.vtt`) next to downloaded video | `engine.py`, `pipeline.py` |
 | Module-item redirect stubs so internal links never dangle | `engine.py` |
 | Full-text search (FTS5) | `search.py` |
 | Static site, grades page, calendar (`calendar.ics`) | `exporter.py`, `grades.py`, `ics.py` |
@@ -78,6 +84,15 @@ copied from the Swift project's `Resources/vendor` at build time.
 - **Not ported (macOS-only by nature):** Spotlight indexing, security-scoped
   bookmarks, and the SwiftData model classes (a generic SQLite `records` table
   replaces them).
+
+## What is still not captured
+
+- **New Quizzes**, and tools hosted elsewhere (Gradescope, Perusall, Ed, H5P, Echo360,
+  Panopto, Microsoft Stream). Only a card and a link.
+- **Classmates' names and work** — deliberately: only the teaching team is archived.
+- Conferences / chat recordings, ePortfolios, collaborations, badges, scheduler.
+- Anything Canvas hides from your account: all the "extras" above are optional and a
+  401/403/404 is treated as "not offered to you", not as a failure.
 
 ## Known risks
 

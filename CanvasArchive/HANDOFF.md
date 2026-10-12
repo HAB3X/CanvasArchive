@@ -147,3 +147,13 @@ also fixed in the Swift app.
 Not fixed / not done: Swift lacks the grade-flag, secret-redaction, CSP and
 batched-commit changes; quizzes and discussion attachments are Python-only;
 nothing has run on Windows/Linux or against a real Canvas.
+
+## Extra Canvas content (Python port)
+
+Added after the audit: feedback attachments, audio/video feedback, earlier
+submission attempts, per-attempt quiz answers, official grade, learning
+outcomes, teaching staff + sections, calendar events + planner notes + personal
+events, student groups (files/pages/discussions), inbox, personal files, page
+revisions and Studio captions. Optional listings distinguish "not offered"
+(empty, complete) from "request failed" (records are not marked removed).
+Swift app: none of these are implemented there.

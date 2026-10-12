@@ -62,7 +62,8 @@ class FakeCanvas:
              "md5": "m71", "url": f"{self.base}/files/71/download"},
         ]
         self.file_bytes = {"70": b"%PDF-slides", "71": b"\x89PNG", "80": b"DOCX", "90": b"RULES",
-                           "91": b"REPLYFILE", "81": b"DRAFT", "82": b"MARKEDUP"}
+                           "91": b"REPLYFILE", "81": b"DRAFT", "82": b"MARKEDUP",
+                           "95": b"GROUPPLAN", "96": b"OUTLINE", "97": b"APPROVAL", "98": b"CV"}
         self.topics = [{"id": "30", "title": "Introduce yourself", "message": "<p>Say hi</p>",
                         "updated_at": "2026-08-04T00:00:00Z", "posted_at": "2026-08-04T00:00:00Z",
                         "user_name": "Prof X", "is_announcement": False,
@@ -128,7 +129,7 @@ class FakeCanvas:
             return j(self.items)
         if p == "courses/7/pages":
             return j([{k: v for k, v in pg.items() if k != "body"} for pg in self.pages.values()])
-        if p.startswith("courses/7/pages/"):
+        if p.startswith("courses/7/pages/") and p.count("/") == 3:
             pg = self.pages.get(p.rsplit("/", 1)[1])
             return j(pg) if pg else httpx.Response(404)
         if p == "courses/7/assignments":
@@ -155,6 +156,86 @@ class FakeCanvas:
             if not self.quiz_questions_open:
                 return httpx.Response(401, json={"errors": [{"message": "unauthorized"}]})
             return j(self.quiz_questions.get(p.split("/")[3], []))
+        if p == "users/self":
+            return j({"id": "1000", "name": "Me"})
+        if p == "courses/7/enrollments":
+            return j([{"type": "StudentEnrollment", "grades": {
+                "current_score": 81.2, "final_score": 40.1, "current_grade": "D", "final_grade": "F"}}])
+        if p == "courses/7/users":
+            return j([{"id": "5", "name": "Prof Xavier", "short_name": "Xavier", "email": "x@school.edu",
+                       "enrollments": [{"type": "TeacherEnrollment"}]},
+                      {"id": "6", "name": "Tia Tutor", "enrollments": [{"type": "TaEnrollment"}]}])
+        if p == "courses/7/sections":
+            return j([{"id": "70", "name": "Tutorial 3", "start_at": "2026-07-20T00:00:00Z"}])
+        if p == "calendar_events":
+            if "user_1000" in str(req.url):
+                return j([{"id": "401", "title": "Dentist", "start_at": "2026-09-06T03:00:00Z",
+                           "end_at": "2026-09-06T04:00:00Z"}])
+            return j([{"id": "400", "title": "Midterm review session", "start_at": "2026-09-05T01:00:00Z",
+                       "end_at": "2026-09-05T02:00:00Z", "location_name": "Room N44",
+                       "description": "<p>Bring questions</p>", "html_url": f"{self.base}/calendar?e=400"}])
+        if p == "users/self/groups":
+            return j([{"id": "300", "name": "Project Team", "course_id": "7", "members_count": 4,
+                       "description": "<p>Group project</p>"},
+                      {"id": "301", "name": "Other course group", "course_id": "99"}])
+        if p == "groups/300/files":
+            return j([{"id": "95", "display_name": "plan.docx", "filename": "plan.docx", "folder_id": "310",
+                       "size": 4, "updated_at": "2026-09-01T00:00:00Z", "md5": "g95",
+                       "url": f"{self.base}/files/95/download"}])
+        if p == "groups/300/folders":
+            return j([{"id": "310", "name": "Drafts", "full_name": "files/Drafts"}])
+        if p == "groups/300/pages":
+            return j([{"url": "kickoff", "title": "Kickoff", "updated_at": "2026-09-01T00:00:00Z"}])
+        if p == "groups/300/pages/kickoff":
+            return j({"url": "kickoff", "title": "Kickoff", "body": "<p>Team plan: ship it.</p>"})
+        if p == "groups/300/discussion_topics":
+            return j([{"id": "320", "title": "Who does what?", "message": "<p>Assign roles</p>",
+                       "updated_at": "2026-09-02T00:00:00Z", "user_name": "Sam"}])
+        if p == "groups/300/discussion_topics/320/view":
+            return j({"view": [{"id": "321", "user_name": "Tia", "message": "<p>I take slides</p>",
+                                "created_at": "2026-09-02T01:00:00Z",
+                                "attachment": {"id": "96", "display_name": "outline.txt",
+                                               "url": f"{self.base}/files/96/download"}}]})
+        if p == "conversations":
+            scope = req.url.params.get("scope")
+            if scope == "inbox":
+                return j([{"id": "500", "subject": "Extension request", "message_count": 2,
+                           "last_message_at": "2026-09-03T00:00:00Z", "workflow_state": "read"}])
+            return j([])
+        if p == "conversations/500":
+            return j({"id": "500", "subject": "Extension request",
+                      "participants": [{"id": "1000", "name": "Me"}, {"id": "5", "name": "Prof Xavier"}],
+                      "messages": [
+                          {"id": "1", "author_id": "1000", "created_at": "2026-09-02T00:00:00Z",
+                           "body": "Hi,\ncan I have two more days?"},
+                          {"id": "2", "author_id": "5", "created_at": "2026-09-03T00:00:00Z",
+                           "body": "Yes, granted.",
+                           "attachments": [{"id": "97", "display_name": "approval.pdf",
+                                            "url": f"{self.base}/files/97/download"}]}]})
+        if p == "planner_notes":
+            return j([{"id": "700", "title": "Start essay", "details": "Outline first",
+                       "todo_date": "2026-08-25T00:00:00Z", "course_id": "7"}])
+        if p == "users/self/folders":
+            return j([{"id": "800", "name": "Personal", "full_name": "my files/Personal"}])
+        if p == "users/self/files":
+            return j([{"id": "98", "display_name": "cv.pdf", "filename": "cv.pdf", "folder_id": "800",
+                       "size": 3, "updated_at": "2026-05-01T00:00:00Z", "md5": "m98",
+                       "url": f"{self.base}/files/98/download"}])
+        if p == "courses/7/outcome_results":
+            return j({"outcome_results": [{"id": "9", "score": 3, "possible": 4, "percent": 0.75,
+                                           "mastery": True, "links": {"learning_outcome": "88"},
+                                           "submitted_or_assessed_at": "2026-09-01T00:00:00Z"}],
+                      "linked": {"outcomes": [{"id": "88", "title": "Critical thinking",
+                                               "mastery_points": 3}]}})
+        if p == "courses/7/pages/intro/revisions":
+            return j([{"revision_id": 3, "latest": True, "updated_at": "2026-08-01T00:00:00Z"},
+                      {"revision_id": 2, "updated_at": "2026-07-25T00:00:00Z",
+                       "edited_by": {"display_name": "Prof Xavier"}},
+                      {"revision_id": 1, "updated_at": "2026-07-20T00:00:00Z"}])
+        if p.startswith("courses/7/pages/intro/revisions/"):
+            rid = p.rsplit("/", 1)[1]
+            return j({"revision_id": int(rid), "title": "Intro (old)",
+                      "body": f"<p>Old intro text rev {rid}</p>", "updated_at": "2026-07-25T00:00:00Z"})
         if p == "courses/7/folders":
             return j([{"id": "20", "name": "Readings", "full_name": "course files/Readings"}])
         if p == "courses/7/files":

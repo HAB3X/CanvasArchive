@@ -97,9 +97,9 @@ class StaticSiteExporter:
                                        encoding="utf-8", newline="")
         courses = self.store.courses()
         written.append(self._write(self.layout.index_html, self._index(courses, stamp)))
-        cal = ics.calendar_for_items(ics.due_items_from_store(self.store), True,
-                                     datetime.now(timezone.utc))
+        cal = ics.calendar_for_store(self.store, datetime.now(timezone.utc))
         written.append(self._write(self.layout.root / "calendar.ics", cal))
+        written += self._root_pages(stamp)
         for c in courses:
             written += self._export_course(c, stamp)
         return written
@@ -111,6 +111,35 @@ class StaticSiteExporter:
         tmp.write_text(text, encoding="utf-8", newline="")
         tmp.replace(path)
         return path
+
+    # ------------------------------------------------------------------ root pages
+    def _root_pages(self, stamp: str) -> list[Path]:
+        out: list[Path] = []
+        convs = self.store.records(0, "conversation", include_orphans=False)
+        convs.sort(key=lambda r: r.get("posted_at") or "", reverse=True)
+        if convs:
+            rows = [(r["title"], " · ".join(x for x in (
+                _date(r.get("posted_at")), ", ".join(r["extra"].get("participants") or [])) if x),
+                r.get("local_path")) for r in convs]
+            body = (f'<main class="content"><header class="page-head"><h1>Inbox</h1>'
+                    f'<p><a href="index.html">← All courses</a></p></header>'
+                    f'{self._list(rows, 0, "No messages.")}</main>')
+            out.append(self._write(self.layout.root / "inbox.html", _document("Inbox", 0, body, stamp)))
+        mine = self.store.records(0, "myFile", include_orphans=False)
+        if mine:
+            tree: dict = {}
+            for f in mine:
+                parts = [p for p in (f["extra"].get("full_path") or f["title"]).split("/") if p]
+                node = tree
+                for p in parts[1:-1]:
+                    node = node.setdefault(p, {})
+                node.setdefault("\0files", []).append(f)
+            body = (f'<main class="content"><header class="page-head"><h1>My files</h1>'
+                    f'<p><a href="index.html">← All courses</a></p></header>'
+                    f'<ul class="tree">{self._tree_nodes(tree, 0, 0)}</ul></main>')
+            out.append(self._write(self.layout.root / "my-files.html",
+                                   _document("My files", 0, body, stamp)))
+        return out
 
     # ------------------------------------------------------------------ index
     def _index(self, courses: list[dict], stamp: str) -> str:
@@ -126,8 +155,15 @@ class StaticSiteExporter:
                 f'  <p class="code">{esc(c["code"])}</p>\n  {term}\n'
                 f'  <p class="muted small">{n_mod} modules · {n_pg} pages · {n_as} assignments</p>\n</a>')
         grid = "\n".join(cards) or '<p class="muted">No courses in this archive.</p>'
+        extras = []
+        if self.store.records(0, "conversation", include_orphans=False):
+            extras.append('<a href="inbox.html">Inbox</a>')
+        if self.store.records(0, "myFile", include_orphans=False):
+            extras.append('<a href="my-files.html">My files</a>')
+        extras.append('<a href="calendar.ics">Calendar (.ics)</a>')
         body = (f'<main class="content home">\n  <header class="page-head">\n'
                 f'    <h1>{esc(self.title)}</h1>\n    <p class="muted">{esc(self.base_url)}</p>\n'
+                f'    <p>{" · ".join(extras)}</p>\n'
                 f'  </header>\n  <section class="grid">\n{grid}\n  </section>\n</main>')
         return _document(self.title, 0, body, stamp)
 
@@ -197,6 +233,19 @@ class StaticSiteExporter:
 
         page("grades", "Grades", self._grades(cid), "grades.html")
 
+        evs = self.store.records(cid, "event", include_orphans=False)
+        evs.sort(key=lambda r: r.get("posted_at") or "")
+        page("events", "Events", self._list(
+            [(r["title"], " · ".join(x for x in (
+                _date(r["extra"].get("start_at")), r["extra"].get("location") or "") if x), None)
+              for r in evs], depth, "No calendar events."), "events.html")
+
+        page("people", "People", self._people(cid), "people.html")
+
+        groups = self.store.records(cid, "group", include_orphans=False)
+        if groups:
+            page("groups", "Groups", self._groups(cid, groups, depth), "groups.html")
+
         pages = self.store.records(cid, "page", include_orphans=False)
         pages.sort(key=lambda r: (0 if r["extra"].get("front_page") else 1, r["title"].lower()))
         page("pages", "Pages", self._list(
@@ -218,11 +267,16 @@ class StaticSiteExporter:
                  ("assignments", "Assignments", "assignments.html"),
                  ("quizzes", "Quizzes", "quizzes.html"),
                  ("grades", "Grades", "grades.html"),
+                 ("events", "Events", "events.html"),
+                 ("people", "People", "people.html"),
+                 ("groups", "Groups", "groups.html"),
                  ("pages", "Pages", "pages.html"), ("files", "Files", "files.html")]
         current = ' aria-current="page"'
         items = "\n".join(
             f'<li><a href="{esc(f)}"{current if k == active else ""}>{esc(lbl)}</a></li>'
-            for k, lbl, f in links if k != "syllabus" or has_syllabus)
+            for k, lbl, f in links
+            if (k != "syllabus" or has_syllabus)
+            and (k != "groups" or self.store.records(c["canvas_id"], "group", include_orphans=False)))
         return (f'  <nav class="sidebar" aria-label="Course sections">\n'
                 f'    <a class="home-link" href="{esc(_rel(depth))}index.html">← All courses</a>\n'
                 f'    <p class="sidebar-title">{esc(c["code"])}</p>\n'
@@ -294,10 +348,51 @@ class StaticSiteExporter:
                            f'<span class="chip">not saved</span>{s}</li>')
         return '<ul class="rows">\n' + "\n".join(out) + "\n</ul>"
 
+    # ------------------------------------------------------------------ people / groups
+    def _people(self, cid: int) -> str:
+        staff = self.store.records(cid, "person", include_orphans=False)
+        secs = self.store.records(cid, "section", include_orphans=False)
+        if not staff and not secs:
+            return '<p class="muted">The teaching team was not available to your account.</p>'
+        out = []
+        if staff:
+            lis = []
+            for p in sorted(staff, key=lambda r: r["title"].lower()):
+                e = p["extra"]
+                mail = (f' · <a href="mailto:{esc(e["email"])}">{esc(e["email"])}</a>'
+                        if e.get("email") and "@" in e["email"] else "")
+                lis.append(f'<li>{esc(p["title"])} <span class="chip">'
+                           f'{esc(", ".join(e.get("roles") or []))}</span>{mail}</li>')
+            out.append('<h3>Teaching team</h3><ul class="rows">' + "".join(lis) + "</ul>")
+        if secs:
+            out.append('<h3>Sections</h3><ul class="rows">'
+                       + "".join(f'<li>{esc(s["title"])}</li>' for s in secs) + "</ul>")
+        return "\n".join(out)
+
+    def _groups(self, cid: int, groups: list[dict], depth: int) -> str:
+        out = []
+        pages = self.store.records(cid, "groupPage", include_orphans=False)
+        discs = self.store.records(cid, "groupDiscussion", include_orphans=False)
+        for g in groups:
+            gid = str(g["canvas_id"])
+            rows = [(r["title"], "page", r.get("local_path")) for r in pages
+                    if str(r["extra"].get("group_id")) == gid]
+            rows += [(r["title"], "discussion", r.get("local_path")) for r in discs
+                     if str(r["extra"].get("group_id")) == gid]
+            desc = g["extra"].get("description") or ""
+            out.append(f'<h3>{esc(g["title"])}</h3>'
+                       + (f'<p class="muted">{esc(desc)}</p>' if desc else "")
+                       + self._list(rows, depth, "Nothing saved for this group yet.")
+                       + '<p class="muted small">Group files are in the Files section under '
+                         f'Groups / {esc(g["title"])}.</p>')
+        return "\n".join(out)
+
     # ------------------------------------------------------------------ grades
     def _grades(self, cid: int) -> str:
+        official = self.store.record(cid, "courseGrade", "enrollment")
+        outcomes = self.store.records(cid, "outcome", include_orphans=False)
         groups = grades.course_groups(self.store, cid)
-        if not groups:
+        if not groups and not official and not outcomes:
             return '<p class="muted">No graded work yet.</p>'
         overall = grades.weighted_course_percentage([g for _, g, _ in groups])
         head = '<p class="muted">Nothing has been graded yet.</p>'
@@ -306,7 +401,20 @@ class StaticSiteExporter:
                     f'<span class="chip">{esc(grades.label(overall, "australia"))}</span> '
                     f'<span class="muted small">(Australian HD/D/C/P bands; weights as set in Canvas)'
                     f'</span></p>')
-        out = [head]
+        out = []
+        if official:
+            o = official["extra"]
+            cur, fin = o.get("current_score"), o.get("final_score")
+            bits = []
+            if cur is not None:
+                bits.append(f"current <strong>{cur:.1f}%</strong>"
+                            + (f" ({esc(o['current_grade'])})" if o.get("current_grade") else ""))
+            if fin is not None:
+                bits.append(f"final (ungraded counted as zero) {fin:.1f}%"
+                            + (f" ({esc(o['final_grade'])})" if o.get("final_grade") else ""))
+            if bits:
+                out.append('<p><strong>Canvas reports:</strong> ' + " · ".join(bits) + "</p>")
+        out.append(head)
         for name, group, rows in groups:
             p = group.percent
             weight = f" · {_trim(group.weight_percent)}% of grade" if group.weight_percent else ""
@@ -323,6 +431,16 @@ class StaticSiteExporter:
                            f'{esc(state)}</span></li>')
             out.append(f'<h3>{esc(name)}<span class="muted small">{esc(weight + pct)}</span></h3>'
                        f'<ul class="rows">{"".join(lis)}</ul>')
+        if outcomes:
+            lis = []
+            for o in outcomes:
+                e = o["extra"]
+                score = (f"{_trim(e['score'])} / {_trim(e['possible'])}"
+                         if e.get("score") is not None and e.get("possible") is not None else "")
+                state = " · mastered" if e.get("mastery") else ""
+                lis.append(f'<li>{esc(o["title"])}<span class="row-sub muted">{esc(score)}'
+                           f'{esc(state)}</span></li>')
+            out.append('<h3>Learning outcomes</h3><ul class="rows">' + "".join(lis) + "</ul>")
         return "\n".join(out)
 
     # ------------------------------------------------------------------ files

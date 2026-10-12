@@ -442,3 +442,136 @@ def test_per_attempt_quiz_answers_are_rendered(tmp_path):
     engine.run(course_ids=[7])
     page = (layout.course_dir("ECON101", 7) / "quizzes/60.html").read_text(encoding="utf-8")
     assert "Attempt 1 — your answers" in page and "Your answer:</em> Output" in page
+
+
+def test_official_grade_staff_sections_events_outcomes(tmp_path):
+    fake, engine, layout, store, index = build(tmp_path)
+    summary = engine.run(course_ids=[7])
+    assert not summary.failures, summary.failures
+    g = store.record(7, "courseGrade", "enrollment")["extra"]
+    assert g["current_score"] == 81.2 and g["current_grade"] == "D"
+    staff = {p["title"]: p["extra"] for p in store.records(7, "person")}
+    assert staff["Prof Xavier"]["roles"] == ["Teacher"] and staff["Prof Xavier"]["email"] == "x@school.edu"
+    assert staff["Tia Tutor"]["roles"] == ["Ta"]
+    assert [s["title"] for s in store.records(7, "section")] == ["Tutorial 3"]
+    ev = store.records(7, "event")[0]
+    assert ev["title"] == "Midterm review session" and ev["extra"]["location"] == "Room N44"
+    assert ev["extra"]["description"] == "Bring questions"
+    oc = store.records(7, "outcome")[0]
+    assert oc["title"] == "Critical thinking" and oc["extra"]["mastery"] is True
+
+
+def test_page_revisions_are_archived_and_linked(tmp_path):
+    fake, engine, layout, store, index = build(tmp_path)
+    engine.run(course_ids=[7])
+    pages = layout.course_dir("ECON101", 7) / "pages"
+    assert "Old intro text rev 2" in (pages / "intro.revisions/2.html").read_text(encoding="utf-8")
+    assert (pages / "intro.revisions/1.html").is_file()
+    assert not (pages / "intro.revisions/3.html").exists()        # the latest is the page itself
+    intro = (pages / "intro.html").read_text(encoding="utf-8")
+    assert "Earlier versions" in intro and 'href="intro.revisions/2.html"' in intro
+    assert "Prof Xavier" in intro
+    assert store.record(7, "pageRevision", "intro@2")["state"] == "updated"
+
+
+def test_extras_absent_is_quiet(tmp_path):
+    """A course that exposes none of this must not produce failures."""
+    fake = FakeCanvas()
+    orig = fake.handler
+    hidden = ("enrollments", "courses/7/users", "sections", "calendar_events", "outcome_results",
+              "revisions")
+
+    def locked_down(req):
+        if any(h in req.url.path for h in hidden):
+            return httpx.Response(401, json={"errors": [{"message": "unauthorized"}]})
+        return orig(req)
+
+    f, engine, layout, store, index = build(tmp_path, fake)
+    engine.client._http = httpx.Client(transport=httpx.MockTransport(locked_down))
+    summary = engine.run(course_ids=[7])
+    assert not summary.failures, summary.failures
+    assert store.records(7, "person") == [] and store.records(7, "pageRevision") == []
+
+
+def test_group_content_is_archived(tmp_path):
+    fake, engine, layout, store, index = build(tmp_path)
+    summary = engine.run(course_ids=[7])
+    assert not summary.failures, summary.failures
+    course = layout.course_dir("ECON101", 7)
+    assert [g["title"] for g in store.records(7, "group")] == ["Project Team"]   # not the other course's
+    assert (course / "groups/300/files/Drafts/plan.docx").read_bytes() == b"GROUPPLAN"
+    assert "Team plan: ship it." in (course / "groups/300/pages/kickoff.html").read_text(encoding="utf-8")
+    disc = (course / "groups/300/discussions/320.html").read_text(encoding="utf-8")
+    assert "Assign roles" in disc and "I take slides" in disc
+    assert 'href="attachments/320/96-outline.txt"' in disc
+    assert (course / "groups/300/discussions/attachments/320/96-outline.txt").read_bytes() == b"OUTLINE"
+    tree = {f["extra"]["full_path"] for f in store.records(7, "file")}
+    assert "Groups/Project Team/Drafts/plan.docx" in tree
+    assert any(h.kind == "groupPage" for h in index.search("ship"))
+
+
+def test_inbox_planner_events_and_personal_files(tmp_path):
+    fake, engine, layout, store, index = build(tmp_path)
+    summary = engine.run(course_ids=[7])
+    assert not summary.failures, summary.failures
+    page = (layout.root / "inbox/500.html").read_text(encoding="utf-8")
+    assert "Extension request" in page and "can I have two more days?" in page
+    assert "Prof Xavier" in page and 'href="attachments/500/97-approval.pdf"' in page
+    assert (layout.root / "inbox/attachments/500/97-approval.pdf").read_bytes() == b"APPROVAL"
+    conv = store.record(0, "conversation", "500")
+    assert conv["title"] == "Extension request" and conv["extra"]["message_count"] == 2
+    assert store.record(0, "plannerNote", "700")["extra"]["details"] == "Outline first"
+    assert store.record(0, "userEvent", "401")["title"] == "Dentist"
+    assert (layout.root / "my-files/Personal/cv.pdf").read_bytes() == b"CV"
+    assert store.record(0, "myFile", "98")["state"] == "updated"
+    assert any(h.kind == "conversation" for h in index.search("extension"))
+
+
+def test_user_level_sync_is_incremental_and_never_orphans_on_failure(tmp_path):
+    fake, engine, layout, store, index = build(tmp_path)
+    engine.run(course_ids=[7])
+    fake.requests.clear()
+    engine.run(course_ids=[7])
+    assert not [r for r in fake.requests if r.url.path.endswith("/conversations/500")]
+    assert not [r for r in fake.requests if "/files/98/download" in r.url.path]
+
+    orig = fake.handler
+
+    def flaky(req):
+        if req.url.path == "/api/v1/conversations":
+            return httpx.Response(500)
+        return orig(req)
+
+    engine.client._http = httpx.Client(transport=httpx.MockTransport(flaky))
+    engine.client.max_retries = 0
+    engine.run(course_ids=[7])
+    assert store.record(0, "conversation", "500")["state"] != "orphaned"   # a failed listing != deleted
+
+
+def test_studio_captions_are_saved_and_attached(tmp_path):
+    mid = "8f1b100a-4ea0-4137-965b-87ec05fd2163-24621"
+    VTT = "WEBVTT\n\n00:00.000 --> 00:02.000\nHello class\n"
+
+    def handler(req):
+        if req.url.path == "/api/v1/media_attachments/24621/info":
+            return httpx.Response(200, json={
+                "media_sources": [{"url": "https://cdn.example.com/lo.mp4", "content_type": "video/mp4",
+                                   "height": 720}],
+                "media_tracks": [{"kind": "subtitles", "locale": "en", "content": VTT},
+                                 {"kind": "subtitles", "locale": "fr",
+                                  "url": "https://cdn.example.com/fr.vtt"}]})
+        if req.url.host == "cdn.example.com":
+            return httpx.Response(200, content=b"WEBVTT\n\nsalut\n" if req.url.path.endswith("fr.vtt")
+                                  else b"VIDEO")
+        return httpx.Response(404)
+
+    from tests.test_pipeline import make
+    pipe, layout = make(tmp_path, handler)
+    course = layout.course_dir("X", 1)
+    html = (f'<iframe class="lti-embed" title="Lecture 1" src="https://x.instructuremedia.com/lti/launch?'
+            f'custom_arc_media_id={mid}&amp;custom_arc_display_download=true"></iframe>')
+    r = pipe.localize(html, 1, course / "pages")
+    assert (course / "media/video/Lecture 1.en.vtt").read_text() == VTT
+    assert (course / "media/video/Lecture 1.fr.vtt").read_text().startswith("WEBVTT")
+    assert '<track kind="subtitles" srclang="en" label="en" src="../media/video/Lecture%201.en.vtt">' in r.html
+    assert 'srclang="fr"' in r.html and r.html.count("<track") == 2

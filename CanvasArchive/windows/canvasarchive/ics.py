@@ -96,6 +96,38 @@ def calendar_for_items(items: list[DueItem], include_lock_dates: bool, dtstamp: 
     return calendar(events, dtstamp)
 
 
+def calendar_for_store(store: Store, dtstamp: datetime) -> str:
+    """Due/lock dates plus calendar events and planner notes."""
+    base = calendar_for_items(due_items_from_store(store), True, dtstamp)
+    extra: list[Event] = []
+    for c in store.courses():
+        for ev in store.records(c["canvas_id"], "event", include_orphans=False):
+            start = parse_iso(ev["extra"].get("start_at"))
+            if start:
+                end = parse_iso(ev["extra"].get("end_at")) or start
+                extra.append(Event(f"canvasarchive-event-{ev['key']}", f"{c['code']} \u2014 {ev['title']}",
+                                   start, end, None, ev["extra"].get("description") or None))
+    for ev in store.records(0, "userEvent", include_orphans=False):
+        start = parse_iso(ev["extra"].get("start_at"))
+        if start:
+            extra.append(Event(f"canvasarchive-userevent-{ev['key']}", ev["title"], start,
+                               parse_iso(ev["extra"].get("end_at")) or start, None, None))
+    for n in store.records(0, "plannerNote", include_orphans=False):
+        due = parse_iso(n.get("posted_at"))
+        if due:
+            extra.append(Event(f"canvasarchive-note-{n['key']}", f"To do \u2014 {n['title']}", due, due,
+                               None, n["extra"].get("details") or None))
+    if not extra:
+        return base
+    # merge: the Event objects from due dates were already rendered; render extras and splice
+    tail = calendar(sorted(extra, key=lambda e: e.start), dtstamp)
+    body = tail.split("BEGIN:VEVENT", 1)
+    if len(body) < 2:
+        return base
+    events_text = "BEGIN:VEVENT" + body[1].rsplit("END:VCALENDAR", 1)[0]
+    return base.rsplit("END:VCALENDAR", 1)[0] + events_text + "END:VCALENDAR\r\n"
+
+
 def due_items_from_store(store: Store) -> list[DueItem]:
     items: list[DueItem] = []
     for c in store.courses():

@@ -210,12 +210,14 @@ class AssetPipeline:
 
             elif isinstance(cls, CanvasMedia):
                 enabled = media.canvas_studio == "downloadWhenPermitted"
-                rel = None
+                rel, tracks = None, []
                 if enabled and (m.canvas_file_id is not None or m.studio_media_id):
-                    rel = self._localize_studio(m.canvas_file_id, m.studio_media_id or cls.media_id,
-                                                m.title, course_dir, media.max_video_height)
+                    rel, tracks = self._localize_studio(
+                        m.canvas_file_id, m.studio_media_id or cls.media_id, m.title, course_dir,
+                        media.max_video_height)
                 if rel:
-                    edits.append((m.start, m.end, self._video_tag(prefix + rel)))
+                    edits.append((m.start, m.end, self._video_tag(
+                        prefix + rel, [(prefix + t, loc, k) for t, loc, k in tracks])))
                     outcomes.append(MediaOutcome("localizedVideo", relative_path=rel))
                 else:
                     if not enabled:
@@ -255,8 +257,15 @@ class AssetPipeline:
         return body, outcomes
 
     @staticmethod
-    def _video_tag(ref: str) -> str:
-        return f'<video controls preload="metadata" src="{hs.encode_attribute(ref)}"></video>'
+    def _video_tag(ref: str, tracks: Optional[list] = None) -> str:
+        """`tracks` is [(href, locale, kind)] of caption files saved beside the video."""
+        inner = "".join(
+            '<track kind="%s" srclang="%s" label="%s" src="%s">' % (
+                hs.encode_attribute(kind), hs.encode_attribute(loc), hs.encode_attribute(loc),
+                hs.encode_attribute(quote(href, safe="/")))
+            for href, loc, kind in (tracks or []))
+        return (f'<video controls preload="metadata" src="{hs.encode_attribute(ref)}">'
+                f"{inner}</video>")
 
     def _splice_card(self, builder, m, vendor, protected, media, course_dir, edits, note=None):
         include = media.external_tools == "placeholderCard"
@@ -275,7 +284,8 @@ class AssetPipeline:
         return MediaOutcome("placeholderCard", card.outcome[1], card.planned_shortcut_relative_path)
 
     def _localize_studio(self, file_id: Optional[int], media_id: Optional[str], title: Optional[str],
-                         course_dir: Path, max_height: int) -> Optional[str]:
+                         course_dir: Path, max_height: int
+                         ) -> tuple[Optional[str], list[tuple[str, str, str]]]:
         """Resolve renditions by whichever identifier we have and stream the best
         one. Returns the course-relative path, or None on any failure."""
         paths: list[str] = []
@@ -287,25 +297,45 @@ class AssetPipeline:
                       f"media_objects/{media_id}?include[]=sources",
                       f"media_objects/{media_id}/media_sources"]
         sources: list[studio_sources.StudioMediaSource] = []
+        track_defs: list[studio_sources.StudioTrack] = []
         for p in paths:
             try:
                 resp = self.client._send(self.client._api_url(p))
             except Exception:
                 continue
-            parsed = studio_sources.parse(resp.content)  # type: ignore[union-attr]
-            if parsed:
+            body = resp.content  # type: ignore[union-attr]
+            if not track_defs:
+                track_defs = studio_sources.parse_tracks(body)
+            parsed = studio_sources.parse(body)
+            if parsed and not sources:
                 sources = parsed
+            if sources and track_defs:
                 break
         chosen = studio_sources.choose(sources, max_height)
         if chosen is None:
-            return None
+            return None, []
         stem = sanitize_component(title or media_id or (str(file_id) if file_id else "studio-video"), 60)
         rel = f"media/video/{stem}.mp4"
         try:
             self.client.download(chosen.url, course_dir / rel)
         except Exception:
-            return None
-        return rel
+            return None, []
+        saved: list[tuple[str, str, str]] = []
+        for t in track_defs:
+            locale = sanitize_component(t.locale, 20)
+            trel = f"media/video/{stem}.{locale}.vtt"
+            try:
+                if t.content:
+                    dest = course_dir / trel
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_text(t.content, encoding="utf-8", newline="")
+                else:
+                    self.client.download(t.url, course_dir / trel)
+                    self._normalize_text_file(course_dir / trel)
+                saved.append((trel, t.locale, t.kind))
+            except Exception:
+                continue          # a missing caption must not lose the video
+        return rel, saved
 
     # ------------------------------------------------------------- fetch assets
     def fetch_assets(self, refs: list[DiscoveredAssetRef], course_dir: Path,
