@@ -65,6 +65,10 @@ that is still a "keep a link" card to see what Canvas actually returns.
 
 ## Still open
 
+- *(fixed 2026-10-12)* `$CANVAS_COURSE_REFERENCE$/…` links never resolved: the
+  token was turned into `/<rest>` with no `/courses/<id>`, so no course-scoped
+  shape could match. It now expands to `/courses/<baseCourseID>/<rest>`.
+
 - *(fixed 2026-10-12)* `repairDoubleEncodedUTF8` only handled the Latin-1 form of
   mojibake, not the common Windows-1252 `â€œ` form; both are repaired now. Text
   in existing archives is only fixed on the next sync that re-localizes it.

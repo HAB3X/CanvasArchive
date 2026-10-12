@@ -27,7 +27,8 @@ with PyInstaller, and `sqlite3` ships FTS5.
 | `Sync/ContentHasher.swift` | `content_hasher.py` | done, tested |
 | `Assets/HTMLParsing.swift` | `html_scan.py` | done, tested (+ cp1252 mojibake repair) |
 | `Networking/CanvasDTOs.swift` | — | todo (plain dicts for now) |
-| `Assets/CanvasReferenceResolver.swift`, `YouTubeAndMediaDetector.swift`, `AssetPipeline.swift` | — | todo |
+| `Assets/CanvasReferenceResolver.swift` (+ `PathSanitizer`, `DefaultPathPlanner`) | `references.py` | done, tested |
+| `Assets/YouTubeAndMediaDetector.swift`, `ExternalToolCards.swift`, `AssetPipeline.swift` | — | todo |
 | `Models/*` (SwiftData) | — | todo (plain `sqlite3`) |
 | `Search/FTS5Index.swift` | — | todo (`sqlite3` FTS5) |
 | `Sync/IncrementalSyncEngine.swift` (2,600 lines) | — | todo |

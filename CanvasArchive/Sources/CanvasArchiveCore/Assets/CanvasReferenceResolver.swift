@@ -393,8 +393,12 @@ public struct CanvasReferenceResolver: Sendable {
             return canvasObjectReference(value)
 
         case "$CANVAS_COURSE_REFERENCE$":
-            // Course-scoped: the remainder is a normal "/…" Canvas path.
-            return resolvePath("/" + restPath, query: restQuery, original: value, tag: tag, attr: attr)
+            // Course-scoped: the token stands in for "/courses/<this course>",
+            // so the remainder ("modules/items/789", "pages/x", "files/5") is
+            // resolved under the base course. Without that prefix none of the
+            // `/courses/:cid/<thing>` shapes can match.
+            return resolvePath("/courses/\(baseCourseID)/" + restPath, query: restQuery,
+                               original: value, tag: tag, attr: attr)
 
         case "$CANVAS_OBJECT_REFERENCE$":
             // Generic. Recognize the file-ish shapes; otherwise emit a marker.
