@@ -2028,8 +2028,7 @@ extension IncrementalSyncEngine {
                    let studio = YouTubeAndMediaDetector.studioLaunch(from: url) {
                     if case .success(let rel) = await pipeline.localizeStudioVideo(
                         courseID: courseID, launchURL: studio.url, mediaID: studio.mediaID,
-                        title: it.title, courseDir: courseDir, maxHeight: media.maxVideoHeight,
-                        compress: media.compressVideos) {
+                        title: it.title, courseDir: courseDir, maxHeight: media.maxVideoHeight) {
                         localVideo = rel
                         await progress.countVideo(rel)
                     }

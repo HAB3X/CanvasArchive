@@ -77,5 +77,32 @@ struct VideoCompressorTests {
         let result = try await VideoCompressor.compress(url, bitRateFactor: 1.5, minimumSaving: 0.99)
         guard case .notWorthIt = result else { Issue.record("expected .notWorthIt, got \(result)"); return }
         #expect(try url.resourceValues(forKeys: [.fileSizeKey]).fileSize == before)
+        // Remembered, so the next pass does not encode it again.
+        #expect(try await VideoCompressor.compress(url) == .previouslyKept)
+    }
+
+    @Test("The archive pass visits each saved lecture video once and clears interrupted temp files")
+    func archivePass() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("arch-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let layout = ArchiveLayout(root: root)
+        let videoDir = layout.mediaDirectory(forCourseDir: layout.courseDirectory(courseCode: "C", canvasID: 1))
+            .appendingPathComponent("video")
+        try FileManager.default.createDirectory(at: videoDir, withIntermediateDirectories: true)
+        let clip = try await makeH264Clip()
+        try FileManager.default.moveItem(at: clip, to: videoDir.appendingPathComponent("lecture.mp4"))
+        let stale = videoDir.appendingPathComponent(".lecture.compressing.mp4")
+        try Data(count: 10).write(to: stale)
+
+        actor Seen { var updates: [VideoCompressionPass] = []; func add(_ p: VideoCompressionPass) { updates.append(p) } }
+        let seen = Seen()
+        let pass = await VideoCompressor.compressSavedVideos(in: layout) { await seen.add($0) }
+
+        // Whether this noise-like clip shrinks 15% is the encoder's call (covered
+        // above); the pass must visit it once and account for it either way.
+        #expect(pass.total == 1 && pass.done == 1 && pass.failed == 0)
+        #expect(pass.compressed + pass.kept == 1)
+        #expect(!FileManager.default.fileExists(atPath: stale.path))
+        #expect(await seen.updates.map(\.done) == [0, 1])
     }
 }

@@ -128,8 +128,9 @@ public struct MediaPreferences: Codable, Sendable, Hashable {
     public var images: ImageStrategy
     /// Canvas Studio video policy (default: download when the owner permits it).
     public var canvasStudio: StudioStrategy
-    /// Re-encode each downloaded lecture video to HEVC when that saves space
-    /// (`VideoCompressor`). Course files are never touched.
+    /// After each sync, re-encode saved lecture videos to HEVC in the
+    /// background when that saves space (`VideoCompressor.compressSavedVideos`).
+    /// Course files are never touched.
     public var compressVideos: Bool
 
     public init(youtube: YouTubeStrategy,

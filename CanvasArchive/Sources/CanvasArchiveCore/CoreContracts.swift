@@ -162,6 +162,11 @@ public protocol ArchiveLayoutProviding: Sendable {
     func relativePath(for url: URL) -> String
 }
 
+public extension ArchiveLayoutProviding {
+    /// `<root>/courses` — parent of every per-course directory.
+    var coursesRoot: URL { root.appendingPathComponent("courses", isDirectory: true) }
+}
+
 public enum ArchiveHTMLSection: String, Sendable {
     case syllabus, pages, assignments, announcements, discussions, quizzes
 }
@@ -232,7 +237,7 @@ public protocol AssetPipelining: Sendable {
     /// Save the Canvas Studio video behind `launchURL` under `courseDir`;
     /// returns its course-relative path, or why it couldn't be saved.
     func localizeStudioVideo(courseID: Int, launchURL: URL, mediaID: String, title: String?,
-                             courseDir: URL, maxHeight: Int, compress: Bool) async -> Result<String, StudioError>
+                             courseDir: URL, maxHeight: Int) async -> Result<String, StudioError>
 }
 
 // MARK: - Search contract

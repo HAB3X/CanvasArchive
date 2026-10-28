@@ -123,6 +123,7 @@ struct LoadedRootView: View {
                     CourseSidebarList()
                 }
             }
+            .safeAreaInset(edge: .bottom) { VideoCompressionStatus(service: env.compression) }
             .navigationTitle(env.archiveTitle.isEmpty ? "Archive" : env.archiveTitle)
             .toolbar { toolbarItems }
         } detail: {

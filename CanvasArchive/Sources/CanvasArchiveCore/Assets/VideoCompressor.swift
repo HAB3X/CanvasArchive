@@ -1,5 +1,6 @@
 import Foundation
 import AVFoundation
+import os
 
 // =============================================================================
 // VideoCompressor.swift
@@ -13,8 +14,14 @@ import AVFoundation
 // third and encoding ran at about 12x real time on Apple silicon.
 //
 // The smaller file replaces the original only when it saves at least
-// `minimumSaving`; otherwise the original is kept and the attempt deleted. A
+// `minimumSaving`; otherwise the original is kept, the attempt deleted, and
+// the file marked (extended attribute) so later passes skip it — at Griffith
+// two thirds of Studio's 720p lectures are already too lean to shrink 15%,
+// and re-encoding them after every sync would waste most of the pass. A
 // video already in HEVC is left alone, so running it twice does nothing.
+//
+// `compressSavedVideos` is the whole-archive pass the app and CLI run in the
+// background once a sync finishes, so a sync never waits on encoding.
 // =============================================================================
 
 public enum VideoCompressionResult: Sendable, Equatable {
@@ -22,6 +29,19 @@ public enum VideoCompressionResult: Sendable, Equatable {
     case alreadyHEVC
     /// The HEVC copy was not enough smaller, so the original was kept.
     case notWorthIt(fromBytes: Int64, toBytes: Int64)
+    /// An earlier pass found this video not worth compressing.
+    case previouslyKept
+}
+
+/// Running totals for a whole-archive compression pass.
+public struct VideoCompressionPass: Sendable, Equatable {
+    public var total = 0
+    public var done = 0
+    public var compressed = 0
+    public var kept = 0
+    public var failed = 0
+    public var savedBytes: Int64 = 0
+    public init() {}
 }
 
 public enum VideoCompressor {
@@ -32,6 +52,7 @@ public enum VideoCompressor {
     public static func compress(_ url: URL,
                                 bitRateFactor: Double = defaultBitRateFactor,
                                 minimumSaving: Double = defaultMinimumSaving) async throws -> VideoCompressionResult {
+        if hasKeptMark(url) { return .previouslyKept }
         let asset = AVURLAsset(url: url)
         guard let video = try await asset.loadTracks(withMediaType: .video).first else {
             throw VideoCompressionError.noVideoTrack
@@ -55,11 +76,76 @@ public enum VideoCompressor {
         let after = try fileSize(temp)
         guard Double(after) <= Double(before) * (1 - minimumSaving) else {
             try? FileManager.default.removeItem(at: temp)
+            setKeptMark(url)
             return .notWorthIt(fromBytes: before, toBytes: after)
         }
         _ = try FileManager.default.replaceItemAt(url, withItemAt: temp)
         return .compressed(fromBytes: before, toBytes: after)
     }
+
+    /// Compresses every saved lecture video (`media/video/*.mp4` in each
+    /// course), one at a time, reporting after each. Deletes temp files left by
+    /// an interrupted pass first. Course files are never touched.
+    public static func compressSavedVideos(in layout: any ArchiveLayoutProviding,
+                                           progress: @Sendable (VideoCompressionPass) async -> Void = { _ in })
+        async -> VideoCompressionPass {
+        let fm = FileManager.default
+        var videos: [URL] = []
+        let courses = (try? fm.contentsOfDirectory(at: layout.coursesRoot, includingPropertiesForKeys: nil)) ?? []
+        for course in courses.sorted(by: { $0.path < $1.path }) {
+            let dir = layout.mediaDirectory(forCourseDir: course).appendingPathComponent("video")
+            for file in ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
+                .sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+                let name = file.lastPathComponent
+                if name.hasPrefix("."), name.contains(".compressing.mp4") {
+                    try? fm.removeItem(at: file)
+                } else if !name.hasPrefix("."), file.pathExtension.lowercased() == "mp4" {
+                    videos.append(file)
+                }
+            }
+        }
+
+        var pass = VideoCompressionPass()
+        pass.total = videos.count
+        await progress(pass)
+        for video in videos {
+            if Task.isCancelled { break }
+            do {
+                switch try await compress(video) {
+                case let .compressed(from, to):
+                    pass.compressed += 1
+                    pass.savedBytes += from - to
+                case .notWorthIt, .previouslyKept:
+                    pass.kept += 1
+                case .alreadyHEVC:
+                    break
+                }
+            } catch {
+                pass.failed += 1
+                log.notice("Could not compress \(video.lastPathComponent, privacy: .public): \(error, privacy: .public)")
+            }
+            pass.done += 1
+            await progress(pass)
+        }
+        return pass
+    }
+
+    // MARK: Kept-original mark
+
+    private static let keptAttribute = "app.canvasarchive.compression-kept"
+
+    static func hasKeptMark(_ url: URL) -> Bool {
+        getxattr(url.path, keptAttribute, nil, 0, 0, 0) >= 0
+    }
+
+    static func setKeptMark(_ url: URL) {
+        var one: UInt8 = 1
+        if setxattr(url.path, keptAttribute, &one, 1, 0, 0) != 0 {
+            log.notice("Could not mark \(url.lastPathComponent, privacy: .public) as kept; a later pass will re-check it")
+        }
+    }
+
+    private static let log = Logger(subsystem: "app.canvasarchive", category: "compression")
 
     private static func encode(asset: AVURLAsset, video: AVAssetTrack, to out: URL,
                                bitRateFactor: Double) async throws {

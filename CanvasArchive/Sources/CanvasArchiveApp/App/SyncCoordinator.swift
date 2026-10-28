@@ -189,6 +189,9 @@ final class SyncCoordinator: SyncProgressReporting {
 
     /// The engine needs `self` as its `SyncProgressReporting`, so it is built
     /// here via a factory rather than injected — this breaks the init cycle.
+    /// Called on the main actor after every sync that wasn't cancelled.
+    @ObservationIgnored var onSyncFinished: (@MainActor () -> Void)?
+
     init(engineFactory: (any SyncProgressReporting) -> any SyncEngineProviding) {
         self.engine = nil
         self.engine = engineFactory(self)
@@ -255,6 +258,7 @@ final class SyncCoordinator: SyncProgressReporting {
                 self.progressFraction = 1
                 self.runState = .finished
                 self.markAllCoursesFinished(cancelled: result.wasCancelled)
+                if !result.wasCancelled { self.onSyncFinished?() }
             } catch is CancellationError {
                 self.runState = .idle
             } catch {
@@ -336,6 +340,7 @@ final class SyncCoordinator: SyncProgressReporting {
                 self.progressFraction = 1
                 self.runState = .finished
                 self.markAllCoursesFinished(cancelled: result.wasCancelled)
+                if !result.wasCancelled { self.onSyncFinished?() }
             } catch is CancellationError {
                 self.runState = .idle
             } catch {

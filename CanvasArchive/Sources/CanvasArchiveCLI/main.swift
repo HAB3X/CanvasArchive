@@ -69,6 +69,18 @@ func readSecret(prompt: String) -> String {
     return String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
+/// Runs the background compression pass, printing progress as it goes.
+func compressArchiveVideos(_ layout: ArchiveLayout) async -> VideoCompressionPass {
+    let pass = await VideoCompressor.compressSavedVideos(in: layout) { p in
+        if p.done > 0 { print("compressing videos \(p.done)/\(p.total)") }
+    }
+    print("""
+    compressed \(pass.compressed), kept \(pass.kept) as they were, \(pass.failed) failed; \
+    saved \(pass.savedBytes / 1_000_000) MB
+    """)
+    return pass
+}
+
 func makeClient() -> CanvasAPIClient {
     let env = ProcessInfo.processInfo.environment
     let baseString = env["CANVAS_BASE_URL"] ?? (try? keychain.read(account: "base-url"))
@@ -235,42 +247,16 @@ case "sync":
         \(summary.failures.count) failure(s)
         """)
         for f in summary.failures.prefix(25) { print("  failed: \(f)") }
+        // Compression runs after the sync, so the archive is complete first.
+        if media.compressVideos { _ = await compressArchiveVideos(layout) }
         exit(summary.failures.isEmpty ? 0 : 1)
     } catch { fail("\(error)", code: 1) }
 
 case "compress-videos":
-    // compress-videos --archive <dir>: re-encode lecture videos already saved
-    // (media/video in every course) the way a sync now does after downloading.
+    // compress-videos --archive <dir>: the same background pass a sync runs.
     guard let archivePath = option("--archive") else { fail("--archive <dir> is required") }
-    let layout = ArchiveLayout(root: URL(fileURLWithPath: archivePath, isDirectory: true))
-    let courseDirs = (try? FileManager.default.contentsOfDirectory(
-        at: layout.coursesRoot, includingPropertiesForKeys: nil)) ?? []
-    var saved: Int64 = 0
-    var failures = 0
-    for course in courseDirs.sorted(by: { $0.path < $1.path }) {
-        let videoDir = layout.mediaDirectory(forCourseDir: course).appendingPathComponent("video")
-        let videos = ((try? FileManager.default.contentsOfDirectory(at: videoDir, includingPropertiesForKeys: nil)) ?? [])
-            .filter { $0.pathExtension.lowercased() == "mp4" && !$0.lastPathComponent.hasPrefix(".") }
-            .sorted { $0.lastPathComponent < $1.lastPathComponent }
-        for video in videos {
-            do {
-                switch try await VideoCompressor.compress(video) {
-                case .compressed(let from, let to):
-                    saved += from - to
-                    print("compressed  \(video.lastPathComponent): \(from / 1_000_000) → \(to / 1_000_000) MB")
-                case .alreadyHEVC:
-                    print("already HEVC  \(video.lastPathComponent)")
-                case .notWorthIt(let from, let to):
-                    print("kept original  \(video.lastPathComponent) (HEVC was \(to / 1_000_000) of \(from / 1_000_000) MB)")
-                }
-            } catch {
-                failures += 1
-                print("FAILED  \(video.lastPathComponent): \(error)")
-            }
-        }
-    }
-    print("saved \(saved / 1_000_000) MB, \(failures) failure(s)")
-    exit(failures == 0 ? 0 : 1)
+    let pass = await compressArchiveVideos(ArchiveLayout(root: URL(fileURLWithPath: archivePath, isDirectory: true)))
+    exit(pass.failed == 0 ? 0 : 1)
 
 case "studio-download":
     // studio-download <Studio player link> --course <id> [--out <dir>] [--max-height <px>]

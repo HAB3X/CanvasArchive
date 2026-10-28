@@ -144,6 +144,8 @@ final class AppEnvironment {
     private(set) var archiveRoot: URL?
     private(set) var modelContainer: ModelContainer?
     private(set) var layout: (any ArchiveLayoutProviding)?
+    /// Background HEVC pass over saved lecture videos, started after each sync.
+    let compression = VideoCompressionService()
     private(set) var searchIndex: (any FullTextIndexing)?
     private(set) var apiClient: (any CanvasAPIProviding)?
     private(set) var sync: SyncCoordinator?
@@ -434,6 +436,7 @@ final class AppEnvironment {
     }
 
     private func rebuildSyncStack() {
+        compression.cancel()
         guard let layout, let index = searchIndex, let container = modelContainer else {
             sync = nil
             return
@@ -449,6 +452,11 @@ final class AppEnvironment {
                                           container: container,
                                           reporter: reporter,
                                           mediaPreferences: media))
+        }
+        sync?.onSyncFinished = { [weak self] in
+            // Read at finish time: the download dialog may have changed it.
+            guard let self, self.currentArchiveRecord()?.mediaPreferences.compressVideos ?? true else { return }
+            self.compression.start(layout: layout)
         }
     }
 

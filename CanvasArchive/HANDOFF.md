@@ -3,7 +3,7 @@
 Last updated 2026-10-28.
 
 The Swift package builds clean (Swift 6 language mode, strict concurrency) and
-`swift test` passes: **118 tests in 27 suites** across `CanvasArchiveCoreTests`
+`swift test` passes: **119 tests in 27 suites** across `CanvasArchiveCoreTests`
 and `CanvasArchiveAppTests`.
 
 ```bash
@@ -54,7 +54,12 @@ are expected and nothing is missing because of them.
   Studio video to HEVC at 60% of its bit rate, keeping it only if ≥15% smaller
   (measured: 22–33% saved, ~12× real time). Course files are never re-encoded:
   changing their size would make every later sync re-download them.
-  `compress-videos --archive <dir>` does the same for an existing archive.
+  Compression runs **after** a sync, in the background
+  (`VideoCompressor.compressSavedVideos`; app: `VideoCompressionService`,
+  sidebar status; CLI: after `sync`, or `compress-videos --archive <dir>`).
+  A video that doesn't shrink 15% gets the `app.canvasarchive.compression-kept`
+  extended attribute and is never re-encoded — at Griffith that was 2/3 of
+  Studio's 720p lectures.
 
 ## Targets
 
