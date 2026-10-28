@@ -72,7 +72,7 @@ struct SmokeTests {
 
     // MARK: - Canvas Studio embed detection
 
-    @Test("A Studio external_tools/retrieve embed is detected with its download permission + file id")
+    @Test("A Studio external_tools/retrieve embed is detected with its download permission + media id")
     func studioEmbedDetected() throws {
         // Verbatim from a Griffith wiki-page body (entity-encoded `&amp;`).
         let body = """
@@ -91,7 +91,8 @@ struct SmokeTests {
         }
         #expect(mediaID == "8f1b100a-4ea0-4137-965b-87ec05fd2163-24621")
         #expect(studio.downloadPermitted == true)
-        #expect(studio.canvasFileID == 24621)
+        // The trailing 24621 is Studio's own number; Studio resolves the whole id.
+        #expect(studio.studioMediaID == "8f1b100a-4ea0-4137-965b-87ec05fd2163-24621")
     }
 
     @Test("A Studio embed without display_download stays download-blocked")
@@ -103,7 +104,7 @@ struct SmokeTests {
         """
         let m = try #require(YouTubeAndMediaDetector(canvasHost: "lms.griffith.edu.au").matches(in: body).first)
         #expect(m.downloadPermitted == false)
-        #expect(m.canvasFileID == 99)
+        #expect(m.studioMediaID == "abc-99")
     }
 
     // A real "3233AFE_3261 / 1.1 Investment Policy" page body: two Studio
@@ -134,13 +135,13 @@ struct SmokeTests {
     func investmentPageVideos() {
         let matches = YouTubeAndMediaDetector(canvasHost: "lms.griffith.edu.au")
             .matches(in: Self.investmentBody)
-        let studio = matches.compactMap { m -> (Bool, Int?)? in
-            if case .canvasMedia = m.classification { return (m.downloadPermitted, m.canvasFileID) }
+        let studio = matches.compactMap { m -> (Bool, String?)? in
+            if case .canvasMedia = m.classification { return (m.downloadPermitted, m.studioMediaID) }
             return nil
         }
         #expect(studio.count == 2)
-        #expect(studio.contains { $0 == (true, 35820) })     // 1.2 Investment Policies — download on
-        #expect(studio.contains { $0 == (false, 35809) })    // CAPM re-host — download off → stays a card
+        #expect(studio.contains { $0 == (true, "7ae2d9f8-04d5-4d95-9ed1-9691cf65f92b-35820") })  // 1.2 Investment Policies
+        #expect(studio.contains { $0 == (false, "e6fac58f-7c04-4339-9aee-8e64959957f8-35809") }) // CAPM re-host
     }
 
     @Test("Inline course figures on `/files/:id/preview` and `/download` resolve to downloadable image refs")

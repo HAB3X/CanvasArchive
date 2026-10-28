@@ -56,6 +56,20 @@ public enum StudioMediaSources {
         return []
     }
 
+    /// Renditions from a Studio perspective's `media.sources`: each carries a
+    /// signed `download_url`, a `mime_type`, and its height under `metadata`.
+    static func extract(perspectiveSources any: Any?) -> [StudioMediaSource] {
+        guard let list = any as? [[String: Any]] else { return [] }
+        return list.compactMap { o in
+            guard let raw = o["download_url"] as? String, let url = URL(string: raw),
+                  url.scheme?.lowercased() == "https" else { return nil }
+            let type = o["mime_type"] as? String
+            if let type, !type.lowercased().hasPrefix("video/") { return nil }
+            let height = ((o["metadata"] as? [String: Any])?["height"] as? NSNumber)?.intValue ?? 0
+            return StudioMediaSource(url: url, height: height, contentType: type)
+        }
+    }
+
     private static func source(from any: Any, forcedType: String? = nil) -> StudioMediaSource? {
         guard let o = any as? [String: Any],
               let raw = o["url"] as? String, !raw.isEmpty,

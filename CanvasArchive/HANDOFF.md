@@ -1,9 +1,9 @@
 # CanvasArchive — status & handoff
 
-Last updated 2026-10-12.
+Last updated 2026-10-28.
 
 The Swift package builds clean (Swift 6 language mode, strict concurrency) and
-`swift test` passes: **73 tests in 13 suites** across `CanvasArchiveCoreTests`
+`swift test` passes: **109 tests in 25 suites** across `CanvasArchiveCoreTests`
 and `CanvasArchiveAppTests`.
 
 ```bash
@@ -13,12 +13,40 @@ swift test
 ./build-app.sh            # produces CanvasArchive.app (ad-hoc signed)
 ```
 
-**This app has no confirmed live run.** `~/Documents/Offline_University_Archive`
-and `~/canvas_archive` are *not* in this app's layout (no `archive.sqlite`,
-`courses/` or `search.sqlite`; they have `course_info.json` + `INDEX.html` +
-`search.html`, i.e. the Python Canvas-Downloader format from `../Ref/`). No
-Swift-layout archive was found anywhere under `~`. Treat the whole sync pipeline
-as untested against a real Canvas until `canvasarchive-cli sync` has run once.
+**First live runs: 2026-10-28, against Griffith (`lms.griffith.edu.au`).** The
+app synced 3 courses; the CLI then re-synced 2315AFE (88 Studio videos, 5.3 GB)
+and 3315AFE from scratch with every fix below. Griffith hides the Pages list
+(404) and the Files list (403) from students; those two "failures" per course
+are expected and nothing is missing because of them.
+
+## Live findings (2026-10-28)
+
+- **Canvas Studio.** Canvas never exposes Studio media to an API token
+  (`media_attachments/:id/info` etc. are session-only routes — canvas-lms
+  `lib/authentication_methods.rb`). The working route, taken from Studio's own
+  public player bundle and verified live, is in `CanvasStudioClient.swift`:
+  `sessionless_launch` → LTI form → Studio `/lti/launch` → `lti_params` →
+  `/api/lti/launch_params` (session token) → `media/:id/lti_perspective` →
+  `perspectives/:id` → `media.sources[].download_url` (signed, no auth).
+  The number after a Studio media id's last `-` is Studio's, **not** a Canvas
+  file id. A player link (`…/bare-embed/perspective/<id>`) downloads with
+  `canvasarchive-cli studio-download <link> --course <any course id>`.
+- **Videos uploaded to Canvas** (`media_attachments_iframe/:id`) are ordinary
+  files: the resolver maps them like `/files/:id` and the page gets a `<video>`.
+- **File names.** With the Files list hidden, every file used to be saved as an
+  extension-less `files/by-id/<id>`. Every file a module item, body or topic
+  links to is now looked up with `GET /api/v1/files/:id`; same-path clashes get
+  the id appended (`disambiguatedNames`).
+- **Announcement / discussion / reply attachments** were decoded but dropped;
+  they are appended as file links and downloaded into `files/attachments/`.
+- **Offline viewer.** `LocalHTMLView` blocks every non-`file:` load with a
+  WebKit content rule list (no `|` in `url-filter` — WebKit rejects it; tested
+  in `OfflineContentRulesTests`), uses a non-persistent data store, opens web
+  links only on a user click, and opens archived files in `LocalFileViewer`
+  (Quick Look / player / page, with Save a Copy…). YouTube embeds become link
+  cards (`yt-dlp` is needed to save them).
+- Incremental sync does not re-localize unchanged pages, so archives made before
+  this pass need a fresh sync to pick any of the above up.
 
 ## Targets
 
@@ -37,16 +65,18 @@ in the macOS Keychain (service `app.canvasarchive.cli`); `CANVAS_BASE_URL` /
 
 ```bash
 swift run canvasarchive-cli login           # prompts; token input is hidden
+swift run canvasarchive-cli login --cookies # canvas_session / _csrf_token instead of a token
 swift run canvasarchive-cli logout
 swift run canvasarchive-cli courses
 swift run canvasarchive-cli sync --archive ~/canvas_archive [--course 12345] [--dry-run]
 YTDLP_PATH=/opt/homebrew/bin/yt-dlp swift run canvasarchive-cli sync --archive …
-swift run canvasarchive-cli studio-probe <media-uuid | numeric-file-id>
+swift run canvasarchive-cli studio-download <Studio player link> --course <id> [--out <dir>]
+swift run canvasarchive-cli studio-launch-probe <course id> <studio launch url>
 ```
 
-`sync` exits non-zero if any item failed. `studio-probe` prints the status and
-first 600 bytes of every endpoint the Studio localizer tries — use it on a video
-that is still a "keep a link" card to see what Canvas actually returns.
+`sync` exits non-zero if any item failed (Griffith's hidden Pages/Files lists
+always count as two). `studio-launch-probe` walks the Studio route step by step
+and prints statuses and field names only, never tokens or signatures.
 
 ## Done in the 2026-10 pass
 
@@ -83,12 +113,12 @@ that is still a "keep a link" card to see what Canvas actually returns.
   mojibake, not the common Windows-1252 `â€œ` form; both are repaired now. Text
   in existing archives is only fixed on the next sync that re-localizes it.
 
-- **Studio video download is not verified end to end.** The parsing is tested
-  against synthetic payloads only; no live Canvas was reachable in the pass that
-  added the new endpoints. Run `studio-probe` on a real embed's media id and, if
-  Canvas returns a shape `StudioMediaSources` doesn't know, add a fixture and a
-  case. Some Studio media is only reachable through the LTI launch (the
-  `instructuremedia.com` host) and may not be downloadable with a Canvas token.
+- **Not yet done (2026-10-28):** annotated marking PDFs (DocViewer
+  `annotated.pdf`, see `../Ref/Canvas_Downloader-main`, MIT), quizzes, Griffith
+  Course Profiles (`courseprofile.secure.griffith.edu.au`, id in each section's
+  `integration_id` JSON), the sync window's byte/request counters (always 0),
+  treating `griffith.instructure.com` / `griffith-prod.instructure.com` as the
+  same Canvas, and the `windows/` Python port still uses the old Studio code.
 - **Discussion reply math** is not rendered natively (reply images now are,
   read from the topic's localized document by `data-entry-id`; math would need a
   web view per entry).

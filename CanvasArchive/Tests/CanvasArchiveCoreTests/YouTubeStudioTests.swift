@@ -10,11 +10,11 @@ import Foundation
 //
 //   * a direct `*.instructuremedia.com` iframe with no `external_tools/retrieve`
 //     wrapper
-//   * a bare-UUID `custom_arc_media_id` (no trailing `-<digits>`), where
-//     `canvasFileID` cannot be derived but the id must still survive on
-//     `studioMediaID`
-//   * the classic wrapper + `<uuid>-<int>` id — both `canvasFileID` and
-//     `studioMediaID` populated
+//   * a bare-UUID `custom_arc_media_id`, kept verbatim on `studioMediaID`
+//   * the classic wrapper + `<uuid>-<int>` id. The trailing integer is Studio's
+//     own number, not a Canvas file id (verified live 2026-10-28: Studio
+//     resolves the whole id via `media/:id/lti_perspective`), so `canvasFileID`
+//     stays nil and the unwrapped launch lands on `studioLaunchURL`.
 // =============================================================================
 
 @Suite("Canvas Studio embed detection")
@@ -43,8 +43,8 @@ struct YouTubeStudioTests {
         }
         #expect(cls == mediaID)
         #expect(m.downloadPermitted == true)
-        #expect(m.canvasFileID == 24621)
         #expect(m.studioMediaID == mediaID)
+        #expect(m.studioLaunchURL?.host == "griffith-prod.instructuremedia.com")
     }
 
     @Test("A direct instructuremedia iframe still parses without the lti-embed class")
@@ -55,12 +55,11 @@ struct YouTubeStudioTests {
         custom_arc_media_id=\(mediaID)&amp;custom_arc_display_download=true"></iframe>
         """
         let m = try #require(firstCanvasMedia(in: body))
-        #expect(m.canvasFileID == 24621)
         #expect(m.studioMediaID == mediaID)
         #expect(m.downloadPermitted == true)
     }
 
-    @Test("A bare-UUID media id keeps studioMediaID but yields no canvasFileID")
+    @Test("A bare-UUID media id keeps studioMediaID and its launch URL")
     func bareUUIDMediaID() throws {
         let mediaID = "e6fac58f-7c04-4339-9aee-8e64959957f8"
         let body = """
@@ -75,12 +74,12 @@ struct YouTubeStudioTests {
             Issue.record("expected .canvasMedia, got \(m.classification)"); return
         }
         #expect(cls == mediaID)
-        #expect(m.canvasFileID == nil)
         #expect(m.studioMediaID == mediaID)
+        #expect(m.studioLaunchURL?.path == "/lti/launch")
         #expect(m.downloadPermitted == false)
     }
 
-    @Test("The classic retrieve wrapper + <uuid>-<int> id populates both canvasFileID and studioMediaID")
+    @Test("The classic retrieve wrapper is unwrapped to the Studio launch; the trailing int is not a Canvas file id")
     func wrapperWithTrailingInteger() throws {
         let mediaID = "7ae2d9f8-04d5-4d95-9ed1-9691cf65f92b-35820"
         let body = """
@@ -95,12 +94,15 @@ struct YouTubeStudioTests {
             Issue.record("expected .canvasMedia, got \(m.classification)"); return
         }
         #expect(cls == mediaID)
-        #expect(m.canvasFileID == 35820)
         #expect(m.studioMediaID == mediaID)
+        let launch = try #require(m.studioLaunchURL)
+        #expect(launch.host == "griffith-prod.instructuremedia.com")
+        #expect(URLComponents(url: launch, resolvingAgainstBaseURL: false)?.queryItems?
+            .first(where: { $0.name == "custom_arc_media_id" })?.value == mediaID)
         #expect(m.downloadPermitted == true)
     }
 
-    @Test("parseArcMedia derives the attachment id only from an all-digit trailing run")
+    @Test("parseArcMedia keeps the media id verbatim and reads the download flag")
     func parseArcMediaHelper() {
         let withInt = YouTubeAndMediaDetector.parseArcMedia(fromLaunchQueryItems: [
             URLQueryItem(name: "custom_arc_media_id", value: "abc-def-99"),
@@ -108,18 +110,15 @@ struct YouTubeStudioTests {
         ])
         #expect(withInt.mediaID == "abc-def-99")
         #expect(withInt.permitted == true)
-        #expect(withInt.attachmentID == 99)
 
         let bareUUID = YouTubeAndMediaDetector.parseArcMedia(fromLaunchQueryItems: [
             URLQueryItem(name: "custom_arc_media_id", value: "e6fac58f-7c04-4339-9aee-8e64959957f8"),
         ])
         #expect(bareUUID.mediaID == "e6fac58f-7c04-4339-9aee-8e64959957f8")
         #expect(bareUUID.permitted == false)
-        #expect(bareUUID.attachmentID == nil)
 
         let none = YouTubeAndMediaDetector.parseArcMedia(fromLaunchQueryItems: [])
         #expect(none.mediaID == nil)
-        #expect(none.attachmentID == nil)
     }
 
     @Test("A /media_objects_iframe/<id> embed keeps its media id")
@@ -149,5 +148,28 @@ struct YouTubeStudioTests {
         let m = try #require(YouTubeAndMediaDetector(canvasHost: "lms.griffith.edu.au")
             .matches(in: "<iframe class=\"lti-embed\" src=\"\(url)\"></iframe>").first)
         #expect(m.classification == .externalLTI(vendor: .echo360))
+    }
+
+    @Test("A Canvas-uploaded video, linked or framed, resolves to its saved file")
+    func mediaAttachmentResolvesToFile() throws {
+        // Canvas routes `media_attachments_iframe/:attachment_id`: an ordinary file id.
+        let index = [9943091: FileNameHint(displayName: "Workshop Recording.mp4")]
+        let r = CanvasReferenceResolver(canvasHost: "lms.griffith.edu.au", baseCourseID: 32983, fileIndex: index)
+        for raw in ["/media_attachments_iframe/9943091?type=video&embedded=true",
+                    "https://lms.griffith.edu.au/media_attachments_iframe/9943091?embedded=true&type=video"] {
+            let res = try #require(r.resolve(rawValue: raw, tag: "a", attr: "href"))
+            #expect(res.ref?.canvasFileID == 9943091)
+            #expect(res.rewrittenTarget == "files/Workshop Recording.mp4")
+        }
+        #expect(IncrementalSyncEngine.referencedFileIDs(
+            inHTML: #"<iframe src="/media_attachments_iframe/9943091?type=video"></iframe>"#) == [9943091])
+    }
+
+    @Test("A frame the link pass pointed at a saved video counts as local")
+    func localVideoSource() {
+        #expect(AssetPipeline.isLocalVideo("../files/Workshop%20Recording.mp4?type=video"))
+        #expect(!AssetPipeline.isLocalVideo("/media_attachments_iframe/9943091"))
+        #expect(!AssetPipeline.isLocalVideo("https://cdn.example.com/a.mp4"))
+        #expect(!AssetPipeline.isLocalVideo("../pages/intro.html"))
     }
 }

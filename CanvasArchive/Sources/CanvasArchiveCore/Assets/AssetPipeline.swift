@@ -100,6 +100,7 @@ public actor AssetPipeline: AssetPipelining {
         let (afterMedia, outcomes) = await applyMediaPolicy(
             to: repointed,
             host: host,
+            courseID: baseCourseID,
             courseDir: ctx.courseDir,
             prefixToCourseRoot: prefix,
             media: media)
@@ -124,6 +125,7 @@ public actor AssetPipeline: AssetPipelining {
 
     private func applyMediaPolicy(to html: String,
                                  host: String?,
+                                 courseID: Int,
                                  courseDir: URL,
                                  prefixToCourseRoot: String,
                                  media: MediaPreferences) async -> (String, [MediaRewriteOutcome]) {
@@ -141,13 +143,12 @@ public actor AssetPipeline: AssetPipelining {
         for m in matches {
             // Skip a match nested inside an edit we already took.
             if edits.contains(where: { $0.0.overlaps(m.range) }) { continue }
-            let original = String(html[m.range])
 
             switch m.classification {
             case let .youTube(videoID, _):
                 switch media.youtube {
                 case .embedLinkOnly:
-                    edits.append((m.range, Self.keepEmbed(original, fallbackURL: m.url,
+                    edits.append((m.range, Self.linkCard(title: m.title, url: m.url,
                                                           label: "Watch on YouTube")))
                     outcomes.append(.keptRemoteEmbed(url: URL(string: m.url) ?? fallbackURL))
 
@@ -163,60 +164,51 @@ public actor AssetPipeline: AssetPipelining {
                                 "<video controls preload=\"metadata\" src=\"\(HTMLParsing.encodeAttribute(ref))\"></video>"))
                             outcomes.append(.localizedVideo(relativePath: rel))
                         } catch {
-                            edits.append((m.range, Self.keepEmbed(original, fallbackURL: m.url,
+                            edits.append((m.range, Self.linkCard(title: m.title, url: m.url,
                                                                   label: "Watch on YouTube")))
                             outcomes.append(.failed(reason: "video localization failed: \(error)"))
                         }
                     } else {
-                        edits.append((m.range, Self.keepEmbed(original, fallbackURL: m.url,
+                        edits.append((m.range, Self.linkCard(title: m.title, url: m.url,
                                                               label: "Watch on YouTube")))
                         outcomes.append(.failed(reason: "unparseable YouTube URL"))
                     }
                 }
 
             case .canvasMedia:
-                // Canvas Studio embed whose owner enabled downloading, and the
-                // user asked for localization: pull the .mp4 into the archive
-                // through Canvas's own media-sources API + the auth-stripping
-                // downloader. This is the institution's own media platform with
-                // the content owner's explicit save permission — not a
-                // third-party DRM stream.
-                //
-                // Anything else — a Kaltura/Studio embed with no download
-                // permission, "embed / link only", or any failure along the way
-                // — falls back to the visible placeholder card, since a live
-                // `<iframe>` renders as a blank rectangle offline.
-                // Attempt localization whenever Studio is enabled and we can
-                // name the media — the media-sources API is the real authority
-                // on whether it's downloadable (it returns renditions or it
-                // 403s). Don't gate on the embed's `custom_arc_display_download`
-                // flag: Griffith and others often omit it from the iframe even
-                // when the media itself is downloadable, which left genuinely
-                // savable videos stuck as "keep a link" cards.
-                let studioEnabled = media.canvasStudio == .downloadWhenPermitted
-                if studioEnabled,
-                   (m.canvasFileID != nil || m.studioMediaID != nil),
-                   let rel = await localizeCanvasStudio(fileID: m.canvasFileID,
-                                                        mediaID: m.studioMediaID,
-                                                        title: m.title,
-                                                        courseDir: courseDir,
-                                                        maxHeight: media.maxVideoHeight) {
+                // A Canvas Studio embed, or a video uploaded straight to Canvas.
+                // Try to save it whenever Studio download is enabled: Studio's own
+                // answer is the authority on whether a copy exists, and Griffith
+                // omits `custom_arc_display_download` on some saveable videos.
+                // Anything that can't be saved keeps a visible card saying why,
+                // since a live `<iframe>` renders as a blank rectangle offline.
+                let saved: Result<String, StudioError>
+                if media.canvasStudio != .downloadWhenPermitted {
+                    saved = .failure(.disabled)
+                } else if let launch = m.studioLaunchURL, let mediaID = m.studioMediaID {
+                    saved = await localizeStudioVideo(courseID: courseID, launchURL: launch, mediaID: mediaID,
+                                                      title: m.title, courseDir: courseDir,
+                                                      maxHeight: media.maxVideoHeight)
+                } else if Self.isLocalVideo(m.url) {
+                    // A video uploaded to Canvas: the link pass already pointed the
+                    // frame at its saved file, which the file download fetches.
+                    edits.append((m.range, "<video controls preload=\"metadata\" src=\"\(HTMLParsing.encodeAttribute(m.url))\"></video>"))
+                    let rel = m.url.hasPrefix(prefixToCourseRoot) ? String(m.url.dropFirst(prefixToCourseRoot.count)) : m.url
+                    outcomes.append(.localizedVideo(relativePath: rel))
+                    continue
+                } else {
+                    saved = .failure(.noMediaID)
+                }
+                switch saved {
+                case .success(let rel):
                     let ref = prefixToCourseRoot + rel
                     edits.append((m.range,
                         "<video controls preload=\"metadata\" src=\"\(HTMLParsing.encodeAttribute(ref))\"></video>"))
                     outcomes.append(.localizedVideo(relativePath: rel))
-                } else {
-                    let why: String
-                    if !studioEnabled {
-                        why = "Canvas Studio download is turned off in Settings ▸ Media."
-                    } else if m.canvasFileID == nil && m.studioMediaID == nil {
-                        why = "This embed doesn't expose a Canvas Studio media id, so it can't be saved offline."
-                    } else {
-                        why = "Canvas didn't return a downloadable copy of this Studio video (the owner may have disabled saving)."
-                    }
+                case .failure(let error):
                     let outcome = spliceCard(builder: cardBuilder, match: m, vendor: .generic,
                                              protectedContent: true, media: media,
-                                             courseDir: courseDir, note: why, edits: &edits)
+                                             courseDir: courseDir, note: error.message, edits: &edits)
                     outcomes.append(outcome)
                 }
 
@@ -300,71 +292,48 @@ public actor AssetPipeline: AssetPipelining {
         return card.outcome
     }
 
-    /// Fetch a Canvas Studio video's media sources and stream the best rendition
-    /// (≤ `maxHeight`, else the smallest) into `media/video/` under `courseDir`.
-    /// Returns the course-relative path on success, `nil` on any failure —
-    /// callers fall back to a placeholder card.
-    ///
-    /// Only reached when the embed carried `custom_arc_display_download=true`.
-    /// `fileID` is the trailing integer of `custom_arc_media_id` when it has
-    /// one (Canvas treats it as a media-attachment id); `mediaID` is the raw
-    /// id, often a bare UUID. Resolve media sources by whichever identifier we
-    /// have and stream the best rendition. When an attachment id exists the
-    /// download goes through `api.downloadFile` (auth stripped on the S3/CDN
-    /// redirect); a UUID-only `media_objects` source is already a signed CDN
-    /// URL and is fetched with no auth.
-    private func localizeCanvasStudio(fileID: Int?,
-                                     mediaID: String?,
-                                     title: String?,
-                                     courseDir: URL,
-                                     maxHeight: Int) async -> String? {
-        // Canvas has moved this around; try every shape it has used, keyed by
-        // whichever identifier the embed gave us. Non-2xx and unparseable
-        // responses just fall through to the next candidate.
-        let base = api.environment.baseURL
-        var requests: [CanvasRequest] = []
-        if let fileID {
-            requests.append(CanvasRequest(absoluteURL: base.appendingPathComponent("media_attachments/\(fileID)/info")))
-            requests.append(CanvasRequest(path: "media_attachments/\(fileID)"))
-            requests.append(CanvasRequest(absoluteURL: base.appendingPathComponent("media_attachments/\(fileID)/media_sources")))
-            // Studio captures are ordinary attachments: the file itself is the .mp4.
-            requests.append(CanvasRequest(path: "files/\(fileID)"))
-        }
-        if let mediaID, !mediaID.isEmpty {
-            requests.append(CanvasRequest(absoluteURL: base.appendingPathComponent("media_objects/\(mediaID)/info")))
-            requests.append(CanvasRequest(path: "media_objects/\(mediaID)",
-                                          query: [URLQueryItem(name: "include[]", value: "sources")]))
-            requests.append(CanvasRequest(absoluteURL: base.appendingPathComponent("media_objects/\(mediaID)/media_sources")))
-        }
-        guard !requests.isEmpty else { return nil }
-
-        var sources: [StudioMediaSource] = []
-        for req in requests {
-            guard let (data, resp) = try? await api.data(for: req),
-                  (200..<300).contains(resp.statusCode) else { continue }
-            let parsed = StudioMediaSources.parse(data)
-            if !parsed.isEmpty { sources = parsed; break }
-        }
-        guard let chosen = StudioMediaSources.choose(from: sources, maxHeight: maxHeight) else { return nil }
-
-        let stemBase = title ?? mediaID ?? fileID.map(String.init) ?? "studio-video"
-        let stem = PathSanitizer.component(stemBase, maxLength: 60)
-        let rel = "media/video/\(stem).mp4"
+    /// Save a Canvas Studio video into `media/video/` under `courseDir` and
+    /// return its course-relative path. Opens the embed's Studio launch through
+    /// `CanvasStudioClient`, then streams the best rendition at or under
+    /// `maxHeight` (else the smallest) from its signed CDN URL, with no
+    /// credential. The file is named from `mediaID`, so a video embedded on
+    /// several pages and in a module is fetched once and reused on re-sync.
+    public func localizeStudioVideo(courseID: Int,
+                                    launchURL: URL,
+                                    mediaID: String,
+                                    title: String?,
+                                    courseDir: URL,
+                                    maxHeight: Int) async -> Result<String, StudioError> {
+        let rel = Self.studioVideoPath(mediaID: mediaID, title: title)
         let dest = courseDir.appendingPathComponent(rel)
-        try? FileManager.default.createDirectory(at: dest.deletingLastPathComponent(),
-                                                 withIntermediateDirectories: true)
-        do {
-            if let fileID {
-                _ = try await api.downloadFile(canvasFileID: fileID, downloadURL: chosen.url,
-                                               into: dest, expectedETag: nil, progress: nil)
-            } else {
-                let (data, _) = try await api.fetchRemoteAsset(chosen.url)
-                try data.write(to: dest, options: .atomic)
-            }
-            return rel
-        } catch {
-            return nil
+        if let size = try? dest.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 0 {
+            return .success(rel)
         }
+        do {
+            let video = try await CanvasStudioClient(api: api).video(courseID: courseID, launchURL: launchURL)
+            guard let chosen = StudioMediaSources.choose(from: video.sources, maxHeight: maxHeight) else {
+                return .failure(.noDownloadableSource)
+            }
+            try await CanvasStudioClient.download(chosen.url, to: dest)
+            return .success(rel)
+        } catch let error as StudioError {
+            return .failure(error)
+        } catch {
+            return .failure(.downloadFailed("\(error)"))
+        }
+    }
+
+    /// `media/video/<title>-<id hash>.mp4`: readable, and unique per Studio media.
+    static func studioVideoPath(mediaID: String, title: String?) -> String {
+        let stem = PathSanitizer.component(title ?? "studio-video", maxLength: 60)
+        return "media/video/\(stem)-\(ContentHasher.hashHTML(mediaID).prefix(10)).mp4"
+    }
+
+    /// A relative archive path to a video file (no scheme, not site-absolute).
+    static func isLocalVideo(_ src: String) -> Bool {
+        let path = src.split(separator: "?").first.map(String.init) ?? src
+        guard !path.contains(":"), !path.hasPrefix("/") else { return false }
+        return ["mp4", "m4v", "mov", "webm"].contains(URL(fileURLWithPath: path).pathExtension.lowercased())
     }
 
     /// Lecture-capture vendors `yt-dlp` has an extractor for. Gradescope/
@@ -378,22 +347,17 @@ public actor AssetPipeline: AssetPipelining {
         }
     }
 
-    /// Keep a remote embed but make it archive-friendly: `loading="lazy"` on an
-    /// `<iframe>`, plus a visible fallback link after the element.
-    static func keepEmbed(_ element: String, fallbackURL: String, label: String) -> String {
-        var s = element
-        if s.first == "<",
-           let gt = HTMLParsing.quoteAwareTagEnd(in: s, from: s.index(after: s.startIndex)) {
-            let startTag = String(s[s.startIndex...gt]).lowercased()
-            if startTag.contains("<iframe"), !startTag.contains("loading=") {
-                let insertAt = (s[s.index(before: gt)] == "/") ? s.index(before: gt) : gt
-                s.insert(contentsOf: " loading=\"lazy\"", at: insertAt)
-            }
-        }
-        let href = HTMLParsing.encodeAttribute(fallbackURL)
-        let text = HTMLParsing.encodeText(label)
-        return s + "\n<p class=\"canvas-archive-embed-fallback\" style=\"font-size:13px;margin:6px 0;\">"
-            + "<a href=\"\(href)\" target=\"_blank\" rel=\"noopener noreferrer\">\(text) \u{2197}</a></p>"
+    /// A remote video we can't save, as a self-contained link card. It loads
+    /// nothing until clicked: the archive must open fully offline, and a live
+    /// `<iframe>` would reach the internet on page load (or show a blank box
+    /// when there is none).
+    static func linkCard(title: String?, url: String, label: String) -> String {
+        let href = HTMLParsing.encodeAttribute(url)
+        let name = title.map { "<strong>\(HTMLParsing.encodeText($0))</strong><br>" } ?? ""
+        return "<div class=\"canvas-archive-link-card\" style=\"border:1px solid #8884;border-radius:8px;"
+            + "padding:10px 14px;margin:8px 0;\">\(name)"
+            + "<a href=\"\(href)\" target=\"_blank\" rel=\"noopener noreferrer\">"
+            + "\(HTMLParsing.encodeText(label)) \u{2197}</a></div>"
     }
 
     // MARK: - fetchAssets

@@ -455,6 +455,7 @@ struct DiscussionEntryDraft: Sendable {
     var createdAt: Date?
     var updatedAt: Date?
     var depth: Int
+    var attachments: [AttachmentRaw] = []
 }
 
 struct DiscussionDraft: Sendable {
@@ -945,9 +946,11 @@ struct DiscussionViewPayload: Decodable, Sendable {
         var updatedAt: Date?
         var deleted: Bool?
         var replies: [Node]?
+        var attachments: [CanvasFileDTO]?
+        var attachment: CanvasFileDTO?
 
         enum CodingKeys: String, CodingKey {
-            case id, message, replies, deleted
+            case id, message, replies, deleted, attachments, attachment
             case parentId = "parent_id"
             case userId = "user_id"
             case userName = "user_name"
@@ -1019,6 +1022,23 @@ struct TopicRaw: Sendable {
     var unlockAt: Date?
     var lockAt: Date?
     var authorName: String?
+    var attachments: [AttachmentRaw] = []
+}
+
+/// A file attached to an announcement, discussion or reply.
+struct AttachmentRaw: Sendable, Equatable {
+    var canvasID: Int
+    var name: String
+
+    init(canvasID: Int, name: String) {
+        self.canvasID = canvasID
+        self.name = name
+    }
+
+    init?(_ dto: CanvasFileDTO) {
+        canvasID = dto.id.int
+        name = dto.displayName ?? dto.filename ?? "attachment-\(dto.id.int)"
+    }
 }
 
 struct FileRaw: Sendable {
@@ -1327,7 +1347,8 @@ extension IncrementalSyncEngine {
                     lockedForUser: t.lockedForUser ?? false,
                     locked: t.locked ?? false,
                     unlockAt: t.unlockAt, lockAt: t.lockAt,
-                    authorName: t.author?.displayName ?? t.userName
+                    authorName: t.author?.displayName ?? t.userName,
+                    attachments: (t.attachments ?? []).compactMap(AttachmentRaw.init)
                 ))
             }
         }
@@ -1342,7 +1363,8 @@ extension IncrementalSyncEngine {
                     updatedAt: a.updatedAt, postedAt: a.postedAt,
                     isAnnouncement: true, lockedForUser: a.lockedForUser ?? false,
                     locked: false, unlockAt: nil, lockAt: nil,
-                    authorName: a.author?.displayName ?? a.userName
+                    authorName: a.author?.displayName ?? a.userName,
+                    attachments: (a.attachments ?? []).compactMap(AttachmentRaw.init)
                 ))
             }
         }
@@ -1388,20 +1410,26 @@ extension IncrementalSyncEngine {
             }
         }
 
-        // Mirrors the pages fallback above: some students get a 403 on the
-        // *folder/file browser* (`GET .../files`) — "user not authorised to
-        // perform that action" — while a file directly linked from a module
-        // item is still fetchable by id. Fill in anything the list missed.
+        // Mirrors the pages fallback above: some students (all of Griffith) get
+        // a 403 on the *folder/file browser* (`GET .../files`) — "user not
+        // authorised to perform that action" — while each file a module item or
+        // a body links to is still fetchable by id. Without this every file is
+        // saved as an extension-less `files/by-id/<id>` that nothing can open.
         let seenFileIDs = Set(files.map(\.canvasID))
+        var bodies = pages.compactMap(\.body) + assignments.compactMap(\.description)
+            + topics.compactMap(\.message)
+        if let syllabus { bodies.append(syllabus) }
         let linkedFileIDs = Set(
             modules.flatMap(\.items)
                 .filter { $0.kindRaw == "File" }
                 .compactMap(\.contentID)
-        ).subtracting(seenFileIDs)
+        ).union(bodies.flatMap(Self.referencedFileIDs(inHTML:)))
+            .union(topics.flatMap(\.attachments).map(\.canvasID))
+            .subtracting(seenFileIDs)
         for fileID in linkedFileIDs.sorted() {
             if cancellation.isCancelled { break }
             guard let (data, _) = await guarded("file", "\(fileID)", .fetchingMetadata, ledger, {
-                try await api.data(for: canvasReq("courses/\(courseID)/files/\(fileID)"))
+                try await api.data(for: canvasReq("files/\(fileID)"))
             }), let f = await guarded("file", "\(fileID)", .fetchingMetadata, ledger, {
                 try makeDecoder().decode(CanvasDTO.File.self, from: data)
             }) else { continue }
@@ -1420,6 +1448,8 @@ extension IncrementalSyncEngine {
                 unlockAt: f.unlockAt, lockAt: f.lockAt, md5: f.md5
             ))
         }
+
+        files = Self.disambiguatedNames(files, folderFullNames: folderFullNames)
 
         return CourseGraph(
             courseID: courseID, name: name, courseCode: code, term: term,
@@ -1718,12 +1748,19 @@ extension IncrementalSyncEngine {
         // `/files/:id` link inside any body is repointed at
         // `files/<folder>/<name.ext>` (which the viewer can open) instead of an
         // extension-less `files/by-id/<id>`.
-        let fileIndex: [Int: FileNameHint] = Dictionary(
+        var fileIndex: [Int: FileNameHint] = Dictionary(
             graph.files.map { f in
                 (f.canvasID, FileNameHint(displayName: f.name,
                                           folderPath: graph.folderFullNames[f.folderId ?? -1]))
             },
             uniquingKeysWith: { a, _ in a })
+        // Topic attachments usually live outside the course's Files tab (which
+        // Griffith hides from students), so give them a named home too.
+        for t in graph.topics {
+            for a in t.attachments where fileIndex[a.canvasID] == nil {
+                fileIndex[a.canvasID] = FileNameHint(displayName: a.name, folderPath: Self.attachmentsFolder)
+            }
+        }
 
         // --- course banner image ---
         // Not routed through the generic ref/asset-outcome pipeline: it's a
@@ -1814,7 +1851,8 @@ extension IncrementalSyncEngine {
                 mark("announcement", String(t.canvasID))
                 let (sec, r, mo) = await localizeSection(
                     kind: "announcement", canvasKey: String(t.canvasID), canvasID: t.canvasID, title: t.title,
-                    rawBody: t.message, section: .announcements, stem: String(t.canvasID),
+                    rawBody: Self.withAttachments(t.message, t.attachments, courseID: courseID),
+                    section: .announcements, stem: String(t.canvasID),
                     updatedAt: t.updatedAt, lockedForUser: t.lockedForUser, unlockAt: t.unlockAt, lockAt: t.lockAt,
                     lockExplanation: nil, authorName: t.authorName, postedAt: t.postedAt,
                     courseID: courseID, courseDir: courseDir, prior: prior.announcements[t.canvasID], fileIndex: fileIndex, ledger: ledger)
@@ -1830,11 +1868,15 @@ extension IncrementalSyncEngine {
                 }) {
                     entries = Self.flattenEntries(view.view ?? [], depth: 0, parent: nil)
                 }
-                var doc = t.message ?? ""
+                var topicIndex = fileIndex
+                for a in entries.flatMap(\.attachments) where topicIndex[a.canvasID] == nil {
+                    topicIndex[a.canvasID] = FileNameHint(displayName: a.name, folderPath: Self.attachmentsFolder)
+                }
+                var doc = Self.withAttachments(t.message, t.attachments, courseID: courseID) ?? ""
                 for e in entries {
                     doc += "\n<article class=\"discussion-entry\" data-depth=\"\(e.depth)\" data-entry-id=\"\(e.canvasID)\">"
                     if let who = e.authorName, !who.isEmpty { doc += "<p class=\"discussion-entry-author\">\(who)</p>" }
-                    doc += (e.messageHTML ?? "")
+                    doc += Self.withAttachments(e.messageHTML, e.attachments, courseID: courseID) ?? ""
                     doc += "</article>"
                 }
                 let (sec, r, mo) = await localizeSection(
@@ -1842,7 +1884,7 @@ extension IncrementalSyncEngine {
                     rawBody: doc.isEmpty ? nil : doc, section: .discussions, stem: String(t.canvasID),
                     updatedAt: t.updatedAt, lockedForUser: t.lockedForUser, unlockAt: t.unlockAt, lockAt: t.lockAt,
                     lockExplanation: nil, authorName: t.authorName, postedAt: t.postedAt,
-                    courseID: courseID, courseDir: courseDir, prior: prior.discussions[t.canvasID], fileIndex: fileIndex, ledger: ledger)
+                    courseID: courseID, courseDir: courseDir, prior: prior.discussions[t.canvasID], fileIndex: topicIndex, ledger: ledger)
                 refs += r; mediaOutcomes += mo
                 discussionDrafts.append(DiscussionDraft(canvasID: t.canvasID,
                                                         lockedForUser: t.lockedForUser,
@@ -1859,13 +1901,24 @@ extension IncrementalSyncEngine {
                 let stub = courseDir.appendingPathComponent(ModuleItemStub.relativePath(itemID: it.canvasID))
                 try? FileManager.default.createDirectory(at: stub.deletingLastPathComponent(),
                                                          withIntermediateDirectories: true)
+                // A Studio video linked straight from a module is saved like a page embed.
+                var localVideo: String?
+                if it.kindRaw == "ExternalTool", media.canvasStudio == .downloadWhenPermitted,
+                   let url = it.externalURL,
+                   let studio = YouTubeAndMediaDetector.studioLaunch(from: url) {
+                    if case .success(let rel) = await pipeline.localizeStudioVideo(
+                        courseID: courseID, launchURL: studio.url, mediaID: studio.mediaID,
+                        title: it.title, courseDir: courseDir, maxHeight: media.maxVideoHeight) {
+                        localVideo = rel
+                    }
+                }
                 try? Data(ModuleItemStub.html(kind: it.kindRaw, title: it.title,
                                               contentID: it.contentID, pageSlug: it.pageURLSlug,
                                               externalURL: it.externalURL,
-                                              fileIndex: fileIndex).utf8)
+                                              fileIndex: fileIndex, localVideo: localVideo).utf8)
                     .write(to: stub, options: .atomic)
                 let isExternal = it.kindRaw == "ExternalTool" || it.kindRaw == "ExternalUrl"
-                if isExternal, let url = it.externalURL, !url.isEmpty {
+                if localVideo == nil, isExternal, let url = it.externalURL, !url.isEmpty {
                     placeholders.append(PlaceholderDraft(
                         canvasID: "module_item_\(it.canvasID)",
                         vendor: externalVendor(for: url),
@@ -2008,6 +2061,55 @@ extension IncrementalSyncEngine {
 
     // MARK: Static leaf helpers
 
+    /// Gives files that would be saved to the same path a unique name by adding
+    /// their Canvas id (`Week 1 (9311773).pdf`). Canvas never allows two files of
+    /// one name in a folder, but files found by id carry no folder, so without
+    /// this one would silently overwrite the other on disk.
+    nonisolated static func disambiguatedNames(_ files: [FileRaw],
+                                               folderFullNames: [Int: String]) -> [FileRaw] {
+        func key(_ f: FileRaw) -> String {
+            DefaultPathPlanner().file(id: f.canvasID, displayName: f.name,
+                                      folderPath: f.folderId.flatMap { folderFullNames[$0] }).lowercased()
+        }
+        let counts = Dictionary(files.map { (key($0), 1) }, uniquingKeysWith: +)
+        return files.map { f in
+            guard counts[key(f), default: 0] > 1 else { return f }
+            var g = f
+            let url = URL(fileURLWithPath: f.name)
+            let ext = url.pathExtension
+            let stem = ext.isEmpty ? f.name : url.deletingPathExtension().lastPathComponent
+            g.name = ext.isEmpty ? "\(stem) (\(f.canvasID))" : "\(stem) (\(f.canvasID)).\(ext)"
+            return g
+        }
+    }
+
+    /// Canvas file ids a body links to (`/files/123`, `/files/123/download`,
+    /// `/courses/9/files/123?wrap=1`, an uploaded video's `/media_attachments_iframe/123`).
+    nonisolated static func referencedFileIDs(inHTML html: String) -> [Int] {
+        guard let re = try? NSRegularExpression(pattern: #"/(?:files|media_attachments_iframe)/([0-9]+)(?![0-9])"#)
+        else { return [] }
+        let ns = html as NSString
+        return re.matches(in: html, range: NSRange(location: 0, length: ns.length))
+            .compactMap { Int(ns.substring(with: $0.range(at: 1))) }
+    }
+
+    /// Course-relative folder (under `files/`) for topic and reply attachments.
+    nonisolated static let attachmentsFolder = "attachments"
+
+    /// `body` followed by an "Attachments" list of `/files/:id/download` links.
+    /// The body localizer resolves each link like any other Canvas file
+    /// reference: it downloads the file and repoints the link at the local copy.
+    nonisolated static func withAttachments(_ body: String?, _ attachments: [AttachmentRaw],
+                                            courseID: Int) -> String? {
+        guard !attachments.isEmpty else { return body }
+        let items = attachments.map { a in
+            "<li><a href=\"/courses/\(courseID)/files/\(a.canvasID)/download\">"
+                + HTMLParsing.encodeText(a.name) + "</a></li>"
+        }.joined()
+        return (body ?? "") + "\n<div class=\"canvas-attachments\"><p><strong>Attachments</strong></p><ul>"
+            + items + "</ul></div>"
+    }
+
     nonisolated static func flattenEntries(_ nodes: [DiscussionViewPayload.Node],
                                            depth: Int, parent: Int?) -> [DiscussionEntryDraft] {
         var out: [DiscussionEntryDraft] = []
@@ -2015,7 +2117,9 @@ extension IncrementalSyncEngine {
             out.append(DiscussionEntryDraft(
                 canvasID: n.id, parentID: parent, authorName: n.userName,
                 messageHTML: (n.deleted ?? false) ? "<p><em>[deleted]</em></p>" : n.message,
-                createdAt: n.createdAt, updatedAt: n.updatedAt, depth: depth))
+                createdAt: n.createdAt, updatedAt: n.updatedAt, depth: depth,
+                attachments: (n.deleted ?? false) ? []
+                    : ((n.attachments ?? []) + (n.attachment.map { [$0] } ?? [])).compactMap(AttachmentRaw.init)))
             if let kids = n.replies, !kids.isEmpty {
                 out += flattenEntries(kids, depth: depth + 1, parent: n.id)
             }

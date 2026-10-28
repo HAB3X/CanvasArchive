@@ -15,10 +15,14 @@ enum ModuleItemStub {
     /// Course-relative path the resolver links to.
     static func relativePath(itemID: Int) -> String { "modules/items/\(itemID).html" }
 
-    /// - Parameter fileIndex: Canvas file id → real name/folder, so a File item
-    ///   points at the same `files/<folder>/<name>` the file listing writes.
+    /// - Parameters:
+    ///   - fileIndex: Canvas file id → real name/folder, so a File item points at
+    ///     the same `files/<folder>/<name>` the file listing writes.
+    ///   - localVideo: course-relative path of a saved Studio video this item
+    ///     launches; the stub then plays it instead of linking out.
     static func html(kind: String, title: String, contentID: Int?, pageSlug: String?,
                      externalURL: String?, fileIndex: [Int: FileNameHint],
+                     localVideo: String? = nil,
                      planner: any PathPlanning = DefaultPathPlanner()) -> String {
         var target: String?
         switch kind {
@@ -41,7 +45,12 @@ enum ModuleItemStub {
         let t = HTMLParsing.encodeText(title.isEmpty ? "Module item" : title)
         var head = ""
         let body: String
-        if let target {
+        if let localVideo {
+            let src = HTMLParsing.encodeAttribute(
+                "../../" + (localVideo.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? localVideo))
+            body = "<h1>\(t)</h1><video controls preload=\"metadata\" style=\"max-width:100%\" "
+                + "src=\"\(src)\"></video>"
+        } else if let target {
             let encoded = target.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? target
             let href = HTMLParsing.encodeAttribute(encoded)
             head = "<meta http-equiv=\"refresh\" content=\"0; url=\(href)\">"

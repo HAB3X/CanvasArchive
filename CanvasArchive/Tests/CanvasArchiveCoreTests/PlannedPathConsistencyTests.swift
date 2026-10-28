@@ -58,3 +58,17 @@ struct PlannedPathConsistencyTests {
         #expect(link.rewrittenTarget == ModuleItemStub.relativePath(itemID: 789))
     }
 }
+
+@Suite("Archive-relative paths")
+struct ArchiveRelativePathTests {
+    @Test("A not-yet-written file under an existing /private/tmp root is inside the archive")
+    func privateTmpAlias() throws {
+        let rootPath = "/private/tmp/ca-root-\(UUID().uuidString)"
+        try FileManager.default.createDirectory(atPath: rootPath, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: rootPath) }
+        let layout = ArchiveLayout(root: URL(fileURLWithPath: rootPath, isDirectory: true))
+        // Built from the path string, as the sync engine does, and not yet on disk.
+        let pending = URL(fileURLWithPath: rootPath + "/courses/C-1/submissions/1-a.docx")
+        #expect(layout.relativePath(for: pending) == "courses/C-1/submissions/1-a.docx")
+    }
+}

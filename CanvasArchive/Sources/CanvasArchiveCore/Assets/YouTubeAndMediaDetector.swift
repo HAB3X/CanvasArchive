@@ -51,16 +51,12 @@ public struct YouTubeAndMediaDetector: Sendable {
         /// try to pull the `.mp4` into the archive (and still only if the media
         /// preference asks for localization).
         public var downloadPermitted: Bool = false
-        /// The Canvas file / attachment id for a Studio embed (the trailing
-        /// integer of `custom_arc_media_id`), used to fetch its media sources
-        /// and stream the file with the normal auth-stripping downloader.
-        /// `nil` for a bare-UUID media id that carries no `-<digits>` suffix.
-        public var canvasFileID: Int? = nil
-        /// The raw `custom_arc_media_id` of a Canvas Studio embed, kept verbatim
-        /// (a bare `<uuid>` on newer embeds, or `<uuid>-<attachmentID>` on older
-        /// ones). Always populated when a Studio launch is recognised, even when
-        /// `canvasFileID` cannot be derived.
+        /// The raw `custom_arc_media_id` of a Canvas Studio embed, kept verbatim.
         public var studioMediaID: String? = nil
+        /// The Studio LTI launch (`*.instructuremedia.com/lti/launch?…`), unwrapped
+        /// from any `external_tools/retrieve?url=` wrapper; what
+        /// `CanvasStudioClient` opens to reach the video's renditions.
+        public var studioLaunchURL: URL? = nil
     }
 
     public let canvasHost: String?
@@ -222,49 +218,51 @@ public struct YouTubeAndMediaDetector: Sendable {
                                originalSrc: String,
                                tag: HTMLParsing.Tag,
                                in html: String) -> Match? {
-        guard let comps = URLComponents(string: decoded) else { return nil }
-        let host = comps.host?.lowercased() ?? ""
-
-        let launchItems: [URLQueryItem]
-        if host.hasSuffix("instructuremedia.com") {
-            launchItems = comps.queryItems ?? []
-        } else if comps.path.lowercased().contains("external_tools/retrieve"),
-                  let inner = comps.queryItems?.first(where: { $0.name == "url" })?.value,
-                  let innerComps = URLComponents(string: inner) {
-            launchItems = innerComps.queryItems ?? []
-        } else {
-            return nil
-        }
-
-        let arc = Self.parseArcMedia(fromLaunchQueryItems: launchItems)
-        guard let mediaID = arc.mediaID, !mediaID.isEmpty else { return nil }
-
+        guard let launch = Self.studioLaunch(from: decoded) else { return nil }
         let range = HTMLParsing.elementRange(in: html, openTag: tag)
-        return Match(classification: .canvasMedia(mediaID: mediaID),
+        return Match(classification: .canvasMedia(mediaID: launch.mediaID),
                      url: originalSrc,
                      range: range,
                      tagName: tag.name,
                      title: tag.attr("title"),
-                     downloadPermitted: arc.permitted,
-                     canvasFileID: arc.attachmentID,
-                     studioMediaID: mediaID)
+                     downloadPermitted: launch.permitted,
+                     studioMediaID: launch.mediaID,
+                     studioLaunchURL: launch.url)
+    }
+
+    /// The Studio launch inside `url` — either a direct
+    /// `*.instructuremedia.com/lti/launch?…` or a Canvas
+    /// `external_tools/retrieve?url=<encoded launch>` wrapper (how both page
+    /// embeds and Studio module items arrive). `nil` unless it names a
+    /// `custom_arc_media_id`. `url` must already be entity-decoded.
+    public static func studioLaunch(from url: String) -> (url: URL, mediaID: String, permitted: Bool)? {
+        guard let comps = URLComponents(string: url) else { return nil }
+        let launch: URLComponents
+        if comps.host?.lowercased().hasSuffix("instructuremedia.com") == true {
+            launch = comps
+        } else if comps.path.lowercased().contains("external_tools/retrieve"),
+                  let inner = comps.queryItems?.first(where: { $0.name == "url" })?.value,
+                  let innerComps = URLComponents(string: inner),
+                  innerComps.host?.lowercased().hasSuffix("instructuremedia.com") == true {
+            launch = innerComps
+        } else {
+            return nil
+        }
+        let arc = parseArcMedia(fromLaunchQueryItems: launch.queryItems ?? [])
+        guard let mediaID = arc.mediaID, !mediaID.isEmpty, let launchURL = launch.url else { return nil }
+        return (launchURL, mediaID, arc.permitted)
     }
 
     /// Pulls the Studio launch params out of an LTI launch query.
     ///
     /// - `mediaID`   — the raw `custom_arc_media_id`, kept verbatim.
     /// - `permitted` — `custom_arc_display_download == "true"`.
-    /// - `attachmentID` — `Int` of the run after the final `-` of `mediaID`, and
-    ///   only when that run is all digits; a bare-UUID id yields `nil`.
     static func parseArcMedia(fromLaunchQueryItems items: [URLQueryItem])
-        -> (mediaID: String?, permitted: Bool, attachmentID: Int?) {
+        -> (mediaID: String?, permitted: Bool) {
         let mediaID = items.first(where: { $0.name == "custom_arc_media_id" })?.value
         let permitted = (items.first(where: { $0.name == "custom_arc_display_download" })?
             .value ?? "").lowercased() == "true"
-        let attachmentID = mediaID
-            .flatMap { $0.split(separator: "-").last.map(String.init) }
-            .flatMap { tail in tail.allSatisfy(\.isNumber) ? Int(tail) : nil }
-        return (mediaID, permitted, attachmentID)
+        return (mediaID, permitted)
     }
 
     // MARK: - <video> / <audio>

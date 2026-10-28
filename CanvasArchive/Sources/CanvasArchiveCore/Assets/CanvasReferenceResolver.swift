@@ -429,8 +429,10 @@ public struct CanvasReferenceResolver: Sendable {
                              tag: String, attr: String) -> Resolution {
         let segs = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
 
-        // /files/:id[/download|/preview]
-        if let idx = segs.firstIndex(of: "files"), idx + 1 < segs.count, let id = Int(segs[idx + 1]) {
+        // /files/:id[/download|/preview], and /media_attachments_iframe/:id — a
+        // video uploaded to Canvas, which is an ordinary file (canvas-lms routes).
+        if let idx = segs.firstIndex(where: { $0 == "files" || $0 == "media_attachments_iframe" }),
+           idx + 1 < segs.count, let id = Int(segs[idx + 1]) {
             let planned = plannedFile(id: id)
             let kind: DiscoveredAssetRef.Kind = isImageContext(tag: tag, attr: attr) ? .image : .file
             return Resolution(

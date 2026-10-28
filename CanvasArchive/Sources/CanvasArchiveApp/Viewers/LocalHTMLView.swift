@@ -10,10 +10,16 @@
 //     image paths — resolve. The archive root is already inside an open
 //     security-scoped resource (see `AppEnvironment`).
 //
-//  2. **No remote navigation.** JavaScript stays enabled (KaTeX / MathJax in
-//     `vendor/` need it) but the navigation delegate allows only `file:` and
-//     `about:blank`; any `http(s)` click is cancelled and handed to the system
-//     browser.
+//  2. **Offline and isolated.** A content rule list blocks every load that is
+//     not `file:`/`about:`/`data:`/`blob:`, so an archived page can never reach
+//     the network, and the web view keeps no cookies or cache between pages.
+//     JavaScript stays enabled (KaTeX / MathJax in `vendor/` need it). A web
+//     link opens the system browser only when the user clicks it; any other
+//     remote navigation (an iframe, a redirect) is silently cancelled.
+//
+//  3. **Files open in the app.** Clicking a link to an archived file that is
+//     not a page (PDF, Word, PowerPoint, image, video …) opens it in
+//     `LocalFileViewer`, where it can also be saved elsewhere.
 //
 //  A small stylesheet is injected at document end for readable measure + dark
 //  mode, since we cannot edit the archived HTML to add a `<link>`. That same
@@ -54,6 +60,7 @@ struct LocalHTMLView: View {
 
     // In-page find.
     @State private var findProxy = WebViewFindProxy()
+    @State private var openedFile: OpenedFile?
     @State private var showFind = false
     @State private var findText = ""
     @FocusState private var findFocused: Bool
@@ -76,8 +83,10 @@ struct LocalHTMLView: View {
             WebView(source: source,
                     readAccessRoot: readAccessRoot,
                     readerStyle: readerStyle,
-                    findProxy: findProxy)
+                    findProxy: findProxy,
+                    onOpenFile: { openedFile = OpenedFile(url: $0) })
                 .ignoresSafeArea(edges: .bottom)
+                .sheet(item: $openedFile) { LocalFileViewer(url: $0.url) }
                 .overlay(alignment: .top) {
                     if showFind { findBar.padding(Spacing.s) }
                 }
@@ -198,17 +207,19 @@ private struct WebView: HTMLPlatformViewRepresentable {
     let readAccessRoot: URL?
     let readerStyle: ReaderStyle
     let findProxy: WebViewFindProxy
+    let onOpenFile: @MainActor (URL) -> Void
 
     #if os(macOS)
     @AppStorage("app.appearance") private var appearanceRaw = AppAppearance.system.rawValue
     private var appearance: AppAppearance { AppAppearance(rawValue: appearanceRaw) ?? .system }
     #endif
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeCoordinator() -> Coordinator { Coordinator(onOpenFile: onOpenFile) }
 
     #if os(macOS)
     func makeNSView(context: Context) -> WKWebView { makeWebView(context) }
     func updateNSView(_ webView: WKWebView, context: Context) {
+        context.coordinator.onOpenFile = onOpenFile
         reload(webView, context)
         applyReaderStyle(webView, context)
         // SwiftUI's `.preferredColorScheme` sets an environment value the
@@ -225,6 +236,7 @@ private struct WebView: HTMLPlatformViewRepresentable {
     #else
     func makeUIView(context: Context) -> WKWebView { makeWebView(context) }
     func updateUIView(_ webView: WKWebView, context: Context) {
+        context.coordinator.onOpenFile = onOpenFile
         reload(webView, context)
         applyReaderStyle(webView, context)
     }
@@ -234,6 +246,7 @@ private struct WebView: HTMLPlatformViewRepresentable {
 
     private func makeWebView(_ context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
         config.defaultWebpagePreferences.allowsContentJavaScript = true
         config.userContentController.addUserScript(Self.readabilityStyleScript)
 
@@ -253,6 +266,27 @@ private struct WebView: HTMLPlatformViewRepresentable {
         guard context.coordinator.loadedKey != key else { return }
         context.coordinator.loadedKey = key
 
+        // Nothing loads until the network block is in place.
+        guard context.coordinator.offlineRulesInstalled else {
+            let source = source, root = readAccessRoot
+            Task { @MainActor in
+                do {
+                    let rules = try await OfflineContentRules.compiled()
+                    webView.configuration.userContentController.add(rules)
+                    context.coordinator.offlineRulesInstalled = true
+                    Self.load(source, readAccessRoot: root, into: webView)
+                } catch {
+                    webView.loadHTMLString(Self.wrap("<p>This page can't be shown: the offline "
+                        + "network block could not be set up (\(HTMLParsing.encodeText("\(error)"))).</p>"),
+                        baseURL: nil)
+                }
+            }
+            return
+        }
+        Self.load(source, readAccessRoot: readAccessRoot, into: webView)
+    }
+
+    private static func load(_ source: LocalHTMLView.Source, readAccessRoot: URL?, into webView: WKWebView) {
         switch source {
         case .file(let url):
             let root = readAccessRoot ?? url.deletingLastPathComponent()
@@ -366,26 +400,16 @@ private struct WebView: HTMLPlatformViewRepresentable {
         var loadedKey: String?
         var readerStyleJS: String = ""
         var appliedReaderStyleJS: String?
+        var offlineRulesInstalled = false
+        var onOpenFile: @MainActor (URL) -> Void
 
-        /// WebKit invokes navigation-delegate callbacks on the main thread, so
-        /// `MainActor.assumeIsolated` is sound here (the method itself cannot be
-        /// `@MainActor` — it satisfies a `nonisolated` protocol requirement).
-        /// Extensions WKWebView can actually render in place, continuing the
-        /// archive-browsing experience. Everything else — `.docx`, `.xlsx`,
-        /// `.pptx`, `.zip`, … — WKWebView would just fail to display (no
-        /// visible error, the click simply appears to do nothing), so those
-        /// get handed to the OS's default app instead.
-        private static let inlineRenderableExtensions: Set<String> = [
-            "html", "htm", "pdf", "png", "jpg", "jpeg", "gif", "svg", "webp", "bmp", "tif", "tiff",
-            "mp4", "mov", "m4v", "txt", "md"
-        ]
-
-        /// A real, non-directory file on disk — an extension-less link target is
-        /// almost always a downloaded `files/by-id/<id>` document.
-        static func looksLikeDownloadedFile(_ url: URL) -> Bool {
-            var isDir: ObjCBool = false
-            return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && !isDir.boolValue
+        init(onOpenFile: @escaping @MainActor (URL) -> Void) {
+            self.onOpenFile = onOpenFile
         }
+
+        /// Pages keep browsing in place; any other archived file opens in the
+        /// in-app file viewer.
+        private static let pageExtensions: Set<String> = ["html", "htm", "xhtml"]
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             guard !readerStyleJS.isEmpty else { return }
@@ -393,35 +417,62 @@ private struct WebView: HTMLPlatformViewRepresentable {
             webView.evaluateJavaScript(readerStyleJS, completionHandler: nil)
         }
 
+        /// WebKit invokes navigation-delegate callbacks on the main thread, so
+        /// `MainActor.assumeIsolated` is sound here (the method itself cannot be
+        /// `@MainActor` — it satisfies a `nonisolated` protocol requirement).
         func webView(_ webView: WKWebView,
                      decidePolicyFor navigationAction: WKNavigationAction,
                      decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
             guard let url = navigationAction.request.url else {
                 decisionHandler(.cancel); return
             }
+            let clicked = navigationAction.navigationType == .linkActivated
+                && navigationAction.targetFrame?.isMainFrame != false
             switch url.scheme?.lowercased() {
             case "file":
-                let ext = url.pathExtension.lowercased()
-                let isLink = navigationAction.navigationType == .linkActivated
-                // Hand off to the OS when a clicked link points at a file
-                // WKWebView can't render in place: a known non-renderable
-                // extension (.docx/.xlsx/.pptx/.zip …) OR no extension at all
-                // (a `files/by-id/<id>` document whose real type we only learn
-                // from its bytes). Letting those `.allow` just shows a blank.
-                let unrenderable = !ext.isEmpty && !Self.inlineRenderableExtensions.contains(ext)
-                let extensionlessFile = ext.isEmpty && Self.looksLikeDownloadedFile(url)
-                if isLink, (unrenderable || extensionlessFile) {
+                var isDir: ObjCBool = false
+                let isFile = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && !isDir.boolValue
+                if clicked, isFile, !Self.pageExtensions.contains(url.pathExtension.lowercased()) {
                     decisionHandler(.cancel)
-                    MainActor.assumeIsolated { PlatformBridge.openInBrowser(url) }
+                    MainActor.assumeIsolated { onOpenFile(url) }
                     return
                 }
                 decisionHandler(.allow)
-            case "about", nil:
+            case "about", "data", "blob", nil:
                 decisionHandler(.allow)
             default:
+                // Remote: only a link the user clicked leaves the app, in their browser.
                 decisionHandler(.cancel)
-                MainActor.assumeIsolated { PlatformBridge.openInBrowser(url) }
+                if clicked { MainActor.assumeIsolated { PlatformBridge.openInBrowser(url) } }
             }
         }
+    }
+}
+
+/// The content rule list that keeps archived pages offline: block every load,
+/// then allow only local schemes.
+@MainActor
+enum OfflineContentRules {
+    private static var cached: WKContentRuleList?
+
+    /// One allow rule per scheme: WebKit's `url-filter` has no `|` alternation.
+    static let json = """
+    [{"trigger":{"url-filter":".*"},"action":{"type":"block"}},
+     {"trigger":{"url-filter":"^file:"},"action":{"type":"ignore-previous-rules"}},
+     {"trigger":{"url-filter":"^about:"},"action":{"type":"ignore-previous-rules"}},
+     {"trigger":{"url-filter":"^data:"},"action":{"type":"ignore-previous-rules"}},
+     {"trigger":{"url-filter":"^blob:"},"action":{"type":"ignore-previous-rules"}}]
+    """
+
+    static func compiled() async throws -> WKContentRuleList {
+        if let cached { return cached }
+        guard let store = WKContentRuleListStore.default() else {
+            throw CocoaError(.featureUnsupported)
+        }
+        let list = try await store.compileContentRuleList(forIdentifier: "canvasarchive.offline",
+                                                          encodedContentRuleList: json)
+        guard let list else { throw CocoaError(.featureUnsupported) }
+        cached = list
+        return list
     }
 }

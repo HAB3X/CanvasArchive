@@ -220,6 +220,11 @@ public protocol AssetPipelining: Sendable {
     func fetchAssets(_ refs: [DiscoveredAssetRef],
                      courseID: Int,
                      into courseDir: URL) async -> [String: Result<DownloadedFile, CanvasAPIError>]
+
+    /// Save the Canvas Studio video behind `launchURL` under `courseDir`;
+    /// returns its course-relative path, or why it couldn't be saved.
+    func localizeStudioVideo(courseID: Int, launchURL: URL, mediaID: String, title: String?,
+                             courseDir: URL, maxHeight: Int) async -> Result<String, StudioError>
 }
 
 // MARK: - Search contract

@@ -233,39 +233,25 @@ enum PlatformBridge {
         #endif
     }
 
-    /// Hand a local file to the OS default app (Preview for PDFs, Word/Pages for
-    /// `.docx`, Numbers/Excel for `.xlsx`, …). macOS only — on iOS the caller
-    /// presents `QuickLookPreview` / a share sheet instead.
-    @discardableResult
-    static func openInDefaultApp(_ url: URL) -> Bool {
-        #if os(macOS)
-        return NSWorkspace.shared.open(url)
-        #else
-        return false
-        #endif
-    }
-
-    /// Copy a file into the user's Downloads folder, de-duplicating the name
-    /// (`report.pdf`, `report 2.pdf`, …). Needs the
-    /// `com.apple.security.files.downloads.read-write` entitlement on macOS.
-    /// - Returns: the destination URL, or `nil` if it could not be written.
-    @discardableResult
-    static func saveToDownloads(_ url: URL) -> URL? {
-        let fm = FileManager.default
-        guard let downloads = try? fm.url(for: .downloadsDirectory, in: .userDomainMask,
-                                          appropriateFor: nil, create: true) else { return nil }
-        let ext = url.pathExtension
-        let stem = url.deletingPathExtension().lastPathComponent
-        var candidate = downloads.appendingPathComponent(url.lastPathComponent)
-        var n = 2
-        while fm.fileExists(atPath: candidate.path) {
-            let name = ext.isEmpty ? "\(stem) \(n)" : "\(stem) \(n).\(ext)"
-            candidate = downloads.appendingPathComponent(name)
-            n += 1
+    #if os(macOS)
+    /// Ask where to save a copy of an archived file, then copy it there
+    /// (replacing a file the user chose to overwrite). The archive's own copy is
+    /// untouched. `.success(nil)` means the user cancelled.
+    static func saveCopy(of url: URL) -> Result<URL?, Error> {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = url.lastPathComponent
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let dest = panel.url else { return .success(nil) }
+        do {
+            let fm = FileManager.default
+            if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
+            try fm.copyItem(at: url, to: dest)
+            return .success(dest)
+        } catch {
+            return .failure(error)
         }
-        do { try fm.copyItem(at: url, to: candidate); return candidate }
-        catch { return nil }
     }
+    #endif
 }
 
 // MARK: - Formatting helpers

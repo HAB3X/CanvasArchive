@@ -158,14 +158,27 @@ public struct ArchiveLayout: ArchiveLayoutProviding, Sendable {
     /// - Returns: A `/`-joined path with no leading slash (empty string for
     ///   `root` itself).
     public func relativePath(for url: URL) -> String {
-        let rootComps = root.standardizedFileURL.pathComponents
-        let urlComps = url.standardizedFileURL.pathComponents
+        let rootComps = Self.comparableComponents(root)
+        let urlComps = Self.comparableComponents(url)
         precondition(
             urlComps.count >= rootComps.count &&
             Array(urlComps.prefix(rootComps.count)) == rootComps,
             "URL \(url.path) is not contained in archive root \(root.path)"
         )
         return urlComps.dropFirst(rootComps.count).joined(separator: "/")
+    }
+
+    /// Path components with macOS's `/private` alias removed. `standardizedFileURL`
+    /// rewrites `/private/tmp/x` to `/tmp/x` only when `x` already exists, so an
+    /// existing root and a not-yet-written file under it would otherwise compare
+    /// unequal.
+    static func comparableComponents(_ url: URL) -> [String] {
+        let comps = url.standardizedFileURL.pathComponents
+        if comps.count > 2, comps[0] == "/", comps[1] == "private",
+           ["tmp", "var", "etc"].contains(comps[2]) {
+            return ["/"] + comps.dropFirst(2)
+        }
+        return comps
     }
 
     /// Number of `../` hops needed to get from `url`'s *containing directory*

@@ -1,14 +1,16 @@
 import Foundation
 import CanvasArchiveCore
+import SwiftData
 
 // =============================================================================
 // canvasarchive-cli — headless front end over CanvasArchiveCore.
 //
-//   canvasarchive-cli login                 (one time; prompts, stores in Keychain)
+//   canvasarchive-cli login [--cookies]     (one time; prompts, stores in Keychain)
 //   canvasarchive-cli logout
 //   canvasarchive-cli courses
 //   canvasarchive-cli sync --archive <dir> [--course <id> ...] [--dry-run]
-//   canvasarchive-cli studio-probe <media-uuid | file-id>
+//   canvasarchive-cli studio-download <Studio player link> --course <id> [--out <dir>]
+//   canvasarchive-cli studio-launch-probe <course id> <studio launch url>
 //
 // Credentials, in order of preference (the token never goes on the command line):
 //   1. the macOS Keychain, written by `canvasarchive-cli login`
@@ -38,10 +40,31 @@ func fail(_ message: String, code: Int32 = 2) -> Never {
 
 let keychain = KeychainCredentialStore(service: "app.canvasarchive.cli")
 
-/// Reads a line with terminal echo disabled, so the token is never shown.
+/// Reads a line with terminal echo disabled, so the secret is never shown.
+/// Not `getpass`: macOS truncates it at 128 characters, and a `canvas_session`
+/// cookie is over a thousand.
 func readSecret(prompt: String) -> String {
-    guard let p = getpass(prompt) else { return "" }
-    return String(cString: p).trimmingCharacters(in: .whitespacesAndNewlines)
+    print(prompt, terminator: "")
+    fflush(stdout)
+    var original = termios()
+    let isTTY = tcgetattr(STDIN_FILENO, &original) == 0
+    if isTTY {
+        var silent = original
+        silent.c_lflag &= ~tcflag_t(ECHO)
+        // Canonical mode caps a line at MAX_CANON (1024); read raw bytes instead.
+        silent.c_lflag &= ~tcflag_t(ICANON)
+        tcsetattr(STDIN_FILENO, TCSAFLUSH, &silent)
+    }
+    defer {
+        if isTTY { tcsetattr(STDIN_FILENO, TCSAFLUSH, &original) }
+        print("")
+    }
+    var bytes: [UInt8] = []
+    var byte: UInt8 = 0
+    while read(STDIN_FILENO, &byte, 1) == 1, byte != UInt8(ascii: "\n"), byte != UInt8(ascii: "\r") {
+        bytes.append(byte)
+    }
+    return String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
 func makeClient() -> CanvasAPIClient {
@@ -55,8 +78,12 @@ func makeClient() -> CanvasAPIClient {
         let auth = BearerTokenAuthenticator(store: EnvCredentialStore(token: token), account: "cli")
         return CanvasAPIClient(environment: environment, authenticator: auth)
     }
+    if (try? keychain.read(account: "session")) != nil {
+        let auth = SessionCookieAuthenticator(store: keychain, account: "session")
+        return CanvasAPIClient(environment: environment, authenticator: auth)
+    }
     guard (try? keychain.read(account: "token")) != nil else {
-        fail("no token: run `canvasarchive-cli login`, or set CANVAS_TOKEN")
+        fail("no token: run `canvasarchive-cli login` (or `login --cookies`), or set CANVAS_TOKEN")
     }
     // The authenticator reads the Keychain itself; the token is not held here.
     let auth = BearerTokenAuthenticator(store: keychain, account: "token")
@@ -65,7 +92,7 @@ func makeClient() -> CanvasAPIClient {
 
 let allArgs = Array(CommandLine.arguments.dropFirst())
 guard let command = allArgs.first else {
-    fail("usage: canvasarchive-cli login | logout | courses | sync --archive <dir> | studio-probe <id>")
+    fail("usage: canvasarchive-cli login | logout | courses | sync --archive <dir> | studio-download <link> --course <id>")
 }
 let args = Array(allArgs.dropFirst())
 
@@ -92,18 +119,33 @@ case "login":
     case .success(let parsed): url = parsed
     case .failure(let problem): fail(problem.message)
     }
-    let token = readSecret(prompt: "Canvas access token (input hidden): ")
-    guard !token.isEmpty else { fail("no token entered") }
     do {
+        if args.contains("--cookies") {
+            // Browser-session sign-in, for students who can't create an access token:
+            // the same `canvas_session` / `_csrf_token` pair the app's Cookies sign-in takes.
+            let canvasSession = readSecret(prompt: "canvas_session cookie value (input hidden): ")
+            guard !canvasSession.isEmpty else { fail("no canvas_session entered") }
+            let csrf = readSecret(prompt: "_csrf_token cookie value (input hidden, Return to skip): ")
+            let session = SessionCookieAuthenticator.Session(
+                cookies: ["canvas_session": canvasSession].merging(csrf.isEmpty ? [:] : ["_csrf_token": csrf]) { a, _ in a },
+                csrfToken: csrf.isEmpty ? nil : csrf)
+            try keychain.save(String(decoding: try JSONEncoder().encode(session), as: UTF8.self), account: "session")
+            try? keychain.delete(account: "token")
+        } else {
+            let token = readSecret(prompt: "Canvas access token (input hidden): ")
+            guard !token.isEmpty else { fail("no token entered") }
+            try keychain.save(token, account: "token")
+            try? keychain.delete(account: "session")
+        }
         try keychain.save(url.absoluteString, account: "base-url")
-        try keychain.save(token, account: "token")
     } catch { fail("could not write to the Keychain: \(error)", code: 1) }
     print("Saved to the Keychain. Try: canvasarchive-cli courses")
 
 case "logout":
     try? keychain.delete(account: "token")
+    try? keychain.delete(account: "session")
     try? keychain.delete(account: "base-url")
-    print("Removed the stored token and URL.")
+    print("Removed the stored credentials and URL.")
 
 case "courses":
     let api = makeClient()
@@ -119,6 +161,16 @@ case "sync":
     do {
         try FileManager.default.createDirectory(at: layout.root, withIntermediateDirectories: true)
         let container = try CanvasArchiveSchema.container(at: layout.metadataStoreURL)
+        // A new folder gets the same Archive row and offline viewer files the
+        // app's "Create Archive" writes; the sync engine requires the row.
+        let context = ModelContext(container)
+        if try context.fetchCount(FetchDescriptor<Archive>()) == 0 {
+            try? layout.installVendorAssets(from: CanvasArchiveCoreResources.bundle)
+            let label = layout.root.lastPathComponent
+            context.insert(Archive(title: label, canvasBaseURL: api.environment.baseURL.absoluteString,
+                                   accountLabel: label))
+            try context.save()
+        }
         let index = try await FTS5Index(url: layout.searchIndexURL)
         let media = MediaPreferences.default
         var ytdlp = media
@@ -146,36 +198,40 @@ case "sync":
         exit(summary.failures.isEmpty ? 0 : 1)
     } catch { fail("\(error)", code: 1) }
 
-case "studio-probe":
-    guard let ident = args.first else { fail("studio-probe needs a media uuid or numeric file id") }
-    let api = makeClient()
-    let base = api.environment.baseURL
-    var requests: [(String, CanvasRequest)] = []
-    if let fileID = Int(ident) {
-        requests.append(("media_attachments/\(fileID)/info",
-                         CanvasRequest(absoluteURL: base.appendingPathComponent("media_attachments/\(fileID)/info"))))
-        requests.append(("media_attachments/\(fileID)", CanvasRequest(path: "media_attachments/\(fileID)")))
-        requests.append(("files/\(fileID)", CanvasRequest(path: "files/\(fileID)")))
-        requests.append(("media_attachments/\(fileID)/media_sources",
-                         CanvasRequest(absoluteURL: base.appendingPathComponent("media_attachments/\(fileID)/media_sources"))))
-    } else {
-        requests.append(("media_objects/\(ident)/info",
-                         CanvasRequest(absoluteURL: base.appendingPathComponent("media_objects/\(ident)/info"))))
-        requests.append(("media_objects/\(ident)?include[]=sources",
-                         CanvasRequest(path: "media_objects/\(ident)",
-                                       query: [URLQueryItem(name: "include[]", value: "sources")])))
-        requests.append(("media_objects/\(ident)/media_sources",
-                         CanvasRequest(absoluteURL: base.appendingPathComponent("media_objects/\(ident)/media_sources"))))
+case "studio-download":
+    // studio-download <Studio player link> --course <id> [--out <dir>] [--max-height <px>]
+    let parts = args.first.flatMap { URLComponents(string: $0) }
+    let segments = parts?.path.split(separator: "/").map(String.init) ?? []
+    guard let host = parts?.host, let p = segments.firstIndex(of: "perspective"), p + 1 < segments.count else {
+        fail("studio-download needs a Studio player link ending in /perspective/<id>")
     }
-    for (label, req) in requests {
-        do {
-            let (data, resp) = try await api.data(for: req)
-            let body = String(decoding: data.prefix(600), as: UTF8.self)
-            print("\(resp.statusCode)  \(label)\n    \(body.replacingOccurrences(of: "\n", with: " "))\n")
-        } catch {
-            print("ERR  \(label)\n    \(error)\n")
+    guard let courseID = option("--course").flatMap(Int.init) else {
+        fail("--course <id> is required: Studio is opened through one of your courses")
+    }
+    let perspectiveID = segments[p + 1]
+    let outDir = URL(fileURLWithPath: option("--out") ?? FileManager.default.currentDirectoryPath,
+                     isDirectory: true)
+    do {
+        let video = try await CanvasStudioClient(api: makeClient())
+            .video(perspectiveID: perspectiveID, courseID: courseID, studioHost: host)
+        let maxHeight = option("--max-height").flatMap(Int.init) ?? 1080
+        guard let chosen = StudioMediaSources.choose(from: video.sources, maxHeight: maxHeight) else {
+            fail(StudioError.noDownloadableSource.message, code: 1)
         }
+        let dest = outDir.appendingPathComponent(
+            PathSanitizer.component(video.title ?? perspectiveID, maxLength: 100) + ".mp4")
+        print("Downloading \"\(video.title ?? perspectiveID)\" (\(chosen.height)p) …")
+        try await CanvasStudioClient.download(chosen.url, to: dest)
+        print("Saved \(dest.path)")
+    } catch let error as StudioError {
+        fail(error.message, code: 1)
+    } catch {
+        fail("\(error)", code: 1)
     }
+
+case "studio-launch-probe":
+    guard args.count >= 2 else { fail("studio-launch-probe needs <course id> <studio launch url>") }
+    await runStudioLaunchProbe(api: makeClient(), courseID: args[0], launchURL: args[1])
 
 default:
     fail("unknown command '\(command)'")
