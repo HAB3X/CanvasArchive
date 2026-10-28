@@ -791,6 +791,55 @@ public struct CanvasFolderDTO: Decodable, Sendable {
 /// Short-name namespace over the `Canvas*DTO` structs, so call sites can read
 /// `CanvasDTO.Course` / `CanvasDTO.ModuleItem`. Every alias is
 /// `Decodable & Sendable`.
+/// `GET /api/v1/courses/:course_id/quizzes/:id` — a classic quiz.
+public struct CanvasQuizDTO: Decodable, Sendable {
+    public var id: CanvasID
+    public var title: String?
+    public var description: String?
+    public var quizType: String?            // "assignment" | "practice_quiz" | "graded_survey" | "survey"
+    public var questionCount: Int?
+    public var pointsPossible: Double?
+    public var timeLimit: Int?              // minutes
+    public var allowedAttempts: Int?        // -1 = unlimited
+    public var dueAt: Date?
+    public var lockedForUser: Bool?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, description
+        case quizType = "quiz_type"
+        case questionCount = "question_count"
+        case pointsPossible = "points_possible"
+        case timeLimit = "time_limit"
+        case allowedAttempts = "allowed_attempts"
+        case dueAt = "due_at"
+        case lockedForUser = "locked_for_user"
+    }
+}
+
+/// `GET /api/v1/courses/:course_id/quizzes/:quiz_id/questions` — usually
+/// refused (403) for students.
+public struct CanvasQuizQuestionDTO: Decodable, Sendable {
+    public var id: CanvasID
+    public var questionName: String?
+    public var questionText: String?
+    public var questionType: String?
+    public var pointsPossible: Double?
+    public var answers: [Answer]?
+
+    public struct Answer: Decodable, Sendable {
+        public var text: String?
+        public var html: String?
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, answers
+        case questionName = "question_name"
+        case questionText = "question_text"
+        case questionType = "question_type"
+        case pointsPossible = "points_possible"
+    }
+}
+
 public enum CanvasDTO {
     public typealias Course = CanvasCourseDTO
     public typealias Term = CanvasTermDTO
@@ -819,4 +868,6 @@ public enum CanvasDTO {
     public typealias UserStub = CanvasUserStubDTO
     public typealias CodableValue = CanvasCodableValue
     public typealias ID = CanvasID
+    public typealias Quiz = CanvasQuizDTO
+    public typealias QuizQuestion = CanvasQuizQuestionDTO
 }

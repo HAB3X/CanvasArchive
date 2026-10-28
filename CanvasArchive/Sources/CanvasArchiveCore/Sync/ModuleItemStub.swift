@@ -15,6 +15,18 @@ enum ModuleItemStub {
     /// Course-relative path the resolver links to.
     static func relativePath(itemID: Int) -> String { "modules/items/\(itemID).html" }
 
+    /// A module's own page (`modules/<id>.html`, where `/courses/:id/modules/:id`
+    /// links resolve): its name and items, each linking to its item stub.
+    static func moduleHTML(name: String, items: [(id: Int, title: String, indent: Int)]) -> String {
+        let t = HTMLParsing.encodeText(name.isEmpty ? "Module" : name)
+        let list = items.map { item in
+            "<li style=\"margin-left:\(Double(item.indent) * 1.5)em\"><a href=\"items/\(item.id).html\">"
+                + HTMLParsing.encodeText(item.title.isEmpty ? "Module item" : item.title) + "</a></li>"
+        }.joined()
+        return "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>\(t)</title></head>"
+            + "<body><h1>\(t)</h1><ul>\(list)</ul></body></html>"
+    }
+
     /// - Parameters:
     ///   - fileIndex: Canvas file id → real name/folder, so a File item points at
     ///     the same `files/<folder>/<name>` the file listing writes.
@@ -32,6 +44,8 @@ enum ModuleItemStub {
             if let id = contentID { target = "../../" + planner.assignment(id: id, slug: nil) }
         case "Discussion":
             if let id = contentID { target = "../../" + planner.discussion(id: id, slug: nil) }
+        case "Quiz":
+            if let id = contentID { target = "../../" + planner.quiz(id: id) }
         case "File":
             if let id = contentID {
                 let hint = fileIndex[id]

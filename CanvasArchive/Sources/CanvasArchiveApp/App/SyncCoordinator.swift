@@ -131,8 +131,17 @@ struct CourseSyncStatus: Sendable, Identifiable {
     var unitsTotal: Int = 0
     var bytesDownloaded: Int64 = 0
 
+    /// Progress through the whole course, not just the current stage: pages
+    /// and lecture videos are most of the work, so they get most of the bar.
     var fraction: Double {
-        unitsTotal > 0 ? min(1, Double(unitsCompleted) / Double(unitsTotal)) : 0
+        let within = unitsTotal > 0 ? min(1, Double(unitsCompleted) / Double(unitsTotal)) : 0
+        switch phase {
+        case .discovering, .fetchingMetadata, nil: return stage == .done ? 1 : 0.02
+        case .localizingHTML: return 0.05 + 0.75 * within
+        case .downloadingAssets: return 0.80 + 0.15 * within
+        case .localizingVideos, .indexing, .exporting: return 0.95
+        case .done: return 1
+        }
     }
 }
 
@@ -406,7 +415,6 @@ final class SyncCoordinator: SyncProgressReporting {
 
     private func apply(_ progress: SyncProgress) {
         phase = progress.phase
-        bytesDownloaded = max(bytesDownloaded, progress.bytesDownloaded)
 
         if let cid = progress.courseCanvasID {
             var status = perCourse[cid] ?? CourseSyncStatus(courseCanvasID: cid, courseName: name(for: cid))
@@ -415,8 +423,11 @@ final class SyncCoordinator: SyncProgressReporting {
             status.detail = progress.detail
             status.unitsCompleted = progress.unitsCompleted
             status.unitsTotal = progress.unitsTotal
-            status.bytesDownloaded = progress.bytesDownloaded
+            status.bytesDownloaded = max(status.bytesDownloaded, progress.bytesDownloaded)
             perCourse[cid] = status
+            bytesDownloaded = perCourse.values.reduce(0) { $0 + $1.bytesDownloaded }
+        } else {
+            bytesDownloaded = max(bytesDownloaded, progress.bytesDownloaded)
         }
 
         // Aggregate fraction across all courses in the plan.

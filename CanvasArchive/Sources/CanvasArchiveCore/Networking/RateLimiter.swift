@@ -81,6 +81,7 @@ public actor TokenBucketRateLimiter {
     private var lastRequestCost: Double?
     private var lastRetryAfter: TimeInterval?
     private var observedAt: Date
+    private var requestsSent = 0
     /// Wall-clock instant before which `willSend()` must block. Set by a 403/429/503.
     private var penaltyUntil: Date?
     /// Count of consecutive throttling responses; drives backoff escalation.
@@ -108,7 +109,8 @@ public actor TokenBucketRateLimiter {
         RateLimitSnapshot(remaining: remaining,
                           lastRequestCost: lastRequestCost,
                           retryAfter: lastRetryAfter,
-                          observedAt: observedAt)
+                          observedAt: observedAt,
+                          requestsSent: requestsSent)
     }
 
     // MARK: Pre-send gate
@@ -124,6 +126,7 @@ public actor TokenBucketRateLimiter {
     /// `Retry-After` (or our escalating backoff) already over-covers the
     /// recovery, so stacking another proactive pause on top just wastes time.
     public func willSend() async {
+        requestsSent += 1
         if let until = penaltyUntil {
             penaltyUntil = nil
             let delta = until.timeIntervalSince(now())

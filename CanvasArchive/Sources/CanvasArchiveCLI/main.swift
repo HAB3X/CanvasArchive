@@ -156,6 +156,42 @@ case "courses":
         for c in courses { print("\(c.id)\t\(c.name ?? c.courseCode ?? "?")") }
     } catch { fail("\(error)", code: 1) }
 
+case "api-get":
+    // api-get <path relative to /api/v1> [--max-bytes N]: read-only diagnostic
+    // GET, printing the status and the start of the body.
+    guard let path = args.first else { fail("api-get needs a path, e.g. courses/123/quizzes") }
+    let parts = path.split(separator: "?", maxSplits: 1).map(String.init)
+    let query = parts.count > 1 ? (URLComponents(string: "?" + parts[1])?.queryItems ?? []) : []
+    do {
+        let (data, resp) = try await makeClient().data(for: CanvasRequest(path: parts[0], query: query))
+        let limit = option("--max-bytes").flatMap(Int.init) ?? 4000
+        print("HTTP \(resp.statusCode)  final: \(resp.url.map { "\($0.host ?? "")\($0.path)" } ?? "?")")
+        print(String(decoding: data.prefix(limit), as: UTF8.self))
+    } catch { fail("\(error)", code: 1) }
+
+case "annotated-pdf":
+    // annotated-pdf <course id> <assignment id> [--out <dir>]: save the marked-up
+    // copy of each file in your submission.
+    guard args.count >= 2, let c = Int(args[0]), let a = Int(args[1]) else {
+        fail("annotated-pdf needs <course id> <assignment id>")
+    }
+    let api = makeClient()
+    let outDir = URL(fileURLWithPath: option("--out") ?? FileManager.default.currentDirectoryPath, isDirectory: true)
+    do {
+        let (data, _) = try await api.data(for: CanvasRequest(path: "courses/\(c)/assignments/\(a)/submissions/self"))
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let sub = try decoder.decode(CanvasDTO.Submission.self, from: data)
+        for att in sub.attachments ?? [] {
+            guard let preview = att.previewURL else { print("no preview for \(att.displayName ?? "?")"); continue }
+            let pdf = try await CanvasDocViewer(api: api).annotatedPDF(previewURL: preview)
+            let stem = URL(fileURLWithPath: att.displayName ?? "submission").deletingPathExtension().lastPathComponent
+            let dest = outDir.appendingPathComponent("\(stem) (marked).pdf")
+            try pdf.write(to: dest)
+            print("Saved \(dest.path) (\(pdf.count / 1024) KB)")
+        }
+    } catch { fail("\(error)", code: 1) }
+
 case "sync":
     guard let archivePath = option("--archive") else { fail("--archive <dir> is required") }
     let api = makeClient()

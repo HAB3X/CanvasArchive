@@ -61,8 +61,10 @@ struct VideoCompressorTests {
         #expect(try await AVURLAsset(url: url).load(.duration).seconds > 1.9)
 
         #expect(try await VideoCompressor.compress(url) == .alreadyHEVC)
+        // Only this clip's files: the other test compresses its own clip in parallel.
+        let stem = url.deletingPathExtension().lastPathComponent
         let leftovers = try FileManager.default.contentsOfDirectory(atPath: url.deletingLastPathComponent().path)
-            .filter { $0.contains("compressing") }
+            .filter { $0.contains(stem) && $0.contains("compressing") }
         #expect(leftovers.isEmpty)
     }
 

@@ -71,6 +71,8 @@ public protocol PathPlanning: Sendable {
     func announcement(id: Int, slug: String?) -> String
     func discussion(id: Int, slug: String?) -> String
     func moduleItem(id: Int) -> String
+    func module(id: Int) -> String
+    func quiz(id: Int) -> String
     /// Course-relative path for an asset fetched from a non-Canvas host
     /// (S3 / CloudFront / inst-fs). Deterministic per URL so repeated bodies
     /// dedupe to the same file.
@@ -118,8 +120,10 @@ public struct DefaultPathPlanner: PathPlanning {
     public func assignment(id: Int, slug: String?) -> String { doc("assignments", id, slug) }
     public func announcement(id: Int, slug: String?) -> String { doc("announcements", id, slug) }
     public func discussion(id: Int, slug: String?) -> String { doc("discussions", id, slug) }
+    public func quiz(id: Int) -> String { doc("quizzes", id, nil) }
 
     public func moduleItem(id: Int) -> String { "modules/items/\(id).html" }
+    public func module(id: Int) -> String { "modules/\(id).html" }
 
     private func doc(_ dir: String, _ id: Int, _ slug: String?) -> String {
         if let s = slug, !s.isEmpty {
@@ -467,6 +471,10 @@ public struct CanvasReferenceResolver: Sendable {
             case "modules":
                 if tail.first == "items", let id = tail.dropFirst().first.flatMap(Int.init) {
                     let planned = planner.moduleItem(id: id)
+                    return internalDoc(kind: .internalDocumentLink, original: original, planned: planned)
+                }
+                if let id = tail.first.flatMap(Int.init) {
+                    let planned = planner.module(id: id)
                     return internalDoc(kind: .internalDocumentLink, original: original, planned: planned)
                 }
             case "files":

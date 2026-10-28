@@ -304,13 +304,23 @@ struct ModuleItemDestination: View {
             }
 
         case .quiz:
-            EmptyStateView(title: "Quiz Not Archived",
-                           message: "Quiz questions and attempts are outside the scope of the offline archive.",
-                           systemImage: "checklist")
+            // Saved by the sync as `quizzes/<id>.html` (settings, instructions,
+            // and questions when Canvas allows a student to see them).
+            if let page = quizPageURL, FileManager.default.fileExists(atPath: page.path) {
+                LocalHTMLView(source: .file(page), readAccessRoot: env.archiveRoot)
+            } else {
+                missing("quiz")
+            }
 
         case .subHeader:
             EmptyView()
         }
+    }
+
+    private var quizPageURL: URL? {
+        guard let course, let id = item.contentID, let layout = env.layout else { return nil }
+        return layout.courseDirectory(courseCode: course.courseCode, canvasID: course.canvasID)
+            .appendingPathComponent(DefaultPathPlanner().quiz(id: id))
     }
 
     private var resolvedPage: Page? {

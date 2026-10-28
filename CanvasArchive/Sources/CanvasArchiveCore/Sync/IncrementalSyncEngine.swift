@@ -42,6 +42,7 @@
 
 import Foundation
 import SwiftData
+import os
 
 // MARK: - SyncCancellationToken
 
@@ -229,6 +230,7 @@ public actor IncrementalSyncEngine {
 
         let courseIDs = plan.courseCanvasIDs
         let runMedia = options.media ?? media
+        let requestsAtStart = await api.rateLimit.requestsSent
         let ledger = FailureLedger()
         let startedAt = Date.now
 
@@ -336,7 +338,7 @@ public actor IncrementalSyncEngine {
             row.itemsDiscovered = itemsDiscovered
             row.itemsUpdated = itemsUpdated
             row.bytesDownloaded = totalBytes
-            row.requestCount = 0                       // not exposed by CanvasAPIProviding
+            row.requestCount = rate.requestsSent - requestsAtStart
             row.throttleWaitSeconds = rate.retryAfter ?? 0
             row.failureSummaryJSON = summaryJSON
             row.wasCancelled = cancelled
@@ -352,7 +354,7 @@ public actor IncrementalSyncEngine {
             itemsDiscovered: itemsDiscovered,
             itemsUpdated: itemsUpdated,
             bytesDownloaded: totalBytes,
-            requestCount: 0,
+            requestCount: rate.requestsSent - requestsAtStart,
             throttleWaitSeconds: rate.retryAfter ?? 0,
             wasCancelled: cancelled,
             failureSummaryJSON: summaryJSON,
@@ -485,6 +487,21 @@ struct SubmissionDraft: Sendable {
     var excused: Bool
     var attachmentRefs: [DiscoveredAssetRef]
     var comments: [SubmissionCommentDraft]
+    /// Submitted files DocViewer can render, which may carry marker annotations.
+    var annotatable: [AnnotatableFile] = []
+}
+
+/// A submitted file and its DocViewer `preview_url` (made absolute).
+struct AnnotatableFile: Sendable {
+    var canvasID: Int
+    var name: String
+    var previewURL: String
+
+    /// `submissions/feedback/<id>-<name> (marked).pdf`, next to the marker's own files.
+    var plannedRelativePath: String {
+        let stem = URL(fileURLWithPath: name).deletingPathExtension().lastPathComponent
+        return "submissions/feedback/\(canvasID)-\(FileNaming.safeStem(stem)) (marked).pdf"
+    }
 }
 
 struct SubmissionCommentDraft: Sendable {
@@ -826,6 +843,27 @@ extension IncrementalSyncEngine {
             return nil
         }
     }
+
+    private static let log = Logger(subsystem: "app.canvasarchive", category: "sync")
+
+    /// `guarded` for a course's list endpoints (Pages, Files) that institutions
+    /// can hide from students: Griffith answers 404 "That page has been disabled
+    /// for this course" and 403 "user not authorised". Every item those lists
+    /// would show is fetched by id from module items and links, so a hidden list
+    /// is logged, not counted as a failure. Any other error still is.
+    nonisolated func guardedList<T>(_ kind: String,
+                                    _ key: String,
+                                    _ ledger: FailureLedger,
+                                    _ op: () async throws -> T) async -> T? {
+        do {
+            return try await op()
+        } catch CanvasAPIError.http(let status, let url, _) where status == 403 || status == 404 {
+            Self.log.notice("\(kind, privacy: .public) list hidden from students (HTTP \(status)): \(url.path, privacy: .public); using items found by id")
+            return nil
+        } catch {
+            return await guarded(kind, key, .fetchingMetadata, ledger) { throw error }
+        }
+    }
 }
 
 // =============================================================================
@@ -1082,6 +1120,7 @@ struct CourseGraph: Sendable {
     var folders: [FolderDraft]
     var files: [FileRaw]
     var folderFullNames: [Int: String]
+    var quizzes: [QuizRaw] = []
 }
 
 extension IncrementalSyncEngine {
@@ -1193,7 +1232,7 @@ extension IncrementalSyncEngine {
 
         // --- pages ---
         var pages: [PageRaw] = []
-        if let list = await guarded("page", key, .fetchingMetadata, ledger, {
+        if let list = await guardedList("page", key, ledger, {
             try await api.all(canvasReq("courses/\(courseID)/pages", [canvasQ("per_page", "100")]),
                               as: CanvasDTO.Page.self)
         }) {
@@ -1394,7 +1433,7 @@ extension IncrementalSyncEngine {
             }
         }
         var files: [FileRaw] = []
-        if let list = await guarded("file", key, .fetchingMetadata, ledger, {
+        if let list = await guardedList("file", key, ledger, {
             try await api.all(canvasReq("courses/\(courseID)/files", [canvasQ("per_page", "100")]),
                               as: CanvasDTO.File.self)
         }) {
@@ -1457,6 +1496,23 @@ extension IncrementalSyncEngine {
 
         files = Self.disambiguatedNames(files, folderFullNames: folderFullNames)
 
+        // --- quizzes ---
+        // Griffith hides the quiz list (404) like Pages and Files, but each quiz
+        // a module links to is readable by id. Only full syncs need them.
+        var quizzes: [QuizRaw] = []
+        if withPageBodies {
+            let quizIDs = Set(modules.flatMap(\.items).filter { $0.kindRaw == "Quiz" }.compactMap(\.contentID))
+            for quizID in quizIDs.sorted() {
+                if cancellation.isCancelled { break }
+                guard let (data, _) = await guarded("quiz", "\(quizID)", .fetchingMetadata, ledger, {
+                    try await api.data(for: canvasReq("courses/\(courseID)/quizzes/\(quizID)"))
+                }), let quiz = await guarded("quiz", "\(quizID)", .fetchingMetadata, ledger, {
+                    try makeDecoder().decode(CanvasDTO.Quiz.self, from: data)
+                }) else { continue }
+                quizzes.append(await fetchQuizQuestions(quiz, courseID: courseID))
+            }
+        }
+
         return CourseGraph(
             courseID: courseID, name: name, courseCode: code, term: term,
             defaultView: defaultView, startAt: startAt, endAt: endAt,
@@ -1465,7 +1521,8 @@ extension IncrementalSyncEngine {
             tabs: tabs, modules: modules, pages: pages, assignments: assignments,
             assignmentGroups: assignmentGroups,
             topics: topics, folders: folders, files: files,
-            folderFullNames: folderFullNames
+            folderFullNames: folderFullNames,
+            quizzes: quizzes
         )
     }
 
@@ -1508,7 +1565,12 @@ extension IncrementalSyncEngine {
             score: s.score, grade: s.grade, gradedAt: s.gradedAt, bodyHTML: s.body,
             submissionType: s.submissionType, attempt: s.attempt,
             late: s.late ?? false, excused: s.excused ?? false,
-            attachmentRefs: attachments + feedback, comments: comments
+            attachmentRefs: attachments + feedback, comments: comments,
+            annotatable: (s.attachments ?? []).compactMap { att in
+                att.previewURL.map { AnnotatableFile(canvasID: att.id.int,
+                                                     name: att.displayName ?? att.filename ?? "submission",
+                                                     previewURL: $0) }
+            }
         )
     }
 
@@ -1689,7 +1751,10 @@ extension IncrementalSyncEngine {
             return (draft(hash: nil, localPath: prior?.localPath, wrote: false, plain: ""), [], [])
         }
 
-        let hash = ContentHasher.hashHTML(body)
+        // The localizer revision is part of the hash so that improving how
+        // pages are saved (link rewriting, video handling…) reaches archives
+        // made earlier on their next sync, not only pages Canvas changed.
+        let hash = ContentHasher.hashHTML(body) + Self.localizerRevision
         let verdict = SyncDiff.decide(
             local: prior?.local() ?? SyncDiff.Local(exists: false),
             remote: SyncDiff.Remote(updatedAt: updatedAt, etag: nil, contentHash: hash,
@@ -1744,6 +1809,10 @@ extension IncrementalSyncEngine {
 
         let code = graph.courseCode.isEmpty ? "course-\(courseID)" : graph.courseCode
         let courseDir = layout.courseDirectory(courseCode: code, canvasID: courseID)
+        let progress = CourseProgress(
+            courseDir: courseDir,
+            total: (graph.syllabusBody?.isEmpty == false ? 1 : 0) + graph.pages.count + graph.assignments.count
+                + graph.quizzes.count + graph.topics.count)
         try? FileManager.default.createDirectory(at: courseDir, withIntermediateDirectories: true)
 
         var refs: [DiscoveredAssetRef] = []
@@ -1802,6 +1871,7 @@ extension IncrementalSyncEngine {
                 lockExplanation: nil, authorName: nil, postedAt: nil,
                 courseID: courseID, courseDir: courseDir, media: media, prior: prior.syllabus, fileIndex: fileIndex, ledger: ledger)
             syllabus = sec; refs += r; mediaOutcomes += mo
+            await itemDone(progress, courseID: courseID, outcomes: mo, detail: "Syllabus")
             courseContentHash = sec.rawBodyHash
         }
 
@@ -1818,6 +1888,7 @@ extension IncrementalSyncEngine {
                 lockExplanation: p.lockExplanation, authorName: nil, postedAt: nil,
                 courseID: courseID, courseDir: courseDir, media: media, prior: prior.pages[p.slug], fileIndex: fileIndex, ledger: ledger)
             refs += r; mediaOutcomes += mo
+            await itemDone(progress, courseID: courseID, outcomes: mo, detail: graph.name)
             pageDrafts.append(PageDraft(slug: p.slug, canvasID: p.canvasID,
                                         isFrontPage: p.frontPage, editedAt: p.updatedAt, section: sec))
         }
@@ -1834,7 +1905,23 @@ extension IncrementalSyncEngine {
                 lockExplanation: a.lockExplanation, authorName: nil, postedAt: nil,
                 courseID: courseID, courseDir: courseDir, media: media, prior: prior.assignments[a.canvasID], fileIndex: fileIndex, ledger: ledger)
             refs += r; mediaOutcomes += mo
-            if let sub = a.submission {
+            await itemDone(progress, courseID: courseID, outcomes: mo, detail: graph.name)
+            var submission = a.submission
+            if var sub = submission {
+                // The marker's annotated copy of each submitted file, when they
+                // drew on it. Checked only until it has been saved once.
+                for file in sub.annotatable {
+                    let local = courseDir.appendingPathComponent(file.plannedRelativePath)
+                    if FileManager.default.fileExists(atPath: local.path) { continue }
+                    guard let marked = await guarded("annotations", "\(file.canvasID)", .downloadingAssets, ledger, {
+                        try await CanvasDocViewer(api: api).hasAnnotations(previewURL: file.previewURL)
+                    }), marked else { continue }
+                    guard let preview = CanvasDocViewer.absolute(file.previewURL, base: api.environment.baseURL) else { continue }
+                    sub.attachmentRefs.append(DiscoveredAssetRef(
+                        kind: .annotatedPDF, originalURL: preview.absoluteString,
+                        canvasFileID: nil, plannedRelativePath: file.plannedRelativePath))
+                }
+                submission = sub
                 // A submitted file never changes: don't re-download it every run.
                 refs += sub.attachmentRefs.filter { ref in
                     let local = courseDir.appendingPathComponent(ref.plannedRelativePath)
@@ -1846,8 +1933,24 @@ extension IncrementalSyncEngine {
             assignmentDrafts.append(AssignmentDraft(
                 canvasID: a.canvasID, name: a.name, dueAt: a.dueAt, lockAt: a.lockAt, unlockAt: a.unlockAt,
                 pointsPossible: a.pointsPossible, submissionTypes: a.submissionTypes, htmlURL: a.htmlURL,
-                section: sec, submission: a.submission, rubric: a.rubric,
+                section: sec, submission: submission, rubric: a.rubric,
                 assignmentGroupCanvasID: a.assignmentGroupCanvasID))
+        }
+
+        // --- quizzes ---
+        // Written as pages only (no store entity): the module item opens them.
+        for q in graph.quizzes {
+            if cancellation.isCancelled { break }
+            let id = q.quiz.id.int
+            mark("quiz", String(id))
+            let (_, r, mo) = await localizeSection(
+                kind: "quiz", canvasKey: String(id), canvasID: id, title: q.quiz.title ?? "Quiz",
+                rawBody: QuizPage.html(q), section: .quizzes, stem: String(id),
+                updatedAt: nil, lockedForUser: false, unlockAt: nil, lockAt: nil,
+                lockExplanation: nil, authorName: nil, postedAt: nil,
+                courseID: courseID, courseDir: courseDir, media: media, prior: nil, fileIndex: fileIndex, ledger: ledger)
+            refs += r; mediaOutcomes += mo
+            await itemDone(progress, courseID: courseID, outcomes: mo, detail: graph.name)
         }
 
         // --- announcements + discussions ---
@@ -1865,6 +1968,7 @@ extension IncrementalSyncEngine {
                     lockExplanation: nil, authorName: t.authorName, postedAt: t.postedAt,
                     courseID: courseID, courseDir: courseDir, media: media, prior: prior.announcements[t.canvasID], fileIndex: fileIndex, ledger: ledger)
                 refs += r; mediaOutcomes += mo
+                await itemDone(progress, courseID: courseID, outcomes: mo, detail: graph.name)
                 announcementDrafts.append(AnnouncementDraft(canvasID: t.canvasID, section: sec))
             } else {
                 mark("discussion", String(t.canvasID))
@@ -1894,6 +1998,7 @@ extension IncrementalSyncEngine {
                     lockExplanation: nil, authorName: t.authorName, postedAt: t.postedAt,
                     courseID: courseID, courseDir: courseDir, media: media, prior: prior.discussions[t.canvasID], fileIndex: topicIndex, ledger: ledger)
                 refs += r; mediaOutcomes += mo
+                await itemDone(progress, courseID: courseID, outcomes: mo, detail: graph.name)
                 discussionDrafts.append(DiscussionDraft(canvasID: t.canvasID,
                                                         lockedForUser: t.lockedForUser,
                                                         entries: entries, section: sec))
@@ -1903,6 +2008,13 @@ extension IncrementalSyncEngine {
         // --- modules: external-tool placeholders ---
         for m in graph.modules {
             mark("module", String(m.canvasID))
+            // Body links to `/modules/:id` resolve to this page.
+            let modulePage = courseDir.appendingPathComponent(DefaultPathPlanner().module(id: m.canvasID))
+            try? FileManager.default.createDirectory(at: modulePage.deletingLastPathComponent(),
+                                                     withIntermediateDirectories: true)
+            try? Data(ModuleItemStub.moduleHTML(name: m.name, items: m.items.map {
+                (id: $0.canvasID, title: $0.title, indent: $0.indent)
+            }).utf8).write(to: modulePage, options: .atomic)
             for it in m.items {
                 mark("moduleItem", String(it.canvasID))
                 // Body links to `/modules/items/:id` resolve to this stub.
@@ -1919,6 +2031,7 @@ extension IncrementalSyncEngine {
                         title: it.title, courseDir: courseDir, maxHeight: media.maxVideoHeight,
                         compress: media.compressVideos) {
                         localVideo = rel
+                        await progress.countVideo(rel)
                     }
                 }
                 try? Data(ModuleItemStub.html(kind: it.kindRaw, title: it.title,
@@ -1991,7 +2104,7 @@ extension IncrementalSyncEngine {
         if !refs.isEmpty, !cancellation.isCancelled {
             let deduped = Self.dedupeRefs(refs)
             await report(.downloadingAssets, courseID: courseID, total: deduped.count,
-                         detail: "\(deduped.count) asset(s)")
+                         detail: "\(deduped.count) asset(s)", bytes: await progress.bytes)
             let byOriginal = Dictionary(deduped.map { ($0.originalURL, $0) }, uniquingKeysWith: { a, _ in a })
             let byPlanned = Dictionary(deduped.map { ($0.plannedRelativePath, $0) }, uniquingKeysWith: { a, _ in a })
             let results = await pipeline.fetchAssets(deduped, courseID: courseID, into: courseDir)
@@ -2033,6 +2146,15 @@ extension IncrementalSyncEngine {
             }
         }
 
+        // Lecture videos are saved during page localization, outside the asset batch.
+        let videoBytes = await progress.bytes
+        if !refs.isEmpty {
+            await report(.downloadingAssets, courseID: courseID, completed: assetOutcomes.count,
+                         total: assetOutcomes.count, detail: "\(assetOutcomes.count) asset(s)",
+                         bytes: videoBytes + bytes)
+        }
+        bytes += videoBytes
+
         // --- video / placeholder accounting (pipeline already did the work) ---
         if !mediaOutcomes.isEmpty {
             await report(.localizingVideos, courseID: courseID, detail: "\(mediaOutcomes.count) media outcome(s)")
@@ -2069,6 +2191,38 @@ extension IncrementalSyncEngine {
     }
 
     // MARK: Static leaf helpers
+
+    /// A quiz's questions, or why there are none. A refusal is the normal case
+    /// for students, so it is a note on the page, not a sync failure.
+    nonisolated func fetchQuizQuestions(_ quiz: CanvasQuizDTO, courseID: Int) async -> QuizRaw {
+        do {
+            let questions = try await api.all(
+                canvasReq("courses/\(courseID)/quizzes/\(quiz.id.int)/questions", [canvasQ("per_page", "100")]),
+                as: CanvasDTO.QuizQuestion.self)
+            return QuizRaw(quiz: quiz, questions: questions, questionsUnavailable: nil)
+        } catch CanvasAPIError.http(let status, _, _) where status == 401 || status == 403 {
+            return QuizRaw(quiz: quiz, questions: [],
+                           questionsUnavailable: "Canvas doesn't let students download this quiz's questions, so they aren't in the archive.")
+        } catch {
+            return QuizRaw(quiz: quiz, questions: [],
+                           questionsUnavailable: "The questions couldn't be downloaded (\(error)).")
+        }
+    }
+
+    /// Bump when a change to the asset pipeline or link resolver should
+    /// re-localize every page once. 2 (2026-10-28): Studio/uploaded videos,
+    /// real file names, attachments, module pages, offline link cards.
+    nonisolated static let localizerRevision = ":r2"
+
+    /// Reports one more page / assignment / quiz / topic finished, with the
+    /// bytes of lecture videos it saved.
+    nonisolated func itemDone(_ progress: CourseProgress, courseID: Int,
+                              outcomes: [MediaRewriteOutcome], detail: String) async {
+        for case let .localizedVideo(rel) in outcomes { await progress.countVideo(rel) }
+        let (done, total, bytes) = await progress.itemDone()
+        await report(.localizingHTML, courseID: courseID, completed: done, total: total,
+                     detail: detail, bytes: bytes)
+    }
 
     /// Gives files that would be saved to the same path a unique name by adding
     /// their Canvas id (`Week 1 (9311773).pdf`). Canvas never allows two files of
@@ -2170,6 +2324,7 @@ extension IncrementalSyncEngine {
         switch kind {
         case .image: return .embeddedImage
         case .file: return .courseFile
+        case .annotatedPDF: return .submissionUpload
         case .media: return .localizedVideo
         case .stylesheet, .script: return .viewerAsset
         case .canvasObjectReference, .internalDocumentLink, .none: return .embeddedImage

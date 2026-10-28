@@ -3,7 +3,7 @@
 Last updated 2026-10-28.
 
 The Swift package builds clean (Swift 6 language mode, strict concurrency) and
-`swift test` passes: **111 tests in 26 suites** across `CanvasArchiveCoreTests`
+`swift test` passes: **118 tests in 27 suites** across `CanvasArchiveCoreTests`
 and `CanvasArchiveAppTests`.
 
 ```bash
@@ -121,12 +121,21 @@ and prints statuses and field names only, never tokens or signatures.
   mojibake, not the common Windows-1252 `â€œ` form; both are repaired now. Text
   in existing archives is only fixed on the next sync that re-localizes it.
 
-- **Not yet done (2026-10-28):** annotated marking PDFs (DocViewer
-  `annotated.pdf`, see `../Ref/Canvas_Downloader-main`, MIT), quizzes, Griffith
-  Course Profiles (`courseprofile.secure.griffith.edu.au`, id in each section's
-  `integration_id` JSON), the sync window's byte/request counters (always 0),
-  treating `griffith.instructure.com` / `griffith-prod.instructure.com` as the
-  same Canvas, and the `windows/` Python port still uses the old Studio code.
+- **Done 2026-10-28 (second pass):** quizzes (`QuizPage`, `quizzes/<id>.html`;
+  Griffith hides the quiz list, each module-linked quiz is read by id;
+  students get 403 on questions, so the page says so), annotated marking PDFs
+  (`CanvasDocViewer`: only when `<session>/annotations` is non-empty — none of
+  the owner's 4 file submissions had any), module pages (`modules/<id>.html`,
+  where `/courses/:id/modules/:id` links now resolve), live per-course
+  progress and bytes (`CourseProgress`), request counts
+  (`RateLimitSnapshot.requestsSent`), hidden Pages/Files lists no longer
+  counted as failures (`guardedList`), and `localizerRevision` so pipeline
+  fixes re-localize old archives once.
+- **Still open:** Griffith Course Profiles (`courseprofile.secure.griffith.edu.au`,
+  id in each section's `integration_id` JSON — needs a live test of whether
+  it accepts the student's session); the `windows/` Python port still uses the
+  old Studio code; `griffith.instructure.com` links are not treated as the same
+  Canvas (none occur in the owner's courses, 2026-10-28).
 - **Discussion reply math** is not rendered natively (reply images now are,
   read from the topic's localized document by `data-entry-id`; math would need a
   web view per entry).

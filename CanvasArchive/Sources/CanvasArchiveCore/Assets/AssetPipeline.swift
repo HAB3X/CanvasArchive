@@ -440,7 +440,14 @@ public actor AssetPipeline: AssetPipelining {
         do {
             try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(),
                                                     withIntermediateDirectories: true)
-            if let fileID = ref.canvasFileID {
+            if ref.kind == .annotatedPDF {
+                let data = try await CanvasDocViewer(api: api).annotatedPDF(previewURL: ref.originalURL)
+                try data.write(to: dest, options: .atomic)
+                return .success(DownloadedFile(
+                    url: dest, bytes: Int64(data.count),
+                    sha256: SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined(),
+                    etag: nil, mimeType: "application/pdf", followedPresignedRedirect: false))
+            } else if let fileID = ref.canvasFileID {
                 let base = api.environment.baseURL.absoluteString
                 let root = base.hasSuffix("/") ? String(base.dropLast()) : base
                 guard let dl = URL(string: "\(root)/files/\(fileID)/download?download_frd=1") else {

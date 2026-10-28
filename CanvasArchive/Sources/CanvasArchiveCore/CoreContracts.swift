@@ -32,10 +32,14 @@ public struct RateLimitSnapshot: Sendable, Equatable {
     public var lastRequestCost: Double? // X-Request-Cost
     public var retryAfter: TimeInterval? // Retry-After (seconds), when 403/429
     public var observedAt: Date
+    /// Requests sent to Canvas since the client was created (every API call
+    /// and file download passes the limiter's `willSend`).
+    public var requestsSent: Int
     public init(remaining: Double? = nil, lastRequestCost: Double? = nil,
-                retryAfter: TimeInterval? = nil, observedAt: Date = .now) {
+                retryAfter: TimeInterval? = nil, observedAt: Date = .now, requestsSent: Int = 0) {
         self.remaining = remaining; self.lastRequestCost = lastRequestCost
         self.retryAfter = retryAfter; self.observedAt = observedAt
+        self.requestsSent = requestsSent
     }
 }
 
@@ -159,7 +163,7 @@ public protocol ArchiveLayoutProviding: Sendable {
 }
 
 public enum ArchiveHTMLSection: String, Sendable {
-    case syllabus, pages, assignments, announcements, discussions
+    case syllabus, pages, assignments, announcements, discussions, quizzes
 }
 
 // MARK: - Asset pipeline contract
@@ -194,6 +198,10 @@ public struct DiscoveredAssetRef: Sendable, Hashable {
         /// Canvas JSON API endpoint the link's `data-api-endpoint` carries)
         /// and overwrite the real localized HTML with raw API JSON.
         case internalDocumentLink
+        /// The marker's annotated copy of a submitted file, fetched through
+        /// Canvas DocViewer (`CanvasDocViewer`); `originalURL` is the file's
+        /// absolute `preview_url`.
+        case annotatedPDF
     }
     public var kind: Kind
     public var originalURL: String              // as written in the source HTML
