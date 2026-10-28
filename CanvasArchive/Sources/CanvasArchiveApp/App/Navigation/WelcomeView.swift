@@ -95,30 +95,41 @@ private struct CreateArchiveSheet: View {
 
     @Environment(\.dismiss) private var dismiss
 
-    @State private var baseURLString = "https://"
+    @State private var baseURLString = ""
     @State private var label = ""
     @State private var exportDir: URL?
     @State private var showDirImporter = false
 
-    private var baseURL: URL? {
-        guard let url = URL(string: baseURLString.trimmingCharacters(in: .whitespaces)),
-              url.scheme == "https", url.host != nil else { return nil }
-        return url
-    }
+    private var parsedBaseURL: Result<URL, CanvasInstanceURL.Problem> { CanvasInstanceURL.parse(baseURLString) }
+    private var baseURL: URL? { try? parsedBaseURL.get() }
 
     private var canCreate: Bool { baseURL != nil && !label.isEmpty && exportDir != nil }
+
+    /// Why Create is disabled, so the button is never greyed out without a reason.
+    private var missingRequirement: String? {
+        if case .failure(let problem) = parsedBaseURL { return problem.message }
+        if label.isEmpty { return "Give the archive a name." }
+        if exportDir == nil { return "Choose a folder to keep the archive in." }
+        return nil
+    }
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("Canvas") {
-                    TextField("Institution URL", text: $baseURLString, prompt: Text("https://canvas.school.edu"))
+                Section {
+                    TextField("Canvas address", text: $baseURLString, prompt: Text("canvas.school.edu"))
                         #if os(iOS)
                         .textInputAutocapitalization(.never)
                         .keyboardType(.URL)
                         #endif
                         .autocorrectionDisabled()
                     TextField("Archive name", text: $label, prompt: Text("Fall 2026"))
+                } header: {
+                    Text("Canvas")
+                } footer: {
+                    if let missingRequirement {
+                        Text(missingRequirement).foregroundStyle(.secondary)
+                    }
                 }
 
                 Section {

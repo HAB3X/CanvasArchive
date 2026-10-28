@@ -412,11 +412,7 @@ private struct AuthSheet: View {
     @State private var testState: ConnectionTestState = .idle
     @State private var showCredentialHelp = false
 
-    private var baseURL: URL? {
-        let s = baseURLString.trimmingCharacters(in: .whitespaces)
-        guard let url = URL(string: s), url.scheme == "https", url.host != nil else { return nil }
-        return url
-    }
+    private var baseURL: URL? { try? CanvasInstanceURL.parse(baseURLString).get() }
 
     private var canSave: Bool {
         guard baseURL != nil else { return false }

@@ -87,8 +87,10 @@ case "login":
         print("Canvas URL (e.g. https://lms.griffith.edu.au): ", terminator: "")
         base = (readLine() ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
-    guard let url = URL(string: base), url.scheme == "https", url.host != nil else {
-        fail("the Canvas URL must be an https:// address")
+    let url: URL
+    switch CanvasInstanceURL.parse(base) {
+    case .success(let parsed): url = parsed
+    case .failure(let problem): fail(problem.message)
     }
     let token = readSecret(prompt: "Canvas access token (input hidden): ")
     guard !token.isEmpty else { fail("no token entered") }
