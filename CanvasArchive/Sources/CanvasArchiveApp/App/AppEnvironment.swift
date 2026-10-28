@@ -594,7 +594,8 @@ actor StubSyncEngine: SyncEngineProviding {
                  totalNewItems: 0, totalUpdatedItems: 0, totalAssets: 0, estimatedBytes: 0)
     }
 
-    func run(plan: SyncPlan, cancellation: SyncCancellationToken) async throws -> SyncRunResult {
+    func run(plan: SyncPlan, cancellation: SyncCancellationToken,
+             media: MediaPreferences?) async throws -> SyncRunResult {
         let started = Date()
         await reporter.report(SyncProgress(phase: .done, detail: "Stub engine — nothing to do"))
         return SyncRunResult(startedAt: started, finishedAt: Date(),
@@ -653,7 +654,8 @@ actor CoreSyncEngineAdapter: SyncEngineProviding {
             estimatedBytes: corePlan.totalDownloadsEstimate)
     }
 
-    func run(plan: SyncPlan, cancellation: SyncCancellationToken) async throws -> SyncRunResult {
+    func run(plan: SyncPlan, cancellation: SyncCancellationToken,
+             media: MediaPreferences?) async throws -> SyncRunResult {
         guard let corePlan = lastCorePlan, corePlan.courseCanvasIDs == plan.courseCanvasIDs else {
             throw SyncError.planRejected(reason: "no matching plan on hand — call plan(courseCanvasIDs:) again")
         }
@@ -672,7 +674,8 @@ actor CoreSyncEngineAdapter: SyncEngineProviding {
         }
         defer { bridge.cancel() }
 
-        let summary = try await engine.run(plan: corePlan, cancellation: coreToken)
+        let summary = try await engine.run(plan: corePlan, cancellation: coreToken,
+                                           options: RunOptions(media: media))
         return SyncRunResult(startedAt: summary.startedAt,
                              finishedAt: summary.finishedAt,
                              itemsDiscovered: summary.itemsDiscovered,

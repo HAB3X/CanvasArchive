@@ -224,7 +224,7 @@ public protocol AssetPipelining: Sendable {
     /// Save the Canvas Studio video behind `launchURL` under `courseDir`;
     /// returns its course-relative path, or why it couldn't be saved.
     func localizeStudioVideo(courseID: Int, launchURL: URL, mediaID: String, title: String?,
-                             courseDir: URL, maxHeight: Int) async -> Result<String, StudioError>
+                             courseDir: URL, maxHeight: Int, compress: Bool) async -> Result<String, StudioError>
 }
 
 // MARK: - Search contract

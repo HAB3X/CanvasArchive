@@ -87,13 +87,18 @@ public struct RunOptions: Sendable {
     public var failFastThreshold: Int?
     /// A `SyncPlanSummary` older than this is rejected by `run`.
     public var planMaxAge: TimeInterval
+    /// Media settings for this run only (e.g. the video quality chosen when
+    /// starting a download); `nil` uses the engine's archive defaults.
+    public var media: MediaPreferences?
 
     public init(maxConcurrentCourses: Int = 3,
                 failFastThreshold: Int? = nil,
-                planMaxAge: TimeInterval = 900) {
+                planMaxAge: TimeInterval = 900,
+                media: MediaPreferences? = nil) {
         self.maxConcurrentCourses = max(1, maxConcurrentCourses)
         self.failFastThreshold = failFastThreshold
         self.planMaxAge = planMaxAge
+        self.media = media
     }
 
     public static let `default` = RunOptions()
@@ -223,6 +228,7 @@ public actor IncrementalSyncEngine {
         }
 
         let courseIDs = plan.courseCanvasIDs
+        let runMedia = options.media ?? media
         let ledger = FailureLedger()
         let startedAt = Date.now
 
@@ -263,7 +269,7 @@ public actor IncrementalSyncEngine {
                 var inFlight = 0
                 while inFlight < options.maxConcurrentCourses, let id = it.next() {
                     let prior = priors[id] ?? CoursePriorState(courseCanvasID: id)
-                    group.addTask { await self.syncCourse(courseID: id, prior: prior, ledger: ledger, cancellation: cancellation) }
+                    group.addTask { await self.syncCourse(courseID: id, prior: prior, media: runMedia, ledger: ledger, cancellation: cancellation) }
                     inFlight += 1
                 }
                 while let result = try await group.next() {
@@ -287,7 +293,7 @@ public actor IncrementalSyncEngine {
 
                     if let id = it.next() {
                         let prior = priors[id] ?? CoursePriorState(courseCanvasID: id)
-                        group.addTask { await self.syncCourse(courseID: id, prior: prior, ledger: ledger, cancellation: cancellation) }
+                        group.addTask { await self.syncCourse(courseID: id, prior: prior, media: runMedia, ledger: ledger, cancellation: cancellation) }
                         inFlight += 1
                     }
                 }
@@ -1663,6 +1669,7 @@ extension IncrementalSyncEngine {
                                      postedAt: Date?,
                                      courseID: Int,
                                      courseDir: URL,
+                                     media: MediaPreferences,
                                      prior: EntityPrior?,
                                      fileIndex: [Int: FileNameHint] = [:],
                                      ledger: FailureLedger)
@@ -1727,6 +1734,7 @@ extension IncrementalSyncEngine {
     /// surfaces cancellation. Cooperative: every loop checks the token.
     nonisolated func syncCourse(courseID: Int,
                                 prior: CoursePriorState,
+                                media: MediaPreferences,
                                 ledger: FailureLedger,
                                 cancellation: SyncCancellationToken) async -> CourseSyncResult {
 
@@ -1792,7 +1800,7 @@ extension IncrementalSyncEngine {
                 rawBody: body, section: .syllabus, stem: "syllabus",
                 updatedAt: graph.courseUpdatedAt, lockedForUser: false, unlockAt: nil, lockAt: nil,
                 lockExplanation: nil, authorName: nil, postedAt: nil,
-                courseID: courseID, courseDir: courseDir, prior: prior.syllabus, fileIndex: fileIndex, ledger: ledger)
+                courseID: courseID, courseDir: courseDir, media: media, prior: prior.syllabus, fileIndex: fileIndex, ledger: ledger)
             syllabus = sec; refs += r; mediaOutcomes += mo
             courseContentHash = sec.rawBodyHash
         }
@@ -1808,7 +1816,7 @@ extension IncrementalSyncEngine {
                 stem: PathSanitizer.component(p.slug.removingPercentEncoding ?? p.slug),
                 updatedAt: p.updatedAt, lockedForUser: p.lockedForUser, unlockAt: p.unlockAt, lockAt: p.lockAt,
                 lockExplanation: p.lockExplanation, authorName: nil, postedAt: nil,
-                courseID: courseID, courseDir: courseDir, prior: prior.pages[p.slug], fileIndex: fileIndex, ledger: ledger)
+                courseID: courseID, courseDir: courseDir, media: media, prior: prior.pages[p.slug], fileIndex: fileIndex, ledger: ledger)
             refs += r; mediaOutcomes += mo
             pageDrafts.append(PageDraft(slug: p.slug, canvasID: p.canvasID,
                                         isFrontPage: p.frontPage, editedAt: p.updatedAt, section: sec))
@@ -1824,7 +1832,7 @@ extension IncrementalSyncEngine {
                 rawBody: a.description, section: .assignments, stem: String(a.canvasID),
                 updatedAt: a.updatedAt, lockedForUser: a.lockedForUser, unlockAt: a.unlockAt, lockAt: a.lockAt,
                 lockExplanation: a.lockExplanation, authorName: nil, postedAt: nil,
-                courseID: courseID, courseDir: courseDir, prior: prior.assignments[a.canvasID], fileIndex: fileIndex, ledger: ledger)
+                courseID: courseID, courseDir: courseDir, media: media, prior: prior.assignments[a.canvasID], fileIndex: fileIndex, ledger: ledger)
             refs += r; mediaOutcomes += mo
             if let sub = a.submission {
                 // A submitted file never changes: don't re-download it every run.
@@ -1855,7 +1863,7 @@ extension IncrementalSyncEngine {
                     section: .announcements, stem: String(t.canvasID),
                     updatedAt: t.updatedAt, lockedForUser: t.lockedForUser, unlockAt: t.unlockAt, lockAt: t.lockAt,
                     lockExplanation: nil, authorName: t.authorName, postedAt: t.postedAt,
-                    courseID: courseID, courseDir: courseDir, prior: prior.announcements[t.canvasID], fileIndex: fileIndex, ledger: ledger)
+                    courseID: courseID, courseDir: courseDir, media: media, prior: prior.announcements[t.canvasID], fileIndex: fileIndex, ledger: ledger)
                 refs += r; mediaOutcomes += mo
                 announcementDrafts.append(AnnouncementDraft(canvasID: t.canvasID, section: sec))
             } else {
@@ -1884,7 +1892,7 @@ extension IncrementalSyncEngine {
                     rawBody: doc.isEmpty ? nil : doc, section: .discussions, stem: String(t.canvasID),
                     updatedAt: t.updatedAt, lockedForUser: t.lockedForUser, unlockAt: t.unlockAt, lockAt: t.lockAt,
                     lockExplanation: nil, authorName: t.authorName, postedAt: t.postedAt,
-                    courseID: courseID, courseDir: courseDir, prior: prior.discussions[t.canvasID], fileIndex: topicIndex, ledger: ledger)
+                    courseID: courseID, courseDir: courseDir, media: media, prior: prior.discussions[t.canvasID], fileIndex: topicIndex, ledger: ledger)
                 refs += r; mediaOutcomes += mo
                 discussionDrafts.append(DiscussionDraft(canvasID: t.canvasID,
                                                         lockedForUser: t.lockedForUser,
@@ -1908,7 +1916,8 @@ extension IncrementalSyncEngine {
                    let studio = YouTubeAndMediaDetector.studioLaunch(from: url) {
                     if case .success(let rel) = await pipeline.localizeStudioVideo(
                         courseID: courseID, launchURL: studio.url, mediaID: studio.mediaID,
-                        title: it.title, courseDir: courseDir, maxHeight: media.maxVideoHeight) {
+                        title: it.title, courseDir: courseDir, maxHeight: media.maxVideoHeight,
+                        compress: media.compressVideos) {
                         localVideo = rel
                     }
                 }

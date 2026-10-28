@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import os
 
 // =============================================================================
 // AssetPipeline.swift
@@ -47,6 +48,8 @@ import CryptoKit
 // MARK: - AssetPipeline
 
 public actor AssetPipeline: AssetPipelining {
+
+    private static let log = Logger(subsystem: "app.canvasarchive", category: "media")
 
     public let api: any CanvasAPIProviding
     public let layout: any ArchiveLayoutProviding
@@ -188,7 +191,8 @@ public actor AssetPipeline: AssetPipelining {
                 } else if let launch = m.studioLaunchURL, let mediaID = m.studioMediaID {
                     saved = await localizeStudioVideo(courseID: courseID, launchURL: launch, mediaID: mediaID,
                                                       title: m.title, courseDir: courseDir,
-                                                      maxHeight: media.maxVideoHeight)
+                                                      maxHeight: media.maxVideoHeight,
+                                                      compress: media.compressVideos)
                 } else if Self.isLocalVideo(m.url) {
                     // A video uploaded to Canvas: the link pass already pointed the
                     // frame at its saved file, which the file download fetches.
@@ -303,7 +307,8 @@ public actor AssetPipeline: AssetPipelining {
                                     mediaID: String,
                                     title: String?,
                                     courseDir: URL,
-                                    maxHeight: Int) async -> Result<String, StudioError> {
+                                    maxHeight: Int,
+                                    compress: Bool) async -> Result<String, StudioError> {
         let rel = Self.studioVideoPath(mediaID: mediaID, title: title)
         let dest = courseDir.appendingPathComponent(rel)
         if let size = try? dest.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 0 {
@@ -315,6 +320,11 @@ public actor AssetPipeline: AssetPipelining {
                 return .failure(.noDownloadableSource)
             }
             try await CanvasStudioClient.download(chosen.url, to: dest)
+            if compress {
+                // Best effort: the downloaded original is a complete, playable file.
+                do { _ = try await VideoCompressor.compress(dest) }
+                catch { Self.log.notice("Kept uncompressed \(rel, privacy: .public): \(error, privacy: .public)") }
+            }
             return .success(rel)
         } catch let error as StudioError {
             return .failure(error)

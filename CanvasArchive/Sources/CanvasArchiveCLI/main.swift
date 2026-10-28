@@ -9,6 +9,8 @@ import SwiftData
 //   canvasarchive-cli logout
 //   canvasarchive-cli courses
 //   canvasarchive-cli sync --archive <dir> [--course <id> ...] [--dry-run]
+//                          [--video-height 1080|720|480|360] [--no-compress]
+//   canvasarchive-cli compress-videos --archive <dir>
 //   canvasarchive-cli studio-download <Studio player link> --course <id> [--out <dir>]
 //   canvasarchive-cli studio-launch-probe <course id> <studio launch url>
 //
@@ -172,7 +174,9 @@ case "sync":
             try context.save()
         }
         let index = try await FTS5Index(url: layout.searchIndexURL)
-        let media = MediaPreferences.default
+        var media = MediaPreferences.default
+        if let h = option("--video-height").flatMap(Int.init) { media.maxVideoHeight = h }
+        if args.contains("--no-compress") { media.compressVideos = false }
         var ytdlp = media
         ytdlp.ytdlpHelperPath = ProcessInfo.processInfo.environment["YTDLP_PATH"]
         let localizer: any VideoLocalizing = ytdlp.ytdlpHelperPath.map {
@@ -197,6 +201,40 @@ case "sync":
         for f in summary.failures.prefix(25) { print("  failed: \(f)") }
         exit(summary.failures.isEmpty ? 0 : 1)
     } catch { fail("\(error)", code: 1) }
+
+case "compress-videos":
+    // compress-videos --archive <dir>: re-encode lecture videos already saved
+    // (media/video in every course) the way a sync now does after downloading.
+    guard let archivePath = option("--archive") else { fail("--archive <dir> is required") }
+    let layout = ArchiveLayout(root: URL(fileURLWithPath: archivePath, isDirectory: true))
+    let courseDirs = (try? FileManager.default.contentsOfDirectory(
+        at: layout.coursesRoot, includingPropertiesForKeys: nil)) ?? []
+    var saved: Int64 = 0
+    var failures = 0
+    for course in courseDirs.sorted(by: { $0.path < $1.path }) {
+        let videoDir = layout.mediaDirectory(forCourseDir: course).appendingPathComponent("video")
+        let videos = ((try? FileManager.default.contentsOfDirectory(at: videoDir, includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.pathExtension.lowercased() == "mp4" && !$0.lastPathComponent.hasPrefix(".") }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        for video in videos {
+            do {
+                switch try await VideoCompressor.compress(video) {
+                case .compressed(let from, let to):
+                    saved += from - to
+                    print("compressed  \(video.lastPathComponent): \(from / 1_000_000) → \(to / 1_000_000) MB")
+                case .alreadyHEVC:
+                    print("already HEVC  \(video.lastPathComponent)")
+                case .notWorthIt(let from, let to):
+                    print("kept original  \(video.lastPathComponent) (HEVC was \(to / 1_000_000) of \(from / 1_000_000) MB)")
+                }
+            } catch {
+                failures += 1
+                print("FAILED  \(video.lastPathComponent): \(error)")
+            }
+        }
+    }
+    print("saved \(saved / 1_000_000) MB, \(failures) failure(s)")
+    exit(failures == 0 ? 0 : 1)
 
 case "studio-download":
     // studio-download <Studio player link> --course <id> [--out <dir>] [--max-height <px>]

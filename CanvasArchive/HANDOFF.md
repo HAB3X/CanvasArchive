@@ -3,7 +3,7 @@
 Last updated 2026-10-28.
 
 The Swift package builds clean (Swift 6 language mode, strict concurrency) and
-`swift test` passes: **109 tests in 25 suites** across `CanvasArchiveCoreTests`
+`swift test` passes: **111 tests in 26 suites** across `CanvasArchiveCoreTests`
 and `CanvasArchiveAppTests`.
 
 ```bash
@@ -47,6 +47,14 @@ are expected and nothing is missing because of them.
   cards (`yt-dlp` is needed to save them).
 - Incremental sync does not re-localize unchanged pages, so archives made before
   this pass need a fresh sync to pick any of the above up.
+- **Video size.** Studio renditions for a 6.7-min lecture: 1080p 58 MB, 720p
+  21 MB, 480p 13 MB, 360p 12 MB. Quality is chosen in the sync dialog's review
+  step (saved as the archive default; `RunOptions.media` carries it into the
+  run) or `sync --video-height`. `VideoCompressor` re-encodes each downloaded
+  Studio video to HEVC at 60% of its bit rate, keeping it only if ≥15% smaller
+  (measured: 22–33% saved, ~12× real time). Course files are never re-encoded:
+  changing their size would make every later sync re-download them.
+  `compress-videos --archive <dir>` does the same for an existing archive.
 
 ## Targets
 

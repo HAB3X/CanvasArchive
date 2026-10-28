@@ -33,7 +33,9 @@ protocol SyncEngineProviding: Actor {
 
     /// Execute a plan. Progress is delivered through the `SyncProgressReporting`
     /// the engine was constructed with. `cancellation` is polled cooperatively.
-    func run(plan: SyncPlan, cancellation: SyncCancellationToken) async throws -> SyncRunResult
+    /// `media`, when set, replaces the archive's media settings for this run.
+    func run(plan: SyncPlan, cancellation: SyncCancellationToken,
+             media: MediaPreferences?) async throws -> SyncRunResult
 
     /// Reconcile every downloaded asset's DB record against what's actually on
     /// disk — catches a file deleted/corrupted outside the app (moved archive,
@@ -225,7 +227,9 @@ final class SyncCoordinator: SyncProgressReporting {
         }
     }
 
-    func startSync() {
+    /// - Parameter media: settings chosen when starting this download (video
+    ///   quality, compression); `nil` uses the archive's defaults.
+    func startSync(media: MediaPreferences? = nil) {
         guard workTask == nil, let plan else { return }
         cancellation.reset()
         runState = .running
@@ -236,7 +240,7 @@ final class SyncCoordinator: SyncProgressReporting {
         workTask = Task { [self, cancellation] in
             defer { self.workTask = nil; self.drainPending() }
             do {
-                let result = try await engine.run(plan: plan, cancellation: cancellation)
+                let result = try await engine.run(plan: plan, cancellation: cancellation, media: media)
                 self.lastRun = result
                 self.phase = .done
                 self.progressFraction = 1
@@ -317,7 +321,7 @@ final class SyncCoordinator: SyncProgressReporting {
                 self.currentPlan = SyncPlanSummary(plan)
                 self.seedPerCourse(from: plan)
                 self.phase = .fetchingMetadata
-                let result = try await engine.run(plan: plan, cancellation: cancellation)
+                let result = try await engine.run(plan: plan, cancellation: cancellation, media: nil)
                 self.lastRun = result
                 self.phase = .done
                 self.progressFraction = 1

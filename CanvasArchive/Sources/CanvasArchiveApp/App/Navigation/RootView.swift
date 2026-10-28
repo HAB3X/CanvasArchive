@@ -259,6 +259,10 @@ struct SyncSheet: View {
     @State private var didSeedSelection = false
     /// Feature 5 — expansion state of the post-sync "What changed" breakdown.
     @State private var whatChangedExpanded = true
+    /// Video settings for this download, seeded from the archive's defaults.
+    @State private var videoHeight = MediaPreferences.default.maxVideoHeight
+    @State private var compressVideos = MediaPreferences.default.compressVideos
+    @State private var didSeedVideoSettings = false
 
     private var coord: SyncCoordinator? { env.sync }
 
@@ -390,6 +394,20 @@ struct SyncSheet: View {
                 LabeledContent("Assets", value: "\(plan.assetCount)")
                 LabeledContent("Estimated download", value: Format.bytes(plan.estimatedBytes))
             }
+            Section {
+                Picker("Video quality", selection: $videoHeight) {
+                    ForEach(VideoQuality.choices, id: \.height) { q in
+                        Text(q.label).tag(q.height)
+                    }
+                }
+                Toggle("Compress videos after download", isOn: $compressVideos)
+            } header: {
+                Text("Videos")
+            } footer: {
+                Text("Lecture videos are saved at the closest quality at or below your choice. "
+                     + "Compression re-encodes each one to HEVC and keeps it only if it is at least "
+                     + "15% smaller; your course files are never changed.")
+            }
             Section("Per course") {
                 ForEach(plan.lines) { line in
                     VStack(alignment: .leading, spacing: 2) {
@@ -400,16 +418,35 @@ struct SyncSheet: View {
                 }
             }
         }
+        .onAppear { seedVideoSettings() }
         .safeAreaInset(edge: .bottom) {
             HStack {
                 Button("Back") { coord.reset() }
                 Spacer()
-                Button("Start Sync") { coord.startSync() }
+                Button("Start Sync") { coord.startSync(media: saveVideoSettings()) }
                     .buttonStyle(.borderedProminent)
             }
             .padding()
             .background(.bar)
         }
+    }
+
+    /// This download's video settings, also saved as the archive's defaults so
+    /// one-click course syncs and the next download start from them.
+    private func saveVideoSettings() -> MediaPreferences? {
+        guard let archive = env.currentArchiveRecord() else { return nil }
+        var media = archive.mediaPreferences
+        media.maxVideoHeight = videoHeight
+        media.compressVideos = compressVideos
+        archive.mediaPreferences = media
+        return media
+    }
+
+    private func seedVideoSettings() {
+        guard !didSeedVideoSettings, let media = env.currentArchiveRecord()?.mediaPreferences else { return }
+        didSeedVideoSettings = true
+        videoHeight = media.maxVideoHeight
+        compressVideos = media.compressVideos
     }
 
     // 3. Running ------------------------------------------------------

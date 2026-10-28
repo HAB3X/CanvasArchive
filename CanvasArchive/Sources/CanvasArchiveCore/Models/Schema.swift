@@ -119,7 +119,8 @@ public enum StudioStrategy: String, Codable, Sendable, CaseIterable {
 public struct MediaPreferences: Codable, Sendable, Hashable {
     public var youtube: YouTubeStrategy
     public var externalTools: ExternalToolStrategy
-    public var maxVideoHeight: Int          // cap yt-dlp format selection, e.g. 720
+    /// Highest video quality to download (Studio rendition / yt-dlp format), e.g. 720.
+    public var maxVideoHeight: Int
     public var downloadCanvasMediaComments: Bool
     public var ytdlpHelperPath: String?     // resolved sandbox-safe path or nil
     public var keepSupersededRevisions: Bool
@@ -127,6 +128,9 @@ public struct MediaPreferences: Codable, Sendable, Hashable {
     public var images: ImageStrategy
     /// Canvas Studio video policy (default: download when the owner permits it).
     public var canvasStudio: StudioStrategy
+    /// Re-encode each downloaded lecture video to HEVC when that saves space
+    /// (`VideoCompressor`). Course files are never touched.
+    public var compressVideos: Bool
 
     public init(youtube: YouTubeStrategy,
                 externalTools: ExternalToolStrategy,
@@ -135,7 +139,8 @@ public struct MediaPreferences: Codable, Sendable, Hashable {
                 ytdlpHelperPath: String?,
                 keepSupersededRevisions: Bool,
                 images: ImageStrategy = .localizeAll,
-                canvasStudio: StudioStrategy = .downloadWhenPermitted) {
+                canvasStudio: StudioStrategy = .downloadWhenPermitted,
+                compressVideos: Bool = true) {
         self.youtube = youtube
         self.externalTools = externalTools
         self.maxVideoHeight = maxVideoHeight
@@ -144,6 +149,7 @@ public struct MediaPreferences: Codable, Sendable, Hashable {
         self.keepSupersededRevisions = keepSupersededRevisions
         self.images = images
         self.canvasStudio = canvasStudio
+        self.compressVideos = compressVideos
     }
 
     public static let `default` = MediaPreferences(
@@ -154,7 +160,8 @@ public struct MediaPreferences: Codable, Sendable, Hashable {
         ytdlpHelperPath: nil,
         keepSupersededRevisions: true,
         images: .localizeAll,
-        canvasStudio: .downloadWhenPermitted
+        canvasStudio: .downloadWhenPermitted,
+        compressVideos: true
     )
 
     // Tolerant decode: archives written before `images` / `canvasStudio`
@@ -162,7 +169,7 @@ public struct MediaPreferences: Codable, Sendable, Hashable {
     // struct to `.default`, dropping the user's yt-dlp path and toggles).
     private enum CodingKeys: String, CodingKey {
         case youtube, externalTools, maxVideoHeight, downloadCanvasMediaComments
-        case ytdlpHelperPath, keepSupersededRevisions, images, canvasStudio
+        case ytdlpHelperPath, keepSupersededRevisions, images, canvasStudio, compressVideos
     }
 
     public init(from decoder: Decoder) throws {
@@ -176,5 +183,6 @@ public struct MediaPreferences: Codable, Sendable, Hashable {
         keepSupersededRevisions = try c.decodeIfPresent(Bool.self, forKey: .keepSupersededRevisions) ?? d.keepSupersededRevisions
         images = try c.decodeIfPresent(ImageStrategy.self, forKey: .images) ?? d.images
         canvasStudio = try c.decodeIfPresent(StudioStrategy.self, forKey: .canvasStudio) ?? d.canvasStudio
+        compressVideos = try c.decodeIfPresent(Bool.self, forKey: .compressVideos) ?? d.compressVideos
     }
 }

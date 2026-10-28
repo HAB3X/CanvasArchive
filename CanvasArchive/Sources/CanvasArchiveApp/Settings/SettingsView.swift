@@ -343,12 +343,22 @@ private struct SettingsForm: View {
 
 // MARK: - Reusable media controls
 
+/// The video qualities offered when downloading. Studio keeps 360p–1080p
+/// renditions; sizes are from a measured Griffith lecture (2026-10-28).
+enum VideoQuality {
+    struct Choice { let height: Int; let label: String }
+    static let choices: [Choice] = [
+        Choice(height: 1080, label: "1080p — sharpest (about 2.7× the size of 720p)"),
+        Choice(height: 720, label: "720p — recommended"),
+        Choice(height: 480, label: "480p — about 40% smaller; small slide text may blur"),
+        Choice(height: 360, label: "360p — smallest"),
+    ]
+}
+
 /// Bound editor for a `MediaPreferences` value. Used by Settings (archive
 /// default) and `CourseMediaOverrideView` (per-course override).
 struct MediaPreferencesControls: View {
     @Binding var prefs: MediaPreferences
-
-    private let heights = [360, 480, 720, 1080, 1440, 2160]
 
     var body: some View {
         Picker("YouTube video", selection: $prefs.youtube) {
@@ -356,10 +366,11 @@ struct MediaPreferencesControls: View {
             Text("Download & localize").tag(YouTubeStrategy.downloadAndLocalize)
         }
 
-        Picker("Max video height", selection: $prefs.maxVideoHeight) {
-            ForEach(heights, id: \.self) { h in Text("\(h)p").tag(h) }
+        // Applies to Canvas Studio as well as YouTube, so it is never disabled.
+        Picker("Video quality", selection: $prefs.maxVideoHeight) {
+            ForEach(VideoQuality.choices, id: \.height) { q in Text(q.label).tag(q.height) }
         }
-        .disabled(prefs.youtube == .embedLinkOnly)
+        Toggle("Compress videos after download", isOn: $prefs.compressVideos)
 
         Toggle("Download Canvas media comments", isOn: $prefs.downloadCanvasMediaComments)
 
