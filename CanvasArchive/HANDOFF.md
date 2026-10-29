@@ -155,14 +155,24 @@ and prints statuses and field names only, never tokens or signatures.
   doesn't end in `localizerKey(media)` (media settings that change HTML + the
   revision). The rule order in `decide` itself is unchanged on purpose: bodies
   whose hash churns between fetches would otherwise re-localize every sync.
+- **Done later 2026-10-29:** YouTube works (yt-dlp 2026.10.26 + deno via
+  Homebrew; the app had been passing the non-existent `--no-progress-template`
+  and never drained yt-dlp's output). Pages whose video failed carry
+  `retryMarker` in their hash and are redone next sync; revision `:r4`.
+  Refused (403) / deleted (404) linked files are `unavailable`, not failures,
+  and aren't re-queued; a redone page no longer re-downloads unchanged linked
+  files. Captions show in the standalone video player (overlay drawn from the
+  `.vtt`, AVPlayer can't load side-car WebVTT) — built, not seen on screen: the
+  app didn't answer accessibility calls. The Python port signs in with
+  cookies (`login --cookies`); not yet run live.
 - **Still open:**
-  - YouTube needs a current yt-dlp plus a JS runtime (`deno`): the owner's
-    pip yt-dlp 2026.03.17 got HTTP 403 from YouTube on 2026-10-29.
   - Griffith Course Profiles: the profile site showed only a "Site under
     maintenance" security notice on 2026-10-29. No current course has a `cp`
     id in its section `integration_id`; one 2023 announcement links a profile.
-  - Linked files the student can't open (403) or that were deleted (404) count
-    as sync failures and repeat every sync (42 in Corporate Finance 25168).
+  - Group-space files re-download every sync (~1 MB in Corporate Finance):
+    they have no file-listing verdict to say they're unchanged.
+  - Links in pages to unavailable files still point at a file that was never
+    saved.
   - `griffith.instructure.com` links are not treated as the same Canvas (none
     occur in the owner's courses, 2026-10-28).
 - **Discussion reply math** is not rendered natively. 0 of 469 saved replies
