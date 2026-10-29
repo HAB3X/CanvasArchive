@@ -263,6 +263,7 @@ public actor IncrementalSyncEngine {
         var itemsDiscovered = 0
         var itemsUpdated = 0
         var coursesApplied = 0
+        var coursesRefusedSignIn = 0
         let courseCount = max(1, courseIDs.count)
 
         do {
@@ -277,18 +278,22 @@ public actor IncrementalSyncEngine {
                 while let result = try await group.next() {
                     inFlight -= 1
 
-                    // Apply + commit this course now.
-                    let prior = priors[result.courseCanvasID] ?? CoursePriorState(courseCanvasID: result.courseCanvasID)
-                    let applied = applyCourseResult(result, into: archive, prior: prior, ledger: ledger)
-                    orphanDocIDs.append(contentsOf: applied.orphanedIndexIDs)
-                    allIndexDocs.append(contentsOf: applied.indexDocs)
-                    totalBytes += applied.bytesDownloaded
-                    itemsDiscovered += applied.itemsDiscovered
-                    itemsUpdated += applied.itemsUpdated
+                    // Apply + commit this course now — unless Canvas didn't return it.
                     coursesApplied += 1
-                    do { try saveContext("apply course \(result.courseCanvasID)") }
-                    catch { await ledger.record(kind: "persist", canvasKey: String(result.courseCanvasID),
-                                                phase: .fetchingMetadata, error: error) }
+                    if result.skipped {
+                        if result.signInRefused { coursesRefusedSignIn += 1 }
+                    } else {
+                        let prior = priors[result.courseCanvasID] ?? CoursePriorState(courseCanvasID: result.courseCanvasID)
+                        let applied = applyCourseResult(result, into: archive, prior: prior, ledger: ledger)
+                        orphanDocIDs.append(contentsOf: applied.orphanedIndexIDs)
+                        allIndexDocs.append(contentsOf: applied.indexDocs)
+                        totalBytes += applied.bytesDownloaded
+                        itemsDiscovered += applied.itemsDiscovered
+                        itemsUpdated += applied.itemsUpdated
+                        do { try saveContext("apply course \(result.courseCanvasID)") }
+                        catch { await ledger.record(kind: "persist", canvasKey: String(result.courseCanvasID),
+                                                    phase: .fetchingMetadata, error: error) }
+                    }
                     await report(.fetchingMetadata, courseID: result.courseCanvasID,
                                  completed: coursesApplied, total: courseCount,
                                  detail: "\(coursesApplied)/\(courseCount) courses saved")
@@ -364,6 +369,7 @@ public actor IncrementalSyncEngine {
         if let threshold = options.failFastThreshold, failures.count > threshold, !cancelled {
             throw SyncError.partialFailure(entries: failures, summaryJSON: summaryJSON)
         }
+        if !courseIDs.isEmpty, coursesRefusedSignIn == courseIDs.count { throw SyncError.signInExpired }
         return summary
     }
 
@@ -651,6 +657,18 @@ struct CourseSyncResult: Sendable {
 
     /// Canvas keys actually seen this run, per kind — used to compute orphans.
     var seenKeys: [String: Set<String>]
+
+    /// Canvas did not return the course: apply nothing (no rename, no folder).
+    var skipped = false
+    var signInRefused = false
+
+    static func skipped(courseID: Int, signInRefused: Bool) -> CourseSyncResult {
+        CourseSyncResult(courseCanvasID: courseID, name: "", courseCode: "",
+                         tabs: [], modules: [], pages: [], assignments: [], assignmentGroups: [],
+                         announcements: [], discussions: [], folders: [], files: [],
+                         assetOutcomes: [], placeholders: [], bytesDownloaded: 0,
+                         perItemFailures: [], seenKeys: [:], skipped: true, signInRefused: signInRefused)
+    }
 }
 
 // =============================================================================
@@ -1101,6 +1119,11 @@ struct FileRaw: Sendable {
 }
 
 struct CourseGraph: Sendable {
+    /// False when Canvas did not return the course itself: nothing in the
+    /// graph can be trusted, and the course must be left as it is on disk.
+    var courseFetched = true
+    /// The course was refused because the sign-in is no longer accepted.
+    var signInRefused = false
     var courseID: Int
     var name: String
     var courseCode: String
@@ -1142,15 +1165,24 @@ extension IncrementalSyncEngine {
         var term: String?, defaultView: String?
         var startAt: Date?, endAt: Date?, courseUpdatedAt: Date?, syllabus: String?
         var imageDownloadURL: String?
-        if let (data, _) = await guarded("course", key, .fetchingMetadata, ledger, {
-            try await api.data(for: canvasReq("courses/\(courseID)", [
+        var courseFetched = false
+        var signInRefused = false
+        let courseResponse: (Data, HTTPURLResponse)?
+        do {
+            courseResponse = try await api.data(for: canvasReq("courses/\(courseID)", [
                 canvasQ("include[]", "syllabus_body"),
                 canvasQ("include[]", "term"),
                 canvasQ("include[]", "course_image")
             ]))
-        }), let dto = await guarded("course", key, .fetchingMetadata, ledger, {
+        } catch {
+            if case CanvasAPIError.notAuthenticated = error { signInRefused = true }
+            await ledger.record(kind: "course", canvasKey: key, phase: .fetchingMetadata, error: error)
+            courseResponse = nil
+        }
+        if let (data, _) = courseResponse, let dto = await guarded("course", key, .fetchingMetadata, ledger, {
             try makeDecoder().decode(CanvasDTO.Course.self, from: data)
         }) {
+            courseFetched = true
             name = dto.name ?? key
             code = dto.courseCode ?? key
             term = dto.term?.name
@@ -1514,6 +1546,7 @@ extension IncrementalSyncEngine {
         }
 
         return CourseGraph(
+            courseFetched: courseFetched, signInRefused: signInRefused,
             courseID: courseID, name: name, courseCode: code, term: term,
             defaultView: defaultView, startAt: startAt, endAt: endAt,
             courseUpdatedAt: courseUpdatedAt, syllabusBody: syllabus,
@@ -1807,6 +1840,9 @@ extension IncrementalSyncEngine {
         let graph = await fetchCourseGraph(courseID: courseID, withPageBodies: true,
                                            ledger: ledger, cancellation: cancellation)
 
+        guard graph.courseFetched else {
+            return .skipped(courseID: courseID, signInRefused: graph.signInRefused)
+        }
         let code = graph.courseCode.isEmpty ? "course-\(courseID)" : graph.courseCode
         let courseDir = layout.courseDirectory(courseCode: code, canvasID: courseID)
         let progress = CourseProgress(

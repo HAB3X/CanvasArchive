@@ -85,7 +85,9 @@ struct LocalHTMLView: View {
                     readerStyle: readerStyle,
                     findProxy: findProxy,
                     onOpenFile: { openedFile = OpenedFile(url: $0) })
-                .ignoresSafeArea(edges: .bottom)
+                // Respects the bottom safe area: the module pager's Previous/Next
+                // bar is a bottom inset, and a page laid out under it could
+                // never scroll its last part into view.
                 .sheet(item: $openedFile) { LocalFileViewer(url: $0.url) }
                 .overlay(alignment: .top) {
                     if showFind { findBar.padding(Spacing.s) }

@@ -58,6 +58,9 @@ public enum SyncError: Error, Sendable {
     /// A SwiftData `ModelContainer` / `ModelContext` operation failed in a way
     /// that leaves persistence unusable for the rest of the run.
     case containerError(String)
+    /// Canvas refused every course because the saved sign-in (token or
+    /// browser session) is no longer accepted. Nothing was changed.
+    case signInExpired
 }
 
 extension SyncError: CustomStringConvertible {
@@ -71,6 +74,8 @@ extension SyncError: CustomStringConvertible {
             return "archive storage unavailable at \(path)"
         case let .containerError(detail):
             return "SwiftData container error: \(detail)"
+        case .signInExpired:
+            return "Your Canvas sign-in has expired. Sign in again in Settings; nothing was changed."
         }
     }
 }
