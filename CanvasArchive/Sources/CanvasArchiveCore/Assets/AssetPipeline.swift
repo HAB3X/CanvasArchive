@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import os
 
 // =============================================================================
 // AssetPipeline.swift
@@ -201,9 +202,9 @@ public actor AssetPipeline: AssetPipelining {
                 }
                 switch saved {
                 case .success(let rel):
-                    let ref = prefixToCourseRoot + rel
-                    edits.append((m.range,
-                        "<video controls preload=\"metadata\" src=\"\(HTMLParsing.encodeAttribute(ref))\"></video>"))
+                    edits.append((m.range, Captions.videoElement(
+                        video: rel, captions: Captions.saved(forVideo: rel, courseDir: courseDir),
+                        prefix: prefixToCourseRoot)))
                     outcomes.append(.localizedVideo(relativePath: rel))
                 case .failure(let error):
                     let outcome = spliceCard(builder: cardBuilder, match: m, vendor: .generic,
@@ -307,6 +308,17 @@ public actor AssetPipeline: AssetPipelining {
         // The same video under another title (a page embed and a module item
         // name it differently) is the same file: reuse it.
         if let existing = Self.savedStudioVideo(mediaID: mediaID, courseDir: courseDir) {
+            // Saved before captions were kept: fetch just its captions, once.
+            let marker = courseDir.appendingPathComponent(Captions.checkedMarker(forVideo: existing))
+            if !FileManager.default.fileExists(atPath: marker.path) {
+                do {
+                    let video = try await CanvasStudioClient(api: api).video(courseID: courseID, launchURL: launchURL)
+                    await saveCaptions(video.captions, forVideo: existing, courseDir: courseDir)
+                } catch {
+                    // The video itself is saved; its captions are retried next sync.
+                    Self.log.error("captions for \(existing, privacy: .public) not fetched: \(String(describing: error), privacy: .public)")
+                }
+            }
             return .success(existing)
         }
         let rel = Self.studioVideoPath(mediaID: mediaID, title: title)
@@ -317,6 +329,7 @@ public actor AssetPipeline: AssetPipelining {
                 return .failure(.noDownloadableSource)
             }
             try await CanvasStudioClient.download(chosen.url, to: dest)
+            await saveCaptions(video.captions, forVideo: rel, courseDir: courseDir)
             return .success(rel)
         } catch let error as StudioError {
             return .failure(error)
@@ -324,6 +337,41 @@ public actor AssetPipeline: AssetPipelining {
             return .failure(.downloadFailed("\(error)"))
         }
     }
+
+    /// Write each caption track beside `video` as WebVTT, then the marker that
+    /// says they're done. A track that fails leaves no marker, so the next
+    /// sync tries again; the video is kept either way.
+    private func saveCaptions(_ captions: Result<[StudioCaption], StudioError>, forVideo video: String,
+                              courseDir: URL) async {
+        let tracks: [StudioCaption]
+        switch captions {
+        case .success(let list): tracks = list
+        case .failure(let error):
+            Self.log.error("caption list for \(video, privacy: .public) unavailable: \(error.message, privacy: .public)")
+            return
+        }
+        var complete = true
+        var written = Set<String>()
+        for track in tracks {
+            let rel = Captions.path(forVideo: video, language: track.language)
+            guard written.insert(rel).inserted else { continue } // one track per language
+            do {
+                let text = try await CanvasStudioClient.captionText(track.url)
+                try Data(Captions.webVTT(from: text, format: track.format).utf8)
+                    .write(to: courseDir.appendingPathComponent(rel), options: .atomic)
+            } catch {
+                complete = false
+                Self.log.error("caption \(rel, privacy: .public) not saved: \(String(describing: error), privacy: .public)")
+            }
+        }
+        if complete {
+            FileManager.default.createFile(
+                atPath: courseDir.appendingPathComponent(Captions.checkedMarker(forVideo: video)).path,
+                contents: Data())
+        }
+    }
+
+    private static let log = Logger(subsystem: "app.canvasarchive", category: "assets")
 
     /// `media/video/<title>-<id hash>.mp4`: readable, and unique per Studio media.
     static func studioVideoPath(mediaID: String, title: String?) -> String {

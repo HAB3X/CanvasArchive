@@ -17,8 +17,11 @@ import Foundation
 //   4. Studio  GET /api/lti/launch_params?lti_params=P → { session: { user: {id}, token } }
 //   5. Studio  GET /api/media_management/media/:mediaId/lti_perspective → { perspective_id }
 //   6. Studio  GET /api/media_management/perspectives/:pid
-//              → { perspective: { media: { title, sources: [{ definition, download_url,
+//              → { perspective: { media: { id, title, sources: [{ definition, download_url,
 //                  mime_type, metadata: { height } }] } } }
+//   7. Studio  GET /api/media_management/media/:media.id/caption_files
+//              → { caption_files: [{ url, srclang, label, subtitle_format, status }] }
+//              (verified 2026-10-29: `url` is Studio-relative and needs no credential)
 //
 // Steps 4–6 send `Authorization: Bearer user_id="…", token="…"` and
 // `X-Lti-Params: P`, exactly as Studio's own player does (its public JS bundle,
@@ -29,6 +32,19 @@ import Foundation
 public struct StudioVideo: Sendable, Equatable {
     public var title: String?
     public var sources: [StudioMediaSource]
+    /// The video's caption tracks, or why Studio wouldn't list them.
+    public var captions: Result<[StudioCaption], StudioError>
+}
+
+/// One caption track of a Studio video.
+public struct StudioCaption: Sendable, Equatable {
+    /// BCP 47 language code ("en").
+    public var language: String
+    /// Studio's name for the track ("English").
+    public var label: String
+    /// "srt" or "vtt".
+    public var format: String
+    public var url: URL
 }
 
 public enum StudioError: Error, Sendable, Equatable {
@@ -122,7 +138,45 @@ public struct CanvasStudioClient: Sendable {
         let media = (detail["perspective"] as? [String: Any])?["media"] as? [String: Any]
         let sources = StudioMediaSources.extract(perspectiveSources: media?["sources"])
         guard !sources.isEmpty else { throw StudioError.noDownloadableSource }
-        return StudioVideo(title: media?["title"] as? String, sources: sources)
+        let captions: Result<[StudioCaption], StudioError>
+        if let mediaID = media?["id"].map({ "\($0)" }) {
+            do {
+                let list = try await session.api.get("api/media_management/media/\(mediaID)/caption_files",
+                                                     step: "caption list", auth: session.auth)
+                captions = .success(Self.captions(in: list, origin: session.api.origin))
+            } catch let error as StudioError {
+                captions = .failure(error)
+            } catch {
+                captions = .failure(.downloadFailed("caption list: \(error.localizedDescription)"))
+            }
+        } else {
+            captions = .failure(.unexpectedResponse(step: "perspective media id"))
+        }
+        return StudioVideo(title: media?["title"] as? String, sources: sources, captions: captions)
+    }
+
+    /// The finished tracks in a `caption_files` answer, with absolute URLs.
+    static func captions(in list: [String: Any], origin: String) -> [StudioCaption] {
+        ((list["caption_files"] as? [[String: Any]]) ?? []).compactMap { file in
+            guard (file["status"] as? String).map({ $0 != "failed" && $0 != "processing" }) ?? true,
+                  file["is_empty"].map({ "\($0)" }) != "1",
+                  let path = file["url"] as? String,
+                  let url = URL(string: path.hasPrefix("http") ? path : origin + path) else { return nil }
+            let language = (file["srclang"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "und"
+            return StudioCaption(language: language,
+                                 label: (file["label"] as? String) ?? language,
+                                 format: ((file["subtitle_format"] as? String) ?? "srt").lowercased(),
+                                 url: url)
+        }
+    }
+
+    /// The text of a caption file. Like `download_url`, it needs no credential.
+    public static func captionText(_ url: URL) async throws -> String {
+        let (data, response) = try await URLSession(configuration: .ephemeral).data(from: url)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw StudioError.downloadFailed("captions: HTTP \((response as? HTTPURLResponse)?.statusCode ?? -1)")
+        }
+        return String(decoding: data, as: UTF8.self)
     }
 
     private struct StudioSession {

@@ -32,9 +32,11 @@ enum ModuleItemStub {
     ///     the same `files/<folder>/<name>` the file listing writes.
     ///   - localVideo: course-relative path of a saved Studio video this item
     ///     launches; the stub then plays it instead of linking out.
+    ///   - captions: that video's saved caption tracks.
     static func html(kind: String, title: String, contentID: Int?, pageSlug: String?,
                      externalURL: String?, fileIndex: [Int: FileNameHint],
                      localVideo: String? = nil,
+                     captions: [SavedCaption] = [],
                      planner: any PathPlanning = DefaultPathPlanner()) -> String {
         var target: String?
         switch kind {
@@ -60,10 +62,8 @@ enum ModuleItemStub {
         var head = ""
         let body: String
         if let localVideo {
-            let src = HTMLParsing.encodeAttribute(
-                "../../" + (localVideo.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? localVideo))
-            body = "<h1>\(t)</h1><video controls preload=\"metadata\" style=\"max-width:100%\" "
-                + "src=\"\(src)\"></video>"
+            body = "<h1>\(t)</h1>" + Captions.videoElement(video: localVideo, captions: captions,
+                                                          prefix: "../../", style: "max-width:100%")
         } else if let target {
             let encoded = target.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? target
             let href = HTMLParsing.encodeAttribute(encoded)

@@ -71,7 +71,16 @@ struct CanvasStudioClientTests {
             case ("GET", _, "/api/media_management/media/m-1/lti_perspective"):
                 return reply(200, #"{"perspective_id":"p-9"}"#)
             case ("GET", _, "/api/media_management/perspectives/p-9"):
-                return reply(200, #"{"perspective":{"media":{"title":"Week 1","sources":\#(sources)}}}"#)
+                return reply(200, #"{"perspective":{"media":{"id":"24616","title":"Week 1","sources":\#(sources)}}}"#)
+            case ("GET", _, "/api/media_management/media/24616/caption_files"):
+                // Shape seen live on griffith-prod.instructuremedia.com (2026-10-29).
+                return reply(200, #"""
+                {"caption_files":[
+                 {"id":"5134","url":"/api/media_management/caption_files/g-24616","srclang":"en","label":"English",
+                  "kind":"captions","subtitle_format":"srt","status":"generated","is_empty":"0"},
+                 {"id":"5135","url":"/api/media_management/caption_files/g-2","srclang":"fr","label":"French",
+                  "kind":"captions","subtitle_format":"srt","status":"processing","is_empty":"0"}]}
+                """#)
             default:
                 return reply(404, "")
             }
@@ -93,6 +102,10 @@ struct CanvasStudioClientTests {
         #expect(video.title == "Week 1")
         #expect(video.sources.map(\.height) == [1080, 720, 480])   // audio-only skipped
         #expect(StudioMediaSources.choose(from: video.sources, maxHeight: 720)?.url.lastPathComponent == "m.mp4")
+        // Finished caption tracks only, with Studio-relative URLs made absolute.
+        #expect(try video.captions.get() == [StudioCaption(
+            language: "en", label: "English", format: "srt",
+            url: URL(string: "https://studio.example.com/api/media_management/caption_files/g-24616")!)])
 
         let requests = await log.requests
         // The LTI form is posted with every field, reserved characters escaped.
@@ -138,6 +151,44 @@ struct CanvasStudioClientTests {
         #expect(html.contains(#"<video controls"#))
         #expect(html.contains(#"src="../../media/video/Week%201-abc.mp4""#))
         #expect(!html.contains("Open in browser"))
+    }
+
+    @Test("A page saved by an older localizer is rewritten even when Canvas reports no change")
+    func olderLocalizerRewrites() {
+        let current = "abc" + IncrementalSyncEngine.localizerRevision
+        #expect(IncrementalSyncEngine.savedByCurrentLocalizer(current))
+        #expect(!IncrementalSyncEngine.savedByCurrentLocalizer("abc:r2"))
+        #expect(!IncrementalSyncEngine.savedByCurrentLocalizer("abc"))
+        #expect(!IncrementalSyncEngine.savedByCurrentLocalizer(nil))
+    }
+
+    @Test("A saved video plays with its caption tracks, and its transcript sits beneath it")
+    func captionedVideo() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("captions-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent("media/video"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let video = "media/video/Week 1-abc.mp4"
+        let srt = "1\r\n00:00:01,000 --> 00:00:03,500\r\nWelcome to <i>week one</i>.\r\n\r\n2\r\n00:00:04,000 --> 00:00:06,000\r\nToday: regression & dummies.\r\n"
+        let vtt = Captions.webVTT(from: srt, format: "srt")
+        #expect(vtt.hasPrefix("WEBVTT\n\n"))
+        #expect(vtt.contains("00:00:01.000 --> 00:00:03.500"))
+        let captionPath = Captions.path(forVideo: video, language: "en")
+        #expect(captionPath == "media/video/Week 1-abc.en.vtt")
+        try Data(vtt.utf8).write(to: dir.appendingPathComponent(captionPath))
+        // The video's marker and other videos' tracks aren't mistaken for its captions.
+        try Data().write(to: dir.appendingPathComponent(Captions.checkedMarker(forVideo: video)))
+        try Data("WEBVTT\n".utf8).write(to: dir.appendingPathComponent("media/video/Week 10-xyz.en.vtt"))
+
+        let saved = Captions.saved(forVideo: video, courseDir: dir)
+        #expect(saved.map(\.path) == [captionPath])
+        #expect(saved.first?.label == "English")
+        #expect(saved.first?.transcript == "Welcome to week one. Today: regression & dummies.")
+
+        let html = ModuleItemStub.html(kind: "ExternalTool", title: "Week 1", contentID: nil, pageSlug: nil,
+                                       externalURL: "https://lms.example.edu/x", fileIndex: [:],
+                                       localVideo: video, captions: saved)
+        #expect(html.contains(#"<track kind="captions" src="../../media/video/Week%201-abc.en.vtt" srclang="en" label="English" default>"#))
+        #expect(html.contains("Today: regression &amp; dummies."))
     }
 
     @Test("A Studio video's file name is stable per media id")

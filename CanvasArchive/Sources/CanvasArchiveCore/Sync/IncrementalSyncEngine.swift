@@ -1834,7 +1834,10 @@ extension IncrementalSyncEngine {
         let fileURL = htmlDir.appendingPathComponent("\(FileNaming.safeStem(stem)).html")
         let onDisk = FileManager.default.fileExists(atPath: (layout.root.appendingPathComponent(prior?.localPath ?? "___none___")).path)
 
+        // `decide` trusts an unchanged Canvas `updated_at` over a differing hash,
+        // so a page saved by an older localizer is rewritten here explicitly.
         if (verdict.action == .unchanged || verdict.action == .relock),
+           Self.savedByCurrentLocalizer(prior?.contentHash),
            let lp = prior?.localPath, onDisk {
             return (draft(hash: hash, localPath: lp, wrote: false,
                           plain: HTMLStripper.plainText(from: body)), [], [])
@@ -2164,7 +2167,8 @@ extension IncrementalSyncEngine {
                 try? Data(ModuleItemStub.html(kind: it.kindRaw, title: it.title,
                                               contentID: it.contentID, pageSlug: it.pageURLSlug,
                                               externalURL: it.externalURL,
-                                              fileIndex: fileIndex, localVideo: localVideo).utf8)
+                                              fileIndex: fileIndex, localVideo: localVideo,
+                                              captions: localVideo.map { Captions.saved(forVideo: $0, courseDir: courseDir) } ?? []).utf8)
                     .write(to: stub, options: .atomic)
                 let isExternal = it.kindRaw == "ExternalTool" || it.kindRaw == "ExternalUrl"
                 if localVideo == nil, isExternal, let url = it.externalURL, !url.isEmpty {
@@ -2425,7 +2429,13 @@ extension IncrementalSyncEngine {
     /// Bump when a change to the asset pipeline or link resolver should
     /// re-localize every page once. 2 (2026-10-28): Studio/uploaded videos,
     /// real file names, attachments, module pages, offline link cards.
-    nonisolated static let localizerRevision = ":r2"
+    /// 3 (2026-10-29): caption tracks and transcripts under Studio videos.
+    nonisolated static let localizerRevision = ":r3"
+
+    /// Whether a stored page hash was made by this localizer revision.
+    nonisolated static func savedByCurrentLocalizer(_ storedHash: String?) -> Bool {
+        storedHash?.hasSuffix(localizerRevision) ?? false
+    }
 
     /// Lecture videos downloaded at once during a sync's prefetch.
     nonisolated static let parallelVideoDownloads = 3
