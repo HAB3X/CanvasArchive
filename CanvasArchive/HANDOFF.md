@@ -136,14 +136,38 @@ and prints statuses and field names only, never tokens or signatures.
   (`RateLimitSnapshot.requestsSent`), hidden Pages/Files lists no longer
   counted as failures (`guardedList`), and `localizerRevision` so pipeline
   fixes re-localize old archives once.
-- **Still open:** Griffith Course Profiles (`courseprofile.secure.griffith.edu.au`,
-  id in each section's `integration_id` JSON — needs a live test of whether
-  it accepts the student's session); the `windows/` Python port still uses the
-  old Studio code; `griffith.instructure.com` links are not treated as the same
-  Canvas (none occur in the owner's courses, 2026-10-28).
-- **Discussion reply math** is not rendered natively (reply images now are,
-  read from the topic's localized document by `data-entry-id`; math would need a
-  web view per entry).
+- **Done 2026-10-29:** calendar events (`calendar/events.html`), group spaces
+  (`groups/<id>.html`, files under `files/groups/<group>/`), the Inbox
+  (`inbox/index.html` at the archive root), Organisations listed apart from
+  courses (`CourseKind`), generated banners for courses without an image,
+  Studio captions (`media/:id/caption_files` → `<video stem>.<lang>.vtt`,
+  WebVTT converted from SubRip, a hidden `.<video>.captions` marker once
+  fetched; players carry `<track>`s and a transcript; WebKit verified to load
+  the track from `file://` in the viewer's configuration), YouTube via an
+  installed yt-dlp (auto-detected; PATH gets Homebrew for ffmpeg; per-download
+  toggle; saved files reused), and the `windows/` port's Studio code moved to
+  the LTI route (`studio_client.py`, same file names as the Swift app; tested
+  against a fake Studio only — the port takes an API token and the owner only
+  has a browser cookie, so it was not run live).
+- **Page re-localization:** `SyncDiff.decide` lets an unchanged Canvas
+  `updated_at` win over a differing hash, so revision bumps never reached pages
+  Canvas hadn't edited. The engine now rewrites a page whose stored hash
+  doesn't end in `localizerKey(media)` (media settings that change HTML + the
+  revision). The rule order in `decide` itself is unchanged on purpose: bodies
+  whose hash churns between fetches would otherwise re-localize every sync.
+- **Still open:**
+  - YouTube needs a current yt-dlp plus a JS runtime (`deno`): the owner's
+    pip yt-dlp 2026.03.17 got HTTP 403 from YouTube on 2026-10-29.
+  - Griffith Course Profiles: the profile site showed only a "Site under
+    maintenance" security notice on 2026-10-29. No current course has a `cp`
+    id in its section `integration_id`; one 2023 announcement links a profile.
+  - Linked files the student can't open (403) or that were deleted (404) count
+    as sync failures and repeat every sync (42 in Corporate Finance 25168).
+  - `griffith.instructure.com` links are not treated as the same Canvas (none
+    occur in the owner's courses, 2026-10-28).
+- **Discussion reply math** is not rendered natively. 0 of 469 saved replies
+  contained math on 2026-10-29, and the topic's own page (KaTeX) already
+  shows every reply, so this was left alone.
 - **Xcode shell — deliberately not done.** `Canva Copy.xcodeproj` is a Safari
   Web Extension template, unrelated to this app. An Xcode app target cannot
   depend on `CanvasArchiveApp` because it is an `executableTarget`; it would
