@@ -235,6 +235,9 @@ public struct CanvasCourseDTO: Decodable, Sendable {
     public var imageDownloadURL: String?
     public var hideFinalGrades: Bool?
     public var timeZone: String?
+    /// The sub-account the course sits in (`include[]=account`).
+    public var account: Account?
+    public struct Account: Decodable, Sendable { public var name: String? }
 
     private enum CodingKeys: String, CodingKey {
         case id, name, term
@@ -250,6 +253,7 @@ public struct CanvasCourseDTO: Decodable, Sendable {
         case imageDownloadURL = "image_download_url"
         case hideFinalGrades = "hide_final_grades"
         case timeZone = "time_zone"
+        case account
     }
 }
 

@@ -55,6 +55,7 @@ struct DiscoveredCourse: Sendable, Identifiable, Hashable {
     var term: String?
     /// `true` when a `Course` row already exists locally for this id.
     var isTracked: Bool = false
+    var isOrganisation: Bool = false
 }
 
 /// Opaque-ish plan handed straight back to `run`. Also surfaced to the UI as a

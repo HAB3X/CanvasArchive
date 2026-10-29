@@ -67,6 +67,7 @@ public struct CanvasRequest: Sendable {
             .init(name: "include[]", value: "term"),
             .init(name: "include[]", value: "course_image"),
             .init(name: "include[]", value: "public_description"),
+            .init(name: "include[]", value: "account"),
             .init(name: "state[]", value: "available"),
             .init(name: "state[]", value: "completed"),
             .init(name: "per_page", value: "100")

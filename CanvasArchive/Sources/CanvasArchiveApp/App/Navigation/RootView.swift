@@ -120,7 +120,10 @@ struct LoadedRootView: View {
                 Label("Stats", systemImage: "chart.bar.xaxis").tag(RootNav.stats)
 
                 Section("Courses") {
-                    CourseSidebarList()
+                    CourseSidebarList(organisations: false)
+                }
+                Section("Organisations") {
+                    CourseSidebarList(organisations: true)
                 }
             }
             .safeAreaInset(edge: .bottom) { VideoCompressionStatus(service: env.compression) }
@@ -232,7 +235,9 @@ struct LoadedRootView: View {
 
 /// Split out so the `@Query` re-runs independently of the shell's state.
 private struct CourseSidebarList: View {
-    @Query(sort: \Course.name) private var courses: [Course]
+    let organisations: Bool
+    @Query(sort: \Course.name) private var allCourses: [Course]
+    private var courses: [Course] { allCourses.filter { $0.isOrganisation == organisations } }
 
     var body: some View {
         ForEach(courses) { course in
@@ -241,7 +246,7 @@ private struct CourseSidebarList: View {
                 .truncationMode(.tail)
                 .tag(RootNav.course(course.persistentModelID))
         }
-        if courses.isEmpty {
+        if courses.isEmpty, !organisations {
             Text("No courses yet — run a sync")
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -333,14 +338,7 @@ struct SyncSheet: View {
             }
             List {
                 Section {
-                    ForEach(mergedCourses, id: \.canvasID) { row in
-                        Toggle(isOn: binding(for: row.canvasID)) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(row.name)
-                                Text(row.subtitle).font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
+                    ForEach(mergedCourses.filter { !$0.isOrganisation }, id: \.canvasID) { courseToggle($0) }
                 } header: {
                     HStack {
                         Text("Courses")
@@ -348,6 +346,12 @@ struct SyncSheet: View {
                         Button("Refresh from Canvas") { coord.loadCourses() }
                             .buttonStyle(.borderless)
                             .disabled(!env.isAuthenticated || coord.runState == .loadingCourses)
+                    }
+                }
+                let organisations = mergedCourses.filter(\.isOrganisation)
+                if !organisations.isEmpty {
+                    Section("Organisations") {
+                        ForEach(organisations, id: \.canvasID) { courseToggle($0) }
                     }
                 }
                 if coord.runState == .loadingCourses {
@@ -367,17 +371,19 @@ struct SyncSheet: View {
                         .buttonStyle(.borderedProminent)
                         .disabled(selected.isEmpty)
                 }
+                // Organisations (student hubs, tutorials) are left out; tick them to include.
+                let courses = mergedCourses.filter { !$0.isOrganisation }
                 Button {
-                    let all = mergedCourses.map(\.canvasID)
+                    let all = courses.map(\.canvasID)
                     selected = Set(all)
                     coord.syncAll(courseCanvasIDs: all)
                     NotificationCenter.default.post(name: .requestDownloadQueue, object: nil)
                 } label: {
-                    Label("Queue All Courses (\(mergedCourses.count))", systemImage: "arrow.down.circle.fill")
+                    Label("Queue All Courses (\(courses.count))", systemImage: "arrow.down.circle.fill")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(mergedCourses.isEmpty || !env.isAuthenticated)
+                .disabled(courses.isEmpty || !env.isAuthenticated)
             }
             .padding()
             .background(.bar)
@@ -571,6 +577,16 @@ struct SyncSheet: View {
         var canvasID: Int
         var name: String
         var subtitle: String
+        var isOrganisation: Bool
+    }
+
+    private func courseToggle(_ row: CourseRow) -> some View {
+        Toggle(isOn: binding(for: row.canvasID)) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(row.name)
+                Text(row.subtitle).font(.caption).foregroundStyle(.secondary)
+            }
+        }
     }
 
     /// Union of already-tracked courses and anything discovery returned.
@@ -578,12 +594,14 @@ struct SyncSheet: View {
         var rows: [Int: CourseRow] = [:]
         for c in trackedCourses {
             rows[c.canvasID] = CourseRow(canvasID: c.canvasID, name: c.name,
-                                        subtitle: [c.courseCode, c.term ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
+                                        subtitle: [c.courseCode, c.term ?? ""].filter { !$0.isEmpty }.joined(separator: " · "),
+                                        isOrganisation: c.isOrganisation)
         }
         for d in coord?.discoveredCourses ?? [] {
             rows[d.canvasID] = CourseRow(canvasID: d.canvasID, name: d.name,
                                         subtitle: [d.courseCode, d.term ?? "", d.isTracked ? "" : "new"]
-                                            .filter { !$0.isEmpty }.joined(separator: " · "))
+                                            .filter { !$0.isEmpty }.joined(separator: " · "),
+                                        isOrganisation: d.isOrganisation)
         }
         return rows.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }

@@ -630,6 +630,7 @@ struct PlaceholderDraft: Sendable {
 /// Whole-course output of one TaskGroup child.
 struct CourseSyncResult: Sendable {
     var courseCanvasID: Int
+    var accountName: String? = nil
     var name: String
     var courseCode: String
     var term: String?
@@ -1127,6 +1128,7 @@ struct CourseGraph: Sendable {
     var courseFetched = true
     /// The course was refused because the sign-in is no longer accepted.
     var signInRefused = false
+    var accountName: String?
     var courseID: Int
     var name: String
     var courseCode: String
@@ -1170,12 +1172,14 @@ extension IncrementalSyncEngine {
         var imageDownloadURL: String?
         var courseFetched = false
         var signInRefused = false
+        var accountName: String?
         let courseResponse: (Data, HTTPURLResponse)?
         do {
             courseResponse = try await api.data(for: canvasReq("courses/\(courseID)", [
                 canvasQ("include[]", "syllabus_body"),
                 canvasQ("include[]", "term"),
-                canvasQ("include[]", "course_image")
+                canvasQ("include[]", "course_image"),
+                canvasQ("include[]", "account")
             ]))
         } catch {
             if case CanvasAPIError.notAuthenticated = error { signInRefused = true }
@@ -1186,6 +1190,7 @@ extension IncrementalSyncEngine {
             try makeDecoder().decode(CanvasDTO.Course.self, from: data)
         }) {
             courseFetched = true
+            accountName = dto.account?.name
             name = dto.name ?? key
             code = dto.courseCode ?? key
             term = dto.term?.name
@@ -1549,7 +1554,7 @@ extension IncrementalSyncEngine {
         }
 
         return CourseGraph(
-            courseFetched: courseFetched, signInRefused: signInRefused,
+            courseFetched: courseFetched, signInRefused: signInRefused, accountName: accountName,
             courseID: courseID, name: name, courseCode: code, term: term,
             defaultView: defaultView, startAt: startAt, endAt: endAt,
             courseUpdatedAt: courseUpdatedAt, syllabusBody: syllabus,
@@ -2244,7 +2249,7 @@ extension IncrementalSyncEngine {
         if !batchFailures.isEmpty { await ledger.record(contentsOf: batchFailures) }
 
         return CourseSyncResult(
-            courseCanvasID: courseID, name: graph.name, courseCode: code, term: graph.term,
+            courseCanvasID: courseID, accountName: graph.accountName, name: graph.name, courseCode: code, term: graph.term,
             defaultView: graph.defaultView, startAt: graph.startAt, endAt: graph.endAt,
             courseUpdatedAt: graph.courseUpdatedAt, courseContentHash: courseContentHash,
             bannerRelativePath: bannerRelativePath,
@@ -2477,6 +2482,7 @@ extension IncrementalSyncEngine {
             course = c
         }
         course.name = r.name
+        course.accountName = r.accountName
         course.courseCode = r.courseCode
         course.term = r.term
         course.defaultView = r.defaultView

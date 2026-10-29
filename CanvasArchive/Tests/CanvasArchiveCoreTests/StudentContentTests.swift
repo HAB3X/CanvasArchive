@@ -130,3 +130,16 @@ struct StudentContentTests {
         #expect(AssetPipeline.savedStudioVideo(mediaID: "m-2", courseDir: dir) == nil)
     }
 }
+
+@Suite("Organisations")
+struct CourseKindTests {
+    @Test("Organisations are told apart by sub-account or ORG_ code (Griffith's real values)")
+    func classify() {
+        #expect(CourseKind.isOrganisation(accountName: "Organisations", courseCode: "Respect at Griffith"))
+        #expect(CourseKind.isOrganisation(accountName: "GBS Student Hub Organisations", courseCode: "ORG_GBS_StudentHub"))
+        #expect(CourseKind.isOrganisation(accountName: "Accessibility", courseCode: "ORG_ORG_ACCESSPLUS"))
+        #expect(!CourseKind.isOrganisation(accountName: "Griffith Business School",
+                                           courseCode: "Engaging Australia and the Asia-Pacific (1005GBS_3235/GBS105_2234)"))
+        #expect(!CourseKind.isOrganisation(accountName: nil, courseCode: "Econometric Analysis (2315AFE_3255)"))
+    }
+}

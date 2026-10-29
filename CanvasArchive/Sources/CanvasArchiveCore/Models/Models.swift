@@ -65,6 +65,8 @@ public final class Course {
     public var syllabusBodyHTML: String?          // from include[]=syllabus_body
     public var syllabusBodyLocalPath: String?     // rewritten, archive-relative
     public var bannerImageLocalPath: String?      // downloaded course card image, archive-relative
+    /// Name of the Canvas sub-account the course sits in (see `CourseKind`).
+    public var accountName: String?
     public var defaultView: String?               // "modules" | "syllabus" | "wiki" ...
     public var startAt: Date?
     public var endAt: Date?

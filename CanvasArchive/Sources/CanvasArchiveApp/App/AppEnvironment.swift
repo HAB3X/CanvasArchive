@@ -639,7 +639,9 @@ actor CoreSyncEngineAdapter: SyncEngineProviding {
             DiscoveredCourse(canvasID: dto.id.int,
                              name: dto.name ?? "Untitled Course",
                              courseCode: dto.courseCode ?? "",
-                             term: dto.term?.name)
+                             term: dto.term?.name,
+                             isOrganisation: CourseKind.isOrganisation(accountName: dto.account?.name,
+                                                                       courseCode: dto.courseCode ?? ""))
         }
     }
 
