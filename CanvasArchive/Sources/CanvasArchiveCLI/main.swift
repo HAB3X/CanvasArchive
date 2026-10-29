@@ -9,7 +9,7 @@ import SwiftData
 //   canvasarchive-cli logout
 //   canvasarchive-cli courses
 //   canvasarchive-cli sync --archive <dir> [--course <id> ...] [--dry-run]
-//                          [--video-height 1080|720|480|360] [--no-compress]
+//                          [--video-height 1080|720|480|360] [--no-compress] [--youtube]
 //   canvasarchive-cli compress-videos --archive <dir>
 //   canvasarchive-cli studio-download <Studio player link> --course <id> [--out <dir>]
 //   canvasarchive-cli studio-launch-probe <course id> <studio launch url>
@@ -225,15 +225,14 @@ case "sync":
         var media = MediaPreferences.default
         if let h = option("--video-height").flatMap(Int.init) { media.maxVideoHeight = h }
         if args.contains("--no-compress") { media.compressVideos = false }
-        var ytdlp = media
-        ytdlp.ytdlpHelperPath = ProcessInfo.processInfo.environment["YTDLP_PATH"]
-        let localizer: any VideoLocalizing = ytdlp.ytdlpHelperPath.map {
-            YTDLPVideoLocalizer(helperPath: $0)
-        } ?? DisabledVideoLocalizer()
+        if args.contains("--youtube") { media.youtube = .downloadAndLocalize }
+        let localizer: any VideoLocalizing = (ProcessInfo.processInfo.environment["YTDLP_PATH"]
+            ?? YTDLPVideoLocalizer.installedHelper()).map { YTDLPVideoLocalizer(helperPath: $0) }
+            ?? DisabledVideoLocalizer()
         let pipeline = AssetPipeline(api: api, layout: layout, videoLocalizer: localizer)
         let engine = IncrementalSyncEngine(api: api, pipeline: pipeline, layout: layout,
                                            index: index, container: container,
-                                           progress: StderrReporter(), media: ytdlp)
+                                           progress: StderrReporter(), media: media)
 
         var ids = options("--course").compactMap(Int.init)
         if ids.isEmpty { ids = try await engine.discoverCourses().compactMap { $0.id.int } }

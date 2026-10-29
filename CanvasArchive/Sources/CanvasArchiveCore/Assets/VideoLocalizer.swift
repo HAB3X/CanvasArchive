@@ -81,6 +81,18 @@ public struct YTDLPVideoLocalizer: VideoLocalizing {
     /// Optional 0…1 progress sink, parsed from `--newline` output.
     public let onProgress: (@Sendable (Double) -> Void)?
 
+    /// A `yt-dlp` already installed on this Mac (Homebrew, pip or pipx), for
+    /// when Settings names none. Not sandboxed, the app can run it directly.
+    public static func installedHelper() -> String? {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        var candidates = ["/opt/homebrew/bin/yt-dlp", "/usr/local/bin/yt-dlp", "\(home)/.local/bin/yt-dlp"]
+        for base in ["/Library/Frameworks/Python.framework/Versions", "\(home)/Library/Python"] {
+            let versions = (try? FileManager.default.contentsOfDirectory(atPath: base)) ?? []
+            candidates += versions.sorted(by: >).map { "\(base)/\($0)/bin/yt-dlp" }
+        }
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
     public init(helperPath: String,
                 timeout: Duration = .seconds(1800),
                 onProgress: (@Sendable (Double) -> Void)? = nil) {
@@ -171,6 +183,13 @@ public struct YTDLPVideoLocalizer: VideoLocalizing {
         holder.process.executableURL = URL(fileURLWithPath: executable)
         holder.process.arguments = arguments
         holder.process.currentDirectoryURL = workingDirectory
+        // An app opened from Finder gets a bare PATH; yt-dlp needs ffmpeg
+        // (usually Homebrew's) to merge separate video and audio streams.
+        var environment = ProcessInfo.processInfo.environment
+        let searchPath = [(executable as NSString).deletingLastPathComponent, "/opt/homebrew/bin", "/usr/local/bin",
+                          environment["PATH"] ?? "/usr/bin:/bin"]
+        environment["PATH"] = searchPath.joined(separator: ":")
+        holder.process.environment = environment
         holder.process.standardOutput = holder.pipe
         holder.process.standardError = holder.pipe
 

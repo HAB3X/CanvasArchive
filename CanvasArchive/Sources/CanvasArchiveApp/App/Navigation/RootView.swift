@@ -284,6 +284,7 @@ struct SyncSheet: View {
     /// Video settings for this download, seeded from the archive's defaults.
     @State private var videoHeight = MediaPreferences.default.maxVideoHeight
     @State private var compressVideos = MediaPreferences.default.compressVideos
+    @State private var downloadYouTube = MediaPreferences.default.youtube == .downloadAndLocalize
     @State private var didSeedVideoSettings = false
 
     private var coord: SyncCoordinator? { env.sync }
@@ -423,11 +424,12 @@ struct SyncSheet: View {
                         Text(q.label).tag(q.height)
                     }
                 }
+                Toggle("Download YouTube videos", isOn: $downloadYouTube)
                 Toggle("Compress videos after download", isOn: $compressVideos)
             } header: {
                 Text("Videos")
             } footer: {
-                Text("Lecture videos are saved at the closest quality at or below your choice. "
+                Text("Lecture and YouTube videos are saved at the closest quality at or below your choice. "
                      + "Compression re-encodes each one to HEVC and keeps it only if it is at least "
                      + "15% smaller; your course files are never changed.")
             }
@@ -461,6 +463,7 @@ struct SyncSheet: View {
         var media = archive.mediaPreferences
         media.maxVideoHeight = videoHeight
         media.compressVideos = compressVideos
+        media.youtube = downloadYouTube ? .downloadAndLocalize : .embedLinkOnly
         archive.mediaPreferences = media
         return media
     }
@@ -470,6 +473,7 @@ struct SyncSheet: View {
         didSeedVideoSettings = true
         videoHeight = media.maxVideoHeight
         compressVideos = media.compressVideos
+        downloadYouTube = media.youtube == .downloadAndLocalize
     }
 
     // 3. Running ------------------------------------------------------

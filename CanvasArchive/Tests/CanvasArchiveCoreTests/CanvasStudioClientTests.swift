@@ -153,13 +153,39 @@ struct CanvasStudioClientTests {
         #expect(!html.contains("Open in browser"))
     }
 
-    @Test("A page saved by an older localizer is rewritten even when Canvas reports no change")
+    @Test("A page saved by an older localizer or other media settings is rewritten even when Canvas reports no change")
     func olderLocalizerRewrites() {
-        let current = "abc" + IncrementalSyncEngine.localizerRevision
-        #expect(IncrementalSyncEngine.savedByCurrentLocalizer(current))
-        #expect(!IncrementalSyncEngine.savedByCurrentLocalizer("abc:r2"))
-        #expect(!IncrementalSyncEngine.savedByCurrentLocalizer("abc"))
-        #expect(!IncrementalSyncEngine.savedByCurrentLocalizer(nil))
+        let media = MediaPreferences.default
+        let current = "abc" + IncrementalSyncEngine.localizerKey(media)
+        #expect(IncrementalSyncEngine.savedWithCurrentLocalizer(current, media: media))
+        #expect(!IncrementalSyncEngine.savedWithCurrentLocalizer("abc:r2", media: media))
+        #expect(!IncrementalSyncEngine.savedWithCurrentLocalizer("abc", media: media))
+        #expect(!IncrementalSyncEngine.savedWithCurrentLocalizer(nil, media: media))
+        var youtube = media
+        youtube.youtube = media.youtube == .downloadAndLocalize ? .embedLinkOnly : .downloadAndLocalize
+        #expect(!IncrementalSyncEngine.savedWithCurrentLocalizer(current, media: youtube))
+        var quality = media
+        quality.maxVideoHeight = 360   // doesn't change a page's HTML
+        #expect(IncrementalSyncEngine.savedWithCurrentLocalizer(current, media: quality))
+    }
+
+    @Test("A YouTube video embedded on two pages is downloaded once")
+    func youTubeDownloadedOnce() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("yt-\(UUID().uuidString)")
+        let pages = root.appendingPathComponent("courses/X-1/pages")
+        try FileManager.default.createDirectory(at: pages, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let localizer = CountingVideoLocalizer()
+        let api = Self.canvas()
+        let pipeline = AssetPipeline(api: api, layout: ArchiveLayout(root: root), videoLocalizer: localizer)
+        var media = MediaPreferences.default
+        media.youtube = .downloadAndLocalize
+        let embed = #"<iframe src="https://www.youtube.com/embed/dQw4w9WgXcQ"></iframe>"#
+        for _ in 0..<2 {
+            let result = try await pipeline.localize(html: embed, baseCourseID: 1, destinationHTMLDir: pages, media: media)
+            #expect(result.html.contains(#"<video controls preload="metadata" src="../media/video/dQw4w9WgXcQ.mp4">"#))
+        }
+        #expect(await localizer.calls == 1)
     }
 
     @Test("A saved video plays with its caption tracks, and its transcript sits beneath it")
@@ -197,5 +223,17 @@ struct CanvasStudioClientTests {
         #expect(a == AssetPipeline.studioVideoPath(mediaID: "m-1", title: "Week 1"))
         #expect(a != AssetPipeline.studioVideoPath(mediaID: "m-2", title: "Week 1"))
         #expect(a.hasPrefix("media/video/") && a.hasSuffix(".mp4"))
+    }
+}
+
+/// Writes a stand-in video and counts how often it was asked to.
+private actor CountingVideoLocalizer: VideoLocalizing {
+    private(set) var calls = 0
+    func localize(sourceURL: URL, into destination: URL, maxHeight: Int) async throws -> DownloadedFile {
+        calls += 1
+        try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("VIDEO".utf8).write(to: destination)
+        return DownloadedFile(url: destination, bytes: 5, sha256: "", etag: nil, mimeType: "video/mp4",
+                              followedPresignedRedirect: false)
     }
 }

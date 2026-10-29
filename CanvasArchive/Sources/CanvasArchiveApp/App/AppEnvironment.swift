@@ -91,12 +91,13 @@ struct AppServices: Sendable {
         return CoreSyncEngineAdapter(engine: engine)
     }
 
-    /// `AssetPipeline`'s default is `DisabledVideoLocalizer` — video download
-    /// only actually happens when the user has pointed Settings ▸ Media ▸
-    /// "yt-dlp helper" at a real executable.
+    /// YouTube and lecture-capture download runs the `yt-dlp` chosen in
+    /// Settings ▸ Media, else one installed on this Mac; with neither, video
+    /// links stay links.
     private static func videoLocalizer(for deps: SyncEngineDependencies) -> any VideoLocalizing {
         #if os(macOS)
-        guard let path = deps.mediaPreferences.ytdlpHelperPath, !path.isEmpty else {
+        guard let path = deps.mediaPreferences.ytdlpHelperPath.flatMap({ $0.isEmpty ? nil : $0 })
+                ?? YTDLPVideoLocalizer.installedHelper() else {
             return DisabledVideoLocalizer()
         }
         return YTDLPVideoLocalizer(helperPath: path)

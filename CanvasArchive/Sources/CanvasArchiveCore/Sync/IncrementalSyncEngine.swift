@@ -1821,10 +1821,10 @@ extension IncrementalSyncEngine {
             return (draft(hash: nil, localPath: prior?.localPath, wrote: false, plain: ""), [], [])
         }
 
-        // The localizer revision is part of the hash so that improving how
-        // pages are saved (link rewriting, video handling…) reaches archives
-        // made earlier on their next sync, not only pages Canvas changed.
-        let hash = ContentHasher.hashHTML(body) + Self.localizerRevision
+        // How the page was localized is part of the hash, so that improving
+        // how pages are saved (link rewriting, video handling…) or changing a
+        // media setting reaches pages saved earlier, not only ones Canvas changed.
+        let hash = ContentHasher.hashHTML(body) + Self.localizerKey(media)
         let verdict = SyncDiff.decide(
             local: prior?.local() ?? SyncDiff.Local(exists: false),
             remote: SyncDiff.Remote(updatedAt: updatedAt, etag: nil, contentHash: hash,
@@ -1835,9 +1835,10 @@ extension IncrementalSyncEngine {
         let onDisk = FileManager.default.fileExists(atPath: (layout.root.appendingPathComponent(prior?.localPath ?? "___none___")).path)
 
         // `decide` trusts an unchanged Canvas `updated_at` over a differing hash,
-        // so a page saved by an older localizer is rewritten here explicitly.
+        // so a page saved by an older localizer or other media settings is
+        // rewritten here explicitly.
         if (verdict.action == .unchanged || verdict.action == .relock),
-           Self.savedByCurrentLocalizer(prior?.contentHash),
+           Self.savedWithCurrentLocalizer(prior?.contentHash, media: media),
            let lp = prior?.localPath, onDisk {
             return (draft(hash: hash, localPath: lp, wrote: false,
                           plain: HTMLStripper.plainText(from: body)), [], [])
@@ -2432,9 +2433,16 @@ extension IncrementalSyncEngine {
     /// 3 (2026-10-29): caption tracks and transcripts under Studio videos.
     nonisolated static let localizerRevision = ":r3"
 
-    /// Whether a stored page hash was made by this localizer revision.
-    nonisolated static func savedByCurrentLocalizer(_ storedHash: String?) -> Bool {
-        storedHash?.hasSuffix(localizerRevision) ?? false
+    /// The part of a page's hash that says how it was localized: the media
+    /// settings that change a page's HTML, and the localizer revision.
+    nonisolated static func localizerKey(_ media: MediaPreferences) -> String {
+        "|yt=\(media.youtube.rawValue),studio=\(media.canvasStudio.rawValue),"
+            + "tools=\(media.externalTools.rawValue)" + localizerRevision
+    }
+
+    /// Whether a stored page hash was made by this localizer with these settings.
+    nonisolated static func savedWithCurrentLocalizer(_ storedHash: String?, media: MediaPreferences) -> Bool {
+        storedHash?.hasSuffix(localizerKey(media)) ?? false
     }
 
     /// Lecture videos downloaded at once during a sync's prefetch.

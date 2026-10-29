@@ -289,7 +289,8 @@ private struct SettingsForm: View {
             #if os(macOS)
             LabeledContent("yt-dlp helper") {
                 HStack {
-                    Text(archive.mediaPreferences.ytdlpHelperPath.map { URL(filePath: $0).lastPathComponent } ?? "Not set")
+                    Text(archive.mediaPreferences.ytdlpHelperPath.map { URL(filePath: $0).lastPathComponent }
+                         ?? (YTDLPVideoLocalizer.installedHelper() != nil ? "yt-dlp (found on this Mac)" : "Not installed"))
                         .foregroundStyle(.secondary)
                     Button("Choose…") { showHelperImporter = true }
                     if archive.mediaPreferences.ytdlpHelperPath != nil {
@@ -302,7 +303,7 @@ private struct SettingsForm: View {
             Text("Media")
         } footer: {
             #if os(macOS)
-            Text("Downloading YouTube video needs a `yt-dlp` executable. Selecting one requires the `com.apple.security.files.user-selected.executable` entitlement; for a sandboxed release build, bundle a signed copy in `Contents/Helpers/` and point here at that path instead.")
+            Text("Downloading YouTube video uses `yt-dlp` (and `ffmpeg` to join sound and picture). One installed with Homebrew or pip is found automatically; choose a different copy here if you need to.")
             #else
             Text("YouTube localization runs on macOS only. On iOS, streamed video is always kept as a link.")
             #endif

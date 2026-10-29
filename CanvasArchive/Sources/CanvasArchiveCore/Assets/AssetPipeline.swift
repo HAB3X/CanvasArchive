@@ -158,8 +158,7 @@ public actor AssetPipeline: AssetPipelining {
                     let dest = courseDir.appendingPathComponent(rel)
                     if let src = URL(string: m.url) {
                         do {
-                            _ = try await videoLocalizer.localize(sourceURL: src, into: dest,
-                                                                  maxHeight: media.maxVideoHeight)
+                            try await localizeOnce(src, into: dest, maxHeight: media.maxVideoHeight)
                             let ref = prefixToCourseRoot + rel
                             edits.append((m.range,
                                 "<video controls preload=\"metadata\" src=\"\(HTMLParsing.encodeAttribute(ref))\"></video>"))
@@ -226,8 +225,7 @@ public actor AssetPipeline: AssetPipelining {
                     let rel = "media/video/\(PathSanitizer.component(key, maxLength: 64)).mp4"
                     let dest = courseDir.appendingPathComponent(rel)
                     do {
-                        _ = try await videoLocalizer.localize(sourceURL: src, into: dest,
-                                                              maxHeight: media.maxVideoHeight)
+                        try await localizeOnce(src, into: dest, maxHeight: media.maxVideoHeight)
                         let ref = prefixToCourseRoot + rel
                         edits.append((m.range,
                             "<video controls preload=\"metadata\" src=\"\(HTMLParsing.encodeAttribute(ref))\"></video>"))
@@ -336,6 +334,14 @@ public actor AssetPipeline: AssetPipelining {
         } catch {
             return .failure(.downloadFailed("\(error)"))
         }
+    }
+
+    /// Download `source` with the video localizer unless an earlier sync
+    /// already saved it at `dest` (the same video embedded on many pages, or
+    /// a page re-localized after a setting change).
+    private func localizeOnce(_ source: URL, into dest: URL, maxHeight: Int) async throws {
+        if let size = try? dest.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 0 { return }
+        _ = try await videoLocalizer.localize(sourceURL: source, into: dest, maxHeight: maxHeight)
     }
 
     /// Write each caption track beside `video` as WebVTT, then the marker that
