@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+import httpx
+
 import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -19,6 +21,8 @@ from urllib.parse import quote, urlsplit
 
 from . import html_scan as hs
 from . import math_inject, studio_sources
+from .content_hasher import hash_html
+from .studio_client import StudioClient, StudioError, webvtt
 from .client import CanvasClient, CanvasError, Download
 from .layout import ArchiveLayout
 from .media import (
@@ -104,6 +108,11 @@ def normalized_text_data(data: bytes, ext: str, content_type: Optional[str]) -> 
     return d
 
 
+def glob_escape(name: str) -> str:
+    """`name` with glob metacharacters bracketed, for Path.glob."""
+    return "".join(f"[{c}]" if c in "*?[" else c for c in name)
+
+
 def keep_embed(element: str, fallback_url: str, label: str) -> str:
     """Keep a remote embed but make it archive-friendly: lazy-load an iframe and
     add a visible fallback link after it."""
@@ -128,8 +137,10 @@ def _is_downloadable_video_vendor(v: ExternalVendor) -> bool:
 class AssetPipeline:
     def __init__(self, client: CanvasClient, layout: ArchiveLayout,
                  video_localizer: Optional[VideoLocalizer] = None,
-                 max_concurrent_downloads: int = 6) -> None:
+                 max_concurrent_downloads: int = 6,
+                 studio: Optional[StudioClient] = None) -> None:
         self.client = client
+        self.studio = studio or StudioClient(client.get_json, client.plain_http())
         self.layout = layout
         self.video = video_localizer or DisabledVideoLocalizer()
         self.max_concurrent = max(1, max_concurrent_downloads)
@@ -166,7 +177,8 @@ class AssetPipeline:
             return prefix + quote(res.rewritten_target, safe="/")
 
         repointed = hs.rewrite_attributes(html, transform)
-        after_media, outcomes = self._apply_media_policy(repointed, host, ctx.course_dir, prefix, media)
+        after_media, outcomes = self._apply_media_policy(repointed, host, ctx.course_dir, prefix, media,
+                                                          base_course_id)
         math = math_inject.inject(after_media, ctx.depth_from_archive_root)
         for r in math.asset_refs:
             add(r)
@@ -174,7 +186,7 @@ class AssetPipeline:
 
     # ------------------------------------------------------------- media policy
     def _apply_media_policy(self, html: str, host: Optional[str], course_dir: Path,
-                            prefix: str, media: MediaPreferences):
+                            prefix: str, media: MediaPreferences, course_id: int):
         matches = MediaDetector(host).matches(html)
         if not matches:
             return html, []
@@ -208,11 +220,14 @@ class AssetPipeline:
 
             elif isinstance(cls, CanvasMedia):
                 enabled = media.canvas_studio == "downloadWhenPermitted"
-                rel, tracks = None, []
-                if enabled and (m.canvas_file_id is not None or m.studio_media_id):
-                    rel, tracks = self._localize_studio(
-                        m.canvas_file_id, m.studio_media_id or cls.media_id, m.title, course_dir,
+                rel, tracks, why = None, [], None
+                if enabled and m.studio_launch_url and m.studio_media_id:
+                    rel, tracks, why = self._localize_studio(
+                        course_id, m.studio_launch_url, m.studio_media_id, m.title, course_dir,
                         media.max_video_height)
+                elif enabled and m.canvas_file_id is not None:
+                    rel, tracks = self._localize_canvas_upload(m.canvas_file_id, m.title, course_dir,
+                                                               media.max_video_height)
                 if rel:
                     edits.append((m.start, m.end, self._video_tag(
                         prefix + rel, [(prefix + t, loc, k) for t, loc, k in tracks])))
@@ -220,6 +235,8 @@ class AssetPipeline:
                 else:
                     if not enabled:
                         why = "Canvas Studio download is turned off in Settings."
+                    elif why:
+                        pass   # Studio's own reason
                     elif m.canvas_file_id is None and not m.studio_media_id:
                         why = ("This embed doesn't expose a Canvas Studio media id, "
                                "so it can't be saved offline.")
@@ -281,59 +298,75 @@ class AssetPipeline:
             dest.with_suffix(".url").write_text(card.url_contents, encoding="utf-8", newline="")
         return MediaOutcome("placeholderCard", card.outcome[1], card.planned_shortcut_relative_path)
 
-    def _localize_studio(self, file_id: Optional[int], media_id: Optional[str], title: Optional[str],
+    def _localize_studio(self, course_id: int, launch_url: str, media_id: str, title: Optional[str],
                          course_dir: Path, max_height: int
-                         ) -> tuple[Optional[str], list[tuple[str, str, str]]]:
-        """Resolve renditions by whichever identifier we have and stream the best
-        one. Returns the course-relative path, or None on any failure."""
-        paths: list[str] = []
-        if file_id is not None:
-            paths += [f"media_attachments/{file_id}/info", f"media_attachments/{file_id}",
-                      f"media_attachments/{file_id}/media_sources", f"files/{file_id}"]
-        if media_id:
-            paths += [f"media_objects/{media_id}/info",
-                      f"media_objects/{media_id}?include[]=sources",
-                      f"media_objects/{media_id}/media_sources"]
-        sources: list[studio_sources.StudioMediaSource] = []
-        track_defs: list[studio_sources.StudioTrack] = []
-        for p in paths:
+                         ) -> tuple[Optional[str], list[tuple[str, str, str]], Optional[str]]:
+        """Save a Studio video as `media/video/<title>-<id hash>.mp4` (the Swift
+        app's name, so either app reuses the other's copy) with its captions as
+        `<video stem>.<lang>.vtt`. Returns (path, tracks, None) or (None, [], why)."""
+        suffix = f"-{hash_html(media_id)[:10]}.mp4"
+        video_dir = course_dir / "media" / "video"
+        existing = next((p for p in sorted(video_dir.glob(f"*{suffix}"))
+                         if not p.name.startswith(".") and p.stat().st_size > 0), None) \
+            if video_dir.is_dir() else None
+        rel = (f"media/video/{existing.name}" if existing else
+               f"media/video/{sanitize_component(title or 'studio-video', 60)}{suffix}")
+        marker = video_dir / f".{Path(rel).name}.captions"
+        if existing is None or not marker.exists():
             try:
-                resp = self.client._send(self.client._api_url(p))
-            except Exception:
+                video = self.studio.video(course_id, launch_url)
+                if existing is None:
+                    chosen = studio_sources.choose(video.sources, max_height)
+                    if chosen is None:
+                        return None, [], "Canvas Studio has no downloadable copy of this video."
+                    self.studio.download(chosen.url, course_dir / rel)
+                self._save_studio_captions(video, rel, course_dir, marker)
+            except StudioError as e:
+                if existing is None:
+                    return None, [], str(e)
+            except (httpx.HTTPError, OSError) as e:
+                if existing is None:
+                    return None, [], f"Downloading this Canvas Studio video failed ({e}); the next sync will retry it."
+        name = Path(rel).stem
+        tracks = [(f"media/video/{p.name}", p.name[len(name) + 1: -len(".vtt")], "captions")
+                  for p in sorted(video_dir.glob(f"{glob_escape(name)}.*.vtt"))]
+        return rel, tracks, None
+
+    def _save_studio_captions(self, video, rel: str, course_dir: Path, marker: Path) -> None:
+        """Each caption track as WebVTT beside the video, then the marker that says
+        they're done; a failed track leaves no marker so the next sync retries."""
+        if video.captions_error:
+            return
+        complete, seen = True, set()
+        for c in video.captions:
+            lang = sanitize_component(c.language, 16)
+            if lang in seen:
                 continue
-            body = resp.content  # type: ignore[union-attr]
-            if not track_defs:
-                track_defs = studio_sources.parse_tracks(body)
-            parsed = studio_sources.parse(body)
-            if parsed and not sources:
-                sources = parsed
-            if sources and track_defs:
-                break
-        chosen = studio_sources.choose(sources, max_height)
+            seen.add(lang)
+            try:
+                text = webvtt(self.studio.caption_text(c.url), c.format)
+                (course_dir / f"{rel[: -len('.mp4')]}.{lang}.vtt").write_text(text, encoding="utf-8", newline="")
+            except (StudioError, httpx.HTTPError, OSError):
+                complete = False
+        if complete:
+            marker.write_bytes(b"")
+
+    def _localize_canvas_upload(self, file_id: int, title: Optional[str], course_dir: Path,
+                                max_height: int) -> tuple[Optional[str], list[tuple[str, str, str]]]:
+        """A video uploaded straight to Canvas: `files/:id` names its download."""
+        try:
+            body = self.client._send(self.client._api_url(f"files/{file_id}")).content  # type: ignore[union-attr]
+        except CanvasError:
+            return None, []
+        chosen = studio_sources.choose(studio_sources.parse(body), max_height)
         if chosen is None:
             return None, []
-        stem = sanitize_component(title or media_id or (str(file_id) if file_id else "studio-video"), 60)
-        rel = f"media/video/{stem}.mp4"
+        rel = f"media/video/{sanitize_component(title or str(file_id), 60)}.mp4"
         try:
             self.client.download(chosen.url, course_dir / rel)
-        except Exception:
+        except (CanvasError, OSError):
             return None, []
-        saved: list[tuple[str, str, str]] = []
-        for t in track_defs:
-            locale = sanitize_component(t.locale, 20)
-            trel = f"media/video/{stem}.{locale}.vtt"
-            try:
-                if t.content:
-                    dest = course_dir / trel
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    dest.write_text(t.content, encoding="utf-8", newline="")
-                else:
-                    self.client.download(t.url, course_dir / trel)
-                    self._normalize_text_file(course_dir / trel)
-                saved.append((trel, t.locale, t.kind))
-            except Exception:
-                continue          # a missing caption must not lose the video
-        return rel, saved
+        return rel, []
 
     # ------------------------------------------------------------- fetch assets
     def fetch_assets(self, refs: list[DiscoveredAssetRef], course_dir: Path,

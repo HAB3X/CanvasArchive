@@ -66,29 +66,77 @@ def test_external_tool_becomes_card_and_shortcuts_are_written(tmp_path):
     assert r.media_outcomes[0].kind == "placeholderCard"
 
 
-def test_studio_embed_downloads_best_rendition(tmp_path):
-    mid = "8f1b100a-4ea0-4137-965b-87ec05fd2163-24621"
-    calls = []
+MID = "8f1b100a-4ea0-4137-965b-87ec05fd2163-24621"
+STUDIO_EMBED = (f'<iframe class="lti-embed" title="Lecture 1" src="https://studio.instructuremedia.com/lti/'
+                f'launch?custom_arc_media_id={MID}&amp;custom_arc_display_download=true"></iframe>')
+SRT = "1\r\n00:00:01,000 --> 00:00:02,500\r\nHello class\r\n"
 
+
+def studio_handler(calls):
+    """Canvas + Studio + CDN, answering the way griffith-prod.instructuremedia.com
+    did live (2026-10-28/29)."""
     def handler(req):
-        calls.append(str(req.url))
-        if req.url.path == "/api/v1/media_attachments/24621/info":
-            return httpx.Response(200, json={"media_sources": [
-                {"url": "https://cdn.example.com/hi.mp4", "content_type": "video/mp4", "height": 1080},
-                {"url": "https://cdn.example.com/lo.mp4", "content_type": "video/mp4", "height": 720}]})
-        if req.url.host == "cdn.example.com":
+        calls.append(req)
+        u = req.url
+        if u.path == "/api/v1/courses/1/external_tools/sessionless_launch":
+            assert u.params["url"].startswith("https://studio.instructuremedia.com/lti/launch?custom_arc_media_id=")
+            return httpx.Response(200, json={"url": f"{BASE}/courses/1/external_tools/sessionless_launch?verifier=v"})
+        if u.host == "lms.example.edu" and u.path == "/courses/1/external_tools/sessionless_launch":
             assert "authorization" not in req.headers
-            return httpx.Response(200, content=b"VIDEO" if "lo.mp4" in req.url.path else b"BIG")
+            return httpx.Response(200, text='<form action="https://studio.instructuremedia.com/lti/launch" method="POST">'
+                                            '<input type="hidden" name="oauth_signature" value="a+b/c=">'
+                                            f'<input type="hidden" name="custom_arc_media_id" value="{MID}"></form>')
+        if req.method == "POST" and u.path == "/lti/launch":
+            assert req.content == f"oauth_signature=a%2Bb%2Fc%3D&custom_arc_media_id={MID}".encode()
+            return httpx.Response(302, headers={"Location": f"https://studio.instructuremedia.com/lti-app/bare-embed/{MID}?lti_params=P1"})
+        if u.path.startswith("/lti-app/"):
+            return httpx.Response(200, text="<html></html>")
+        if u.path == "/api/lti/launch_params":
+            return httpx.Response(200, json={"session": {"user": {"id": 7}, "token": "T"}})
+        if u.path == "/api/media_management/caption_files/g-1":   # needs no credential
+            assert "authorization" not in req.headers
+            return httpx.Response(200, text=SRT)
+        if u.host == "studio.instructuremedia.com" and u.path.startswith("/api/"):
+            assert req.headers["authorization"] == 'Bearer user_id="7", token="T"'
+            assert req.headers["x-lti-params"] == "P1"
+            if u.path == f"/api/media_management/media/{MID}/lti_perspective":
+                return httpx.Response(200, json={"perspective_id": "p-9"})
+            if u.path == "/api/media_management/perspectives/p-9":
+                return httpx.Response(200, json={"perspective": {"media": {"id": "24621", "title": "Lecture 1", "sources": [
+                    {"download_url": "https://cdn.example.com/hi.mp4", "mime_type": "video/mp4", "metadata": {"height": 1080}},
+                    {"download_url": "https://cdn.example.com/lo.mp4", "mime_type": "video/mp4", "metadata": {"height": 720}},
+                    {"download_url": "https://cdn.example.com/a.m4a", "mime_type": "audio/mp4", "metadata": {"height": 0}}]}}})
+            if u.path == "/api/media_management/media/24621/caption_files":
+                return httpx.Response(200, json={"caption_files": [
+                    {"url": "/api/media_management/caption_files/g-1", "srclang": "en", "label": "English",
+                     "subtitle_format": "srt", "status": "generated", "is_empty": "0"},
+                    {"url": "/api/media_management/caption_files/g-2", "srclang": "fr", "label": "French",
+                     "subtitle_format": "srt", "status": "processing", "is_empty": "0"}]})
+        if u.host == "cdn.example.com":
+            assert "authorization" not in req.headers
+            return httpx.Response(200, content=b"VIDEO" if "lo.mp4" in u.path else b"BIG")
         return httpx.Response(404)
+    return handler
 
-    pipe, layout = make(tmp_path, handler)
+
+def test_studio_embed_downloads_best_rendition_and_captions(tmp_path):
+    calls = []
+    pipe, layout = make(tmp_path, studio_handler(calls))
     course = layout.course_dir("X", 1)
-    html = (f'<iframe class="lti-embed" title="Lecture 1" src="https://griffith.instructuremedia.com/lti/'
-            f'launch?custom_arc_media_id={mid}&amp;custom_arc_display_download=true"></iframe>')
-    r = pipe.localize(html, 1, course / "pages")
-    assert '<video controls preload="metadata" src="../media/video/Lecture 1.mp4">' in r.html
-    assert (course / "media/video/Lecture 1.mp4").read_bytes() == b"VIDEO"
+    r = pipe.localize(STUDIO_EMBED, 1, course / "pages")
+    videos = sorted((course / "media/video").glob("Lecture 1-*.mp4"))
+    assert len(videos) == 1 and videos[0].read_bytes() == b"VIDEO"
+    name = videos[0].stem
+    assert (course / f"media/video/{name}.en.vtt").read_text() == "WEBVTT\n\n1\n00:00:01.000 --> 00:00:02.500\nHello class\n"
+    assert not (course / f"media/video/{name}.fr.vtt").exists()           # still processing
+    assert f'src="../media/video/{name}.mp4"' in r.html
+    assert f'<track kind="captions" srclang="en" label="en" src="../media/video/{name.replace(" ", "%20")}.en.vtt">' in r.html
     assert r.media_outcomes[0].kind == "localizedVideo"
+
+    # A re-sync reuses the saved video and captions without asking Studio again.
+    calls.clear()
+    again = pipe.localize(STUDIO_EMBED, 1, course / "pages")
+    assert calls == [] and again.html == r.html
 
 
 def test_studio_failure_falls_back_to_card_with_reason(tmp_path):
@@ -96,7 +144,7 @@ def test_studio_failure_falls_back_to_card_with_reason(tmp_path):
     html = ('<iframe src="https://x.instructuremedia.com/lti/launch?'
             'custom_arc_media_id=e6fac58f-7c04-4339-9aee-8e64959957f8"></iframe>')
     r = pipe.localize(html, 1, layout.course_dir("X", 1) / "pages")
-    assert "canvas-archive-card" in r.html and "didn't return a downloadable copy" in r.html
+    assert "canvas-archive-card" in r.html and "wouldn't open Canvas Studio" in r.html
 
 
 def test_studio_disabled_by_policy(tmp_path):

@@ -548,35 +548,6 @@ def test_user_level_sync_is_incremental_and_never_orphans_on_failure(tmp_path):
     assert store.record(0, "conversation", "500")["state"] != "orphaned"   # a failed listing != deleted
 
 
-def test_studio_captions_are_saved_and_attached(tmp_path):
-    mid = "8f1b100a-4ea0-4137-965b-87ec05fd2163-24621"
-    VTT = "WEBVTT\n\n00:00.000 --> 00:02.000\nHello class\n"
-
-    def handler(req):
-        if req.url.path == "/api/v1/media_attachments/24621/info":
-            return httpx.Response(200, json={
-                "media_sources": [{"url": "https://cdn.example.com/lo.mp4", "content_type": "video/mp4",
-                                   "height": 720}],
-                "media_tracks": [{"kind": "subtitles", "locale": "en", "content": VTT},
-                                 {"kind": "subtitles", "locale": "fr",
-                                  "url": "https://cdn.example.com/fr.vtt"}]})
-        if req.url.host == "cdn.example.com":
-            return httpx.Response(200, content=b"WEBVTT\n\nsalut\n" if req.url.path.endswith("fr.vtt")
-                                  else b"VIDEO")
-        return httpx.Response(404)
-
-    from tests.test_pipeline import make
-    pipe, layout = make(tmp_path, handler)
-    course = layout.course_dir("X", 1)
-    html = (f'<iframe class="lti-embed" title="Lecture 1" src="https://x.instructuremedia.com/lti/launch?'
-            f'custom_arc_media_id={mid}&amp;custom_arc_display_download=true"></iframe>')
-    r = pipe.localize(html, 1, course / "pages")
-    assert (course / "media/video/Lecture 1.en.vtt").read_text() == VTT
-    assert (course / "media/video/Lecture 1.fr.vtt").read_text().startswith("WEBVTT")
-    assert '<track kind="subtitles" srclang="en" label="en" src="../media/video/Lecture%201.en.vtt">' in r.html
-    assert 'srclang="fr"' in r.html and r.html.count("<track") == 2
-
-
 def test_search_index_updates_in_place_and_skips_unchanged(tmp_path):
     from canvasarchive.search import SearchIndex
     idx = SearchIndex(tmp_path / "s.sqlite")

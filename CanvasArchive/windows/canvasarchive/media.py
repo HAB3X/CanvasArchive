@@ -111,6 +111,7 @@ class Match:
     download_permitted: bool = False
     canvas_file_id: Optional[int] = None
     studio_media_id: Optional[str] = None
+    studio_launch_url: Optional[str] = None
 
 
 def _host(url: str) -> Optional[str]:
@@ -272,16 +273,16 @@ class MediaDetector:
             return None
         host = (parts.hostname or "").lower()
         if host.endswith("instructuremedia.com"):
-            items = parse_qsl(parts.query, keep_blank_values=True)
+            launch = decoded
         elif "external_tools/retrieve" in parts.path.lower():
-            inner = dict(parse_qsl(parts.query, keep_blank_values=True)).get("url")
-            if not inner:
-                return None
-            try:
-                items = parse_qsl(urlsplit(inner).query, keep_blank_values=True)
-            except ValueError:
+            launch = dict(parse_qsl(parts.query, keep_blank_values=True)).get("url")
+            if not launch or not (urlsplit(launch).hostname or "").lower().endswith("instructuremedia.com"):
                 return None
         else:
+            return None
+        try:
+            items = parse_qsl(urlsplit(launch).query, keep_blank_values=True)
+        except ValueError:
             return None
         media_id, permitted, attachment = parse_arc_media(items)
         if not media_id:
@@ -289,7 +290,7 @@ class MediaDetector:
         s, e = hs.element_range(html, tag)
         return Match(CanvasMedia(media_id), original, s, e, tag.name, tag.attr("title"),
                      download_permitted=permitted, canvas_file_id=attachment,
-                     studio_media_id=media_id)
+                     studio_media_id=media_id, studio_launch_url=launch)
 
     # -- <video>/<audio> ---------------------------------------------------
     def _classify_media_element(self, tag: hs.Tag, html: str) -> Optional[Match]:

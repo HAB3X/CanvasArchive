@@ -115,8 +115,11 @@ copied from the Swift project's `Resources/vendor` at build time.
 
 - **Windows:** the 260-character path limit. The archive root is `\\?\`-prefixed
   on Windows to get around it; that code path is the least tested.
-- **Studio video** depends on what a given Canvas returns; use
-  `canvasarchive studio-probe <media-id>` to see the raw responses.
+- **Studio video** is fetched the way Studio's own player does: an LTI launch
+  through Canvas, then Studio's API (`studio_client.py`; verified against
+  Griffith with the Swift app, 2026-10-29). Not yet run from this port against a
+  real Canvas. `canvasarchive studio-probe <course id> <launch url>` shows what
+  one video offers.
 - Grapheme clustering for the 255-byte filename truncation is approximate (the
   standard library has no segmenter); it only matters for pathological names.
 

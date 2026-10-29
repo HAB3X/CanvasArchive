@@ -7,7 +7,7 @@ import getpass
 import sys
 from urllib.parse import urlparse
 
-from . import credentials, studio_sources
+from . import credentials
 from .client import CanvasClient, CanvasError
 from .config import build_services, load_settings, open_archive
 from .engine import InsufficientSpace
@@ -62,23 +62,21 @@ def cmd_courses(_: argparse.Namespace) -> int:
 
 
 def cmd_studio_probe(args: argparse.Namespace) -> int:
-    ident = args.ident
-    paths = (
-        [f"media_attachments/{ident}/info", f"media_attachments/{ident}",
-         f"media_attachments/{ident}/media_sources", f"files/{ident}"]
-        if ident.isdigit()
-        else [f"media_objects/{ident}/info", f"media_objects/{ident}?include[]=sources",
-              f"media_objects/{ident}/media_sources"]
-    )
-    with _client() as c:
-        for p in paths:
-            try:
-                data = c._send(c._api_url(p))
-                body = data.content[:600].decode("utf-8", "replace").replace("\n", " ")  # type: ignore[union-attr]
-                parsed = studio_sources.parse(data.content)  # type: ignore[union-attr]
-                print(f"200  {p}\n    {body}\n    -> {len(parsed)} usable rendition(s)\n")
-            except CanvasError as e:
-                print(f"ERR  {p}\n    {e}\n")
+    """Walk the Studio route for one embed and print what each video offers."""
+    from .studio_client import StudioClient, StudioError
+    with _client() as c, c.plain_http() as http:
+        try:
+            video = StudioClient(c.get_json, http).video(args.course, args.launch_url)
+        except StudioError as e:
+            print(f"ERR  {e}")
+            return 1
+    print(f"{video.title or '(untitled)'}")
+    for src in sorted(video.sources, key=lambda s: s.height):
+        print(f"    {src.height}p  {src.content_type or '?'}")
+    if video.captions_error:
+        print(f"    captions unavailable: {video.captions_error}")
+    for cap in video.captions:
+        print(f"    captions: {cap.label} ({cap.language}, {cap.format})")
     return 0
 
 
@@ -284,7 +282,8 @@ def main(argv: list[str] | None = None) -> int:
     sv.add_argument("--no-browser", action="store_true")
     sv.set_defaults(fn=cmd_serve)
     sp = sub.add_parser("studio-probe")
-    sp.add_argument("ident", help="media uuid or numeric file id")
+    sp.add_argument("course", type=int, help="a course the video is in")
+    sp.add_argument("launch_url", help="the embed's Studio launch URL (…instructuremedia.com/lti/launch?…)")
     sp.set_defaults(fn=cmd_studio_probe)
     args = ap.parse_args(argv)
     return args.fn(args)

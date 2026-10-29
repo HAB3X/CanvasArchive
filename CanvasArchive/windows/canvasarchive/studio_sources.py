@@ -62,43 +62,6 @@ def parse(data: bytes | str) -> list[StudioMediaSource]:
         return []
 
 
-@dataclass(frozen=True)
-class StudioTrack:
-    locale: str
-    kind: str
-    url: str | None = None
-    content: str | None = None
-
-
-def _find_tracks(data) -> list:
-    if isinstance(data, dict):
-        for key in ("media_tracks", "tracks", "captions"):
-            if isinstance(data.get(key), list):
-                return data[key]
-        if isinstance(data.get("media_object"), dict):
-            return _find_tracks(data["media_object"])
-    return []
-
-
-def parse_tracks(data: bytes | str) -> list[StudioTrack]:
-    """Caption / subtitle tracks described next to a video's renditions."""
-    try:
-        obj = json.loads(data)
-    except (ValueError, TypeError):
-        return []
-    out: list[StudioTrack] = []
-    for t in _find_tracks(obj):
-        if not isinstance(t, dict):
-            continue
-        content = t.get("content") if isinstance(t.get("content"), str) and t.get("content") else None
-        url = t.get("url") if isinstance(t.get("url"), str) and t.get("url") else None
-        if not (content or url):
-            continue
-        locale = str(t.get("locale") or t.get("language") or "und")
-        out.append(StudioTrack(locale, str(t.get("kind") or "subtitles"), url, content))
-    return out
-
-
 def choose(sources: list[StudioMediaSource], max_height: int) -> StudioMediaSource | None:
     """Best rendition at or under the cap, else the smallest available."""
     if not sources:

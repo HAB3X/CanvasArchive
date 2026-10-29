@@ -121,9 +121,17 @@ class CanvasClient:
         self._sleep = sleeper
         self.request_count = 0
         self._count_lock = threading.Lock()
+        self._transport = transport
         kwargs: dict = {} if transport is not None else {"verify": _tls_verify()}
         self._http = httpx.Client(transport=transport, timeout=timeout, follow_redirects=False,
                                   **kwargs)
+
+    def plain_http(self, timeout: float = 120.0) -> httpx.Client:
+        """A client that sends no Canvas credential and follows redirects, on the
+        same transport and TLS trust as this one (Canvas Studio, signed CDN URLs)."""
+        kwargs: dict = {} if self._transport is not None else {"verify": _tls_verify()}
+        return httpx.Client(transport=self._transport, timeout=timeout, follow_redirects=True,
+                            headers={"User-Agent": USER_AGENT}, **kwargs)
 
     # -- lifecycle ---------------------------------------------------------
     def close(self) -> None:
