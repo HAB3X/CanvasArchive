@@ -123,3 +123,33 @@ def test_404():
 def test_rejects_bad_base_url():
     with pytest.raises(ValueError):
         CanvasClient("not a url", lambda: "t")
+
+
+def test_cookie_sign_in_sends_session_and_csrf_only_to_canvas(tmp_path):
+    from canvasarchive.client import auth_headers, cookie_secret
+    secret = cookie_secret("SESSION", "CSRF%2B1")
+    assert auth_headers(secret) == {"Cookie": "canvas_session=SESSION; _csrf_token=CSRF%2B1",
+                                    "X-CSRF-Token": "CSRF%2B1"}
+    assert auth_headers("TOKEN") == {"Authorization": "Bearer TOKEN"}
+
+    seen = {}
+
+    def handler(req):
+        seen[req.url.host] = dict(req.headers)
+        if req.url.host == "lms.example.edu":
+            return httpx.Response(302, headers={"location": "https://bucket.s3.amazonaws.com/f.bin?sig=x"})
+        return httpx.Response(200, content=b"DATA")
+
+    c = client(handler)
+    c._token = lambda: secret
+    c.download(BASE + "/files/1/download", tmp_path / "f.bin")
+    canvas, s3 = seen["lms.example.edu"], seen["bucket.s3.amazonaws.com"]
+    assert canvas["cookie"] == "canvas_session=SESSION; _csrf_token=CSRF%2B1"
+    assert canvas["x-csrf-token"] == "CSRF%2B1" and "authorization" not in canvas
+    assert "cookie" not in s3 and "x-csrf-token" not in s3 and "authorization" not in s3
+
+
+def test_redact_hides_session_cookies():
+    from canvasarchive.textutil import redact
+    out = redact("Cookie: canvas_session=abc123; _csrf_token=def456")
+    assert "abc123" not in out and "def456" not in out

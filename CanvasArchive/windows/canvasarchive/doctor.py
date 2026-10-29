@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from . import credentials
-from .client import CanvasClient, CanvasError, NotFoundError, UnauthorizedError
+from .client import COOKIE_PREFIX, CanvasClient, CanvasError, NotFoundError, UnauthorizedError
 from .config import Settings
 from .engine import find_vendor_dir
 from .video import find_ytdlp
@@ -72,10 +72,16 @@ def run_checks(settings: Settings,
             name = me.get("name") if isinstance(me, dict) else None
             out.append(Check("Canvas accepts your token", "ok", f"signed in as {name or 'you'}"))
         except UnauthorizedError:
-            out.append(Check("Canvas accepts your token", "fail",
-                             "Canvas rejected the token (expired or revoked).",
-                             "Make a new one under Account → Settings → New Access Token, "
-                             "then run: canvasarchive login"))
+            if token.startswith(COOKIE_PREFIX):
+                out.append(Check("Canvas accepts your token", "fail",
+                                 "Canvas rejected your browser sign-in (it has expired).",
+                                 "Sign in to Canvas in your browser, copy canvas_session and "
+                                 "_csrf_token again, then run: canvasarchive login --cookies"))
+            else:
+                out.append(Check("Canvas accepts your token", "fail",
+                                 "Canvas rejected the token (expired or revoked).",
+                                 "Make a new one under Account → Settings → New Access Token, "
+                                 "then run: canvasarchive login"))
         except NotFoundError:
             out.append(Check("Canvas accepts your token", "fail",
                              "That address does not look like a Canvas site.",

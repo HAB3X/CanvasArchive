@@ -43,6 +43,6 @@ def iso(d: Optional[datetime]) -> Optional[str]:
 def redact(message: str) -> str:
     """Never let a token or signed-URL secret reach a log or the database."""
     message = re.sub(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+", r"\1[redacted]", message)
-    message = re.sub(r"(?i)((?:verifier|access_token|token|X-Amz-Signature|signature)=)[^&\s\"']+",
+    message = re.sub(r"(?i)((?:verifier|access_token|token|canvas_session|X-Amz-Signature|signature)=)[^&\s\"']+",
                      r"\1[redacted]", message)
     return message

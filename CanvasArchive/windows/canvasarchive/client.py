@@ -69,6 +69,29 @@ class HTTPStatusError(CanvasError):
         self.status, self.url = status, url
 
 
+COOKIE_PREFIX = "cookies "
+
+
+def cookie_secret(canvas_session: str, csrf_token: str) -> str:
+    """The stored form of a browser sign-in, for institutions (Griffith) that
+    don't let students make access tokens."""
+    return f"{COOKIE_PREFIX}canvas_session={canvas_session}; _csrf_token={csrf_token}"
+
+
+def auth_headers(secret: str) -> dict[str, str]:
+    """Headers that sign a Canvas request in: a bearer token, or a browser
+    session's cookies with its CSRF token echoed back, as the Swift app sends."""
+    if not secret.startswith(COOKIE_PREFIX):
+        return {"Authorization": f"Bearer {secret}"}
+    cookies = secret[len(COOKIE_PREFIX):]
+    headers = {"Cookie": cookies}
+    for part in cookies.split(";"):
+        name, _, value = part.strip().partition("=")
+        if name == "_csrf_token" and value:
+            headers["X-CSRF-Token"] = value
+    return headers
+
+
 def is_canvas_origin(host: str, canvas_host: str) -> bool:
     host, canvas_host = host.lower(), canvas_host.lower()
     if not canvas_host:
@@ -213,7 +236,7 @@ class CanvasClient:
             with self._count_lock:
                 self.request_count += 1
             if send_auth:
-                h["Authorization"] = f"Bearer {self._token()}"
+                h.update(auth_headers(self._token()))
             # Never pass a Cookie header to an off-origin hop.
             req_params = params if current == url else None
             if stream_to is None:

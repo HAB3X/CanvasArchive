@@ -26,6 +26,7 @@ python -m venv .venv && . .venv/bin/activate        # Windows: .venv\Scripts\act
 pip install -e ".[dev]"
 
 canvasarchive login            # Canvas URL + token (hidden input) -> OS credential store
+canvasarchive login --cookies  # or a browser's canvas_session + _csrf_token, where students can't make tokens
 canvasarchive sync --dry-run   # show what would change
 canvasarchive sync             # download / update; rebuilds the static site
 canvasarchive search essay     # full-text search

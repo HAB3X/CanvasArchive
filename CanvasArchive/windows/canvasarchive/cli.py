@@ -8,7 +8,7 @@ import sys
 from urllib.parse import urlparse
 
 from . import credentials
-from .client import CanvasClient, CanvasError
+from .client import CanvasClient, CanvasError, cookie_secret
 from .config import build_services, load_settings, open_archive
 from .engine import InsufficientSpace
 from .exporter import StaticSiteExporter
@@ -25,16 +25,26 @@ def _client() -> CanvasClient:
     return CanvasClient(base, lambda: token)
 
 
-def cmd_login(_: argparse.Namespace) -> int:
+def cmd_login(args: argparse.Namespace) -> int:
     base = input("Canvas URL (e.g. https://lms.griffith.edu.au): ").strip()
     u = urlparse(base)
     if u.scheme != "https" or not u.hostname:
         print("error: the Canvas URL must be an https:// address", file=sys.stderr)
         return 2
-    token = getpass.getpass("Canvas access token (input hidden): ").strip()
-    if not token:
-        print("error: no token entered", file=sys.stderr)
-        return 2
+    if getattr(args, "cookies", False):
+        # For a Canvas that doesn't let students make tokens: the two cookies
+        # from a signed-in browser (developer tools > Storage > Cookies).
+        session = getpass.getpass("canvas_session cookie value (input hidden): ").strip()
+        csrf = getpass.getpass("_csrf_token cookie value (input hidden): ").strip()
+        if not (session and csrf):
+            print("error: both cookie values are needed", file=sys.stderr)
+            return 2
+        token = cookie_secret(session, csrf)
+    else:
+        token = getpass.getpass("Canvas access token (input hidden): ").strip()
+        if not token:
+            print("error: no token entered", file=sys.stderr)
+            return 2
     try:
         credentials.save(f"https://{u.netloc}", token)
     except credentials.CredentialsUnavailable as e:
@@ -244,7 +254,10 @@ def ui_main() -> int:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="canvasarchive")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("login").set_defaults(fn=cmd_login)
+    lp = sub.add_parser("login")
+    lp.add_argument("--cookies", action="store_true",
+                    help="sign in with a browser's canvas_session and _csrf_token cookies instead of a token")
+    lp.set_defaults(fn=cmd_login)
     sub.add_parser("logout").set_defaults(fn=cmd_logout)
     sub.add_parser("courses").set_defaults(fn=cmd_courses)
     sy = sub.add_parser("sync", help="download / update the archive")
