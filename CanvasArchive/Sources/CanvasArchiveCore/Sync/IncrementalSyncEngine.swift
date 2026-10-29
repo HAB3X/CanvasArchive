@@ -705,6 +705,8 @@ struct AssetPrior: Sendable {
 
 struct CoursePriorState: Sendable {
     var courseCanvasID: Int
+    /// The course's name as last saved, for labelling when Canvas doesn't answer.
+    var courseName: String?
     var pages: [String: EntityPrior] = [:]
     var assignments: [Int: EntityPrior] = [:]
     var announcements: [Int: EntityPrior] = [:]
@@ -900,6 +902,7 @@ extension IncrementalSyncEngine {
             .first { $0.canvasID == courseCanvasID }
 
         if let course {
+            state.courseName = course.name
             if course.syllabusBodyLocalPath != nil || course.syllabusBodyHTML != nil {
                 let m = course.syncMeta
                 state.syllabus = EntityPrior(
@@ -1622,6 +1625,9 @@ extension IncrementalSyncEngine {
         let noToken = SyncCancellationToken()
         let graph = await fetchCourseGraph(courseID: courseID, withPageBodies: false,
                                            ledger: scratchLedger, cancellation: noToken)
+        // An expired sign-in is the same for every course: say so before a run
+        // is even offered, rather than planning a sync that cannot work.
+        if graph.signInRefused { throw SyncError.signInExpired }
 
         var items: [PlannedItem] = []
         var newAssets = 0, updatedAssets = 0, orphans = 0
@@ -1732,7 +1738,9 @@ extension IncrementalSyncEngine {
             orphans += 1
         }
 
-        return CoursePlan(courseCanvasID: courseID, courseName: graph.name, items: items,
+        // A course Canvas didn't return keeps the name the archive already has.
+        let name = graph.courseFetched ? graph.name : (prior.courseName ?? graph.name)
+        return CoursePlan(courseCanvasID: courseID, courseName: name, items: items,
                           newAssetCount: newAssets, updatedAssetCount: updatedAssets, orphanCount: orphans)
     }
 }

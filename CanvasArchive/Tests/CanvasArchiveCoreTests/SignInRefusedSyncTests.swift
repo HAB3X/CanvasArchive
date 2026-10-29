@@ -48,13 +48,21 @@ struct SignInRefusedSyncTests {
         let engine = IncrementalSyncEngine(api: api, pipeline: AssetPipeline(api: api, layout: layout),
                                            layout: layout, index: try await FTS5Index(inMemory: true),
                                            container: container, media: .default)
-        let plan = try await engine.plan(courseCanvasIDs: [21717])
-        await #expect(throws: SyncError.self) {
-            try await engine.run(plan: plan, cancellation: SyncCancellationToken())
-        }
+        // Caught at planning, before any run is offered…
         do {
-            _ = try await engine.run(plan: try await engine.plan(courseCanvasIDs: [21717]),
-                                     cancellation: SyncCancellationToken())
+            _ = try await engine.plan(courseCanvasIDs: [21717])
+            Issue.record("planning should have reported the expired sign-in")
+        } catch let error as SyncError {
+            guard case .signInExpired = error else { Issue.record("expected .signInExpired, got \(error)"); return }
+        }
+        // …and a run of a plan made while signed in still changes nothing.
+        let stalePlan = SyncPlanSummary(plans: [CoursePlan(courseCanvasID: 21717, courseName: "Business Decision-Making",
+                                                           items: [], newAssetCount: 0, updatedAssetCount: 0,
+                                                           orphanCount: 0)],
+                                        totalDownloadsEstimate: 0)
+        do {
+            _ = try await engine.run(plan: stalePlan, cancellation: SyncCancellationToken())
+            Issue.record("the run should have reported the expired sign-in")
         } catch let error as SyncError {
             guard case .signInExpired = error else { Issue.record("expected .signInExpired, got \(error)"); return }
         }
