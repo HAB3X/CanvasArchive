@@ -6,8 +6,11 @@ import AVFoundation
 @Suite("Video compression")
 struct VideoCompressorTests {
 
-    /// A 2-second 320x240 H.264 clip of slide-like content, at a generous bit rate.
-    private func makeH264Clip() async throws -> URL {
+    /// A 2-second 320x240 H.264 clip at a generous bit rate. `lean` content
+    /// (a smooth gradient) encodes far below `minimumSourceBitRate`; the
+    /// default (fine static texture, a moving block) encodes well above it and
+    /// shrinks reliably in HEVC — pure noise made that a coin flip.
+    private func makeH264Clip(lean: Bool = false) async throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("clip-\(UUID().uuidString).mp4")
         let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
@@ -30,11 +33,9 @@ struct VideoCompressorTests {
             let stride = CVPixelBufferGetBytesPerRow(pb)
             for y in 0..<240 {
                 for x in 0..<320 {
-                    // Slide-like: a smooth background with a block sliding across it,
-                    // so HEVC reliably beats H.264 (pure noise made the outcome a
-                    // coin flip under parallel-test load).
                     let inBlock = abs(x - (40 + frame * 3)) < 30 && abs(y - 120) < 30
-                    let v = inBlock ? UInt8(230) : UInt8(truncatingIfNeeded: (x + y) / 3)
+                    let background = lean ? (x + y) / 3 : ((x ^ y) & 15) * 15
+                    let v = inBlock ? UInt8(230) : UInt8(truncatingIfNeeded: background)
                     let p = base + y * stride + x * 4
                     p[0] = v; p[1] = v &+ 20; p[2] = inBlock ? 40 : 200; p[3] = 255
                 }
@@ -133,5 +134,15 @@ struct VideoCompressorTests {
         let ran = await VideoCompressor.compressSavedVideos(in: layout)
         #expect(ran.total == 1 && ran.done == 1)
         #expect(!FileManager.default.fileExists(atPath: stale.path))
+    }
+
+    @Test("A video already below the minimum bit rate is skipped without encoding, and remembered")
+    func leanVideoSkipped() async throws {
+        let url = try await makeH264Clip(lean: true)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let before = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize
+        #expect(try await VideoCompressor.compress(url) == .alreadyLean)
+        #expect(try url.resourceValues(forKeys: [.fileSizeKey]).fileSize == before)
+        #expect(try await VideoCompressor.compress(url) == .previouslyKept)
     }
 }

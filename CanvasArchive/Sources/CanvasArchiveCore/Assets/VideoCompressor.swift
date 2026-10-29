@@ -31,6 +31,8 @@ public enum VideoCompressionResult: Sendable, Equatable {
     case notWorthIt(fromBytes: Int64, toBytes: Int64)
     /// An earlier pass found this video not worth compressing.
     case previouslyKept
+    /// Its video bit rate is already below `minimumSourceBitRate`; not tried.
+    case alreadyLean
 }
 
 /// Running totals for a whole-archive compression pass.
@@ -48,6 +50,10 @@ public enum VideoCompressor {
 
     public static let defaultBitRateFactor = 0.6
     public static let defaultMinimumSaving = 0.15
+    /// Videos below this video bit rate are not tried. Measured on 2026-10-29
+    /// across 645 Griffith Studio videos: every one that shrank 15% had at
+    /// least ~260 kbps of video; the ones that didn't were mostly ~100 kbps.
+    public static let minimumSourceBitRate: Float = 250_000
 
     public static func compress(_ url: URL,
                                 bitRateFactor: Double = defaultBitRateFactor,
@@ -60,6 +66,10 @@ public enum VideoCompressor {
         let formats = try await video.load(.formatDescriptions)
         if formats.contains(where: { CMFormatDescriptionGetMediaSubType($0) == kCMVideoCodecType_HEVC }) {
             return .alreadyHEVC
+        }
+        if try await video.load(.estimatedDataRate) < minimumSourceBitRate {
+            setKeptMark(url)
+            return .alreadyLean
         }
 
         // Unique per attempt: two compressors must never share (or delete) a temp file.
@@ -124,7 +134,7 @@ public enum VideoCompressor {
                 case let .compressed(from, to):
                     pass.compressed += 1
                     pass.savedBytes += from - to
-                case .notWorthIt, .previouslyKept:
+                case .notWorthIt, .previouslyKept, .alreadyLean:
                     pass.kept += 1
                 case .alreadyHEVC:
                     break
