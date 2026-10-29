@@ -530,6 +530,10 @@ struct SyncSheet: View {
                 LabeledContent("Downloaded", value: Format.bytes(run.bytesDownloaded))
                 LabeledContent("Requests", value: "\(run.requestCount)")
                 LabeledContent("Failures", value: "\(run.failureCount)")
+                if run.unavailableCount > 0 {
+                    LabeledContent("Not available from Canvas", value: "\(run.unavailableCount)")
+                        .help("Linked files your teachers have restricted or deleted. Nothing went wrong; Canvas won't give them to you.")
+                }
                 LabeledContent("Duration",
                                value: run.finishedAt.timeIntervalSince(run.startedAt)
                                 .formatted(.number.precision(.fractionLength(1))) + " s")

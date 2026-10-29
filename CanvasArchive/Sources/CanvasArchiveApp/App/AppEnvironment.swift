@@ -694,6 +694,7 @@ actor CoreSyncEngineAdapter: SyncEngineProviding {
                              bytesDownloaded: summary.bytesDownloaded,
                              requestCount: summary.requestCount,
                              failureCount: summary.failures.count,
+                             unavailableCount: summary.unavailable.count,
                              wasCancelled: summary.wasCancelled)
     }
 

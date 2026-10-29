@@ -106,6 +106,8 @@ struct SyncRunResult: Sendable {
     var bytesDownloaded: Int64
     var requestCount: Int
     var failureCount: Int
+    /// Linked items Canvas refused or no longer has.
+    var unavailableCount: Int = 0
     var wasCancelled: Bool
 }
 

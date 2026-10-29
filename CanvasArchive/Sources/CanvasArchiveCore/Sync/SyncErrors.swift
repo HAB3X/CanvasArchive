@@ -89,8 +89,17 @@ extension SyncError: CustomStringConvertible {
 public actor FailureLedger {
 
     private var entries: [FailureEntry] = []
+    /// Items Canvas says the student can't have (refused or deleted). Kept
+    /// apart from failures: nothing went wrong, and a re-sync won't change them.
+    private var unavailableEntries: [FailureEntry] = []
 
     public init() {}
+
+    public func recordUnavailable(kind: String, canvasKey: String, reason: String) {
+        unavailableEntries.append(FailureEntry(kind: kind, canvasKey: canvasKey,
+                                               phase: SyncProgress.Phase.fetchingMetadata.rawValue,
+                                               message: reason))
+    }
 
     // MARK: Record
 
@@ -133,6 +142,7 @@ public actor FailureLedger {
     public var isEmpty: Bool { entries.isEmpty }
     public var count: Int { entries.count }
     public func all() -> [FailureEntry] { entries }
+    public func unavailable() -> [FailureEntry] { unavailableEntries }
 
     public func byKind() -> [String: Int] {
         entries.reduce(into: [:]) { $0[$1.kind, default: 0] += 1 }

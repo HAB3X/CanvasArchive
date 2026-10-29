@@ -164,6 +164,7 @@ struct CanvasStudioClientTests {
         var youtube = media
         youtube.youtube = media.youtube == .downloadAndLocalize ? .embedLinkOnly : .downloadAndLocalize
         #expect(!IncrementalSyncEngine.savedWithCurrentLocalizer(current, media: youtube))
+        #expect(!IncrementalSyncEngine.savedWithCurrentLocalizer(current + IncrementalSyncEngine.retryMarker, media: media))
         var quality = media
         quality.maxVideoHeight = 360   // doesn't change a page's HTML
         #expect(IncrementalSyncEngine.savedWithCurrentLocalizer(current, media: quality))

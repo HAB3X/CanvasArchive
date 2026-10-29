@@ -121,19 +121,19 @@ public struct YTDLPVideoLocalizer: VideoLocalizing {
             "--no-playlist",
             "--newline",
             "--no-part",
-            "--no-progress-template",
             "--restrict-filenames",
             "--merge-output-format", "mp4",
             "-o", outTemplate
         ]
 
-        let status = try await Self.run(executable: helperPath,
-                                        arguments: args,
-                                        workingDirectory: work,
-                                        timeout: timeout,
-                                        onProgress: onProgress)
+        let (status, lastLines) = try await Self.run(executable: helperPath,
+                                                     arguments: args,
+                                                     workingDirectory: work,
+                                                     timeout: timeout,
+                                                     onProgress: onProgress)
         guard status == 0 else {
-            throw CanvasAPIError.transport(underlying: "yt-dlp exited \(status) for \(sourceURL.absoluteString)")
+            let why = lastLines.last { $0.hasPrefix("ERROR") } ?? lastLines.last ?? "no output"
+            throw CanvasAPIError.transport(underlying: "yt-dlp exited \(status) for \(sourceURL.absoluteString): \(why)")
         }
 
         // Find the produced media file.
@@ -166,17 +166,20 @@ public struct YTDLPVideoLocalizer: VideoLocalizing {
 
     /// Runs `executable` with `arguments`, streaming stdout/stderr lines to
     /// `onProgress` (parsing `[download]  42.3%`), and terminating the process
-    /// tree if it outlives `timeout`. Returns the exit status.
-    private static func run(executable: String,
-                            arguments: [String],
-                            workingDirectory: URL,
-                            timeout: Duration,
-                            onProgress: (@Sendable (Double) -> Void)?) async throws -> Int32 {
+    /// tree if it outlives `timeout`. Returns the exit status and the last few
+    /// non-progress lines, which hold yt-dlp's reason when it fails. The output
+    /// is always read: an undrained pipe fills and blocks the child.
+    static func run(executable: String,
+                    arguments: [String],
+                    workingDirectory: URL,
+                    timeout: Duration,
+                    onProgress: (@Sendable (Double) -> Void)?) async throws -> (Int32, [String]) {
 
         final class Holder: @unchecked Sendable {
             let process = Process()
             let pipe = Pipe()
             var buffer = Data()
+            var lastLines: [String] = []
             let lock = NSLock()
         }
         let holder = Holder()
@@ -193,25 +196,25 @@ public struct YTDLPVideoLocalizer: VideoLocalizing {
         holder.process.standardOutput = holder.pipe
         holder.process.standardError = holder.pipe
 
-        if let onProgress {
-            holder.pipe.fileHandleForReading.readabilityHandler = { fh in
-                let chunk = fh.availableData
-                guard !chunk.isEmpty else { return }
-                holder.lock.lock()
-                holder.buffer.append(chunk)
-                while let nl = holder.buffer.firstIndex(where: { $0 == 0x0A || $0 == 0x0D }) {
-                    let lineData = holder.buffer.subdata(in: holder.buffer.startIndex..<nl)
-                    holder.buffer.removeSubrange(holder.buffer.startIndex...nl)
-                    if let line = String(data: lineData, encoding: .utf8),
-                       let pct = parsePercent(line) {
-                        onProgress(pct)
-                    }
+        holder.pipe.fileHandleForReading.readabilityHandler = { fh in
+            let chunk = fh.availableData
+            guard !chunk.isEmpty else { return }
+            holder.lock.lock()
+            holder.buffer.append(chunk)
+            while let nl = holder.buffer.firstIndex(where: { $0 == 0x0A || $0 == 0x0D }) {
+                let lineData = holder.buffer.subdata(in: holder.buffer.startIndex..<nl)
+                holder.buffer.removeSubrange(holder.buffer.startIndex...nl)
+                guard let line = String(data: lineData, encoding: .utf8), !line.isEmpty else { continue }
+                if let pct = parsePercent(line) {
+                    onProgress?(pct)
+                } else {
+                    holder.lastLines = Array((holder.lastLines + [line]).suffix(5))
                 }
-                holder.lock.unlock()
             }
+            holder.lock.unlock()
         }
 
-        return try await withThrowingTaskGroup(of: Int32.self) { group in
+        let status = try await withThrowingTaskGroup(of: Int32.self) { group in
             group.addTask {
                 try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Int32, Error>) in
                     holder.process.terminationHandler = { proc in
@@ -230,9 +233,13 @@ public struct YTDLPVideoLocalizer: VideoLocalizing {
                 throw CanvasAPIError.transport(underlying: "video download timed out")
             }
             defer { group.cancelAll() }
-            let status = try await group.next()!
-            return status
+            return try await group.next()!
         }
+        let lastLines = holder.lock.withLock {
+            let rest = String(decoding: holder.buffer, as: UTF8.self)
+            return rest.isEmpty ? holder.lastLines : Array((holder.lastLines + [rest]).suffix(5))
+        }
+        return (status, lastLines)
     }
 
     static func parsePercent(_ line: String) -> Double? {

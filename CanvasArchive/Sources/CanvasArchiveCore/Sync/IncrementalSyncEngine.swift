@@ -121,6 +121,8 @@ public struct SyncRunSummary: Sendable {
     public var wasCancelled: Bool
     public var failureSummaryJSON: String?
     public var failures: [FailureEntry]
+    /// Linked items Canvas refused or no longer has; not failures.
+    public var unavailable: [FailureEntry] = []
 }
 
 // MARK: - IncrementalSyncEngine
@@ -365,7 +367,8 @@ public actor IncrementalSyncEngine {
             throttleWaitSeconds: rate.retryAfter ?? 0,
             wasCancelled: cancelled,
             failureSummaryJSON: summaryJSON,
-            failures: failures
+            failures: failures,
+            unavailable: await ledger.unavailable()
         )
 
         if let threshold = options.failFastThreshold, failures.count > threshold, !cancelled {
@@ -1153,6 +1156,8 @@ struct CourseGraph: Sendable {
     var quizzes: [QuizRaw] = []
     var calendarEvents: [CanvasCalendarEventDTO] = []
     var groups: [GroupRaw] = []
+    /// Linked files Canvas refused or no longer has; not downloaded.
+    var unavailableFileIDs: Set<Int> = []
 }
 
 extension IncrementalSyncEngine {
@@ -1515,11 +1520,27 @@ extension IncrementalSyncEngine {
         ).union(bodies.flatMap(Self.referencedFileIDs(inHTML:)))
             .union(topics.flatMap(\.attachments).map(\.canvasID))
             .subtracting(seenFileIDs)
+        var unavailableFileIDs = Set<Int>()
         for fileID in linkedFileIDs.sorted() {
             if cancellation.isCancelled { break }
-            guard let (data, _) = await guarded("file", "\(fileID)", .fetchingMetadata, ledger, {
-                try await api.data(for: canvasReq("files/\(fileID)"))
-            }), let f = await guarded("file", "\(fileID)", .fetchingMetadata, ledger, {
+            let data: Data
+            do {
+                (data, _) = try await api.data(for: canvasReq("files/\(fileID)"))
+            } catch CanvasAPIError.http(let status, _, _) where status == 403 || status == 404 {
+                // A page links to a file the teacher has since restricted or deleted.
+                unavailableFileIDs.insert(fileID)
+                await ledger.recordUnavailable(
+                    kind: "file", canvasKey: "\(fileID)",
+                    reason: status == 403 ? "Canvas doesn't let you open this file (HTTP 403)"
+                                          : "This file no longer exists in Canvas (HTTP 404)")
+                continue
+            } catch is CancellationError {
+                break
+            } catch {
+                await ledger.record(kind: "file", canvasKey: "\(fileID)", phase: .fetchingMetadata, error: error)
+                continue
+            }
+            guard let f = await guarded("file", "\(fileID)", .fetchingMetadata, ledger, {
                 try makeDecoder().decode(CanvasDTO.File.self, from: data)
             }) else { continue }
             let filename = f.filename ?? ""
@@ -1587,7 +1608,8 @@ extension IncrementalSyncEngine {
             folderFullNames: folderFullNames,
             quizzes: quizzes,
             calendarEvents: calendarEvents,
-            groups: groups
+            groups: groups,
+            unavailableFileIDs: unavailableFileIDs
         )
     }
 
@@ -1863,7 +1885,11 @@ extension IncrementalSyncEngine {
         }
 
         let rel = layout.relativePath(for: fileURL)
-        return (draft(hash: hash, localPath: rel, wrote: true,
+        // A video that failed to download (yt-dlp, network) leaves a link card;
+        // a hash that doesn't match the current localizer key gets the page
+        // redone on the next sync, so the download is retried.
+        let mediaFailed = result.mediaOutcomes.contains { if case .failed = $0 { true } else { false } }
+        return (draft(hash: mediaFailed ? hash + Self.retryMarker : hash, localPath: rel, wrote: true,
                       plain: HTMLStripper.plainText(from: result.html)),
                 result.assetRefs, result.mediaOutcomes)
     }
@@ -2184,6 +2210,7 @@ extension IncrementalSyncEngine {
 
         // --- files: verdict, pre-download supersede-copy, synthetic refs ---
         var fileDrafts: [FileDraft] = []
+        var unchangedFileIDs = Set<Int>()
         var supersededByPlanned: [String: String] = [:]
         let filesDir = layout.filesDirectory(forCourseDir: courseDir)
         for f in graph.files {
@@ -2217,7 +2244,9 @@ extension IncrementalSyncEngine {
                 // the file silently.
                 refs.append(DiscoveredAssetRef(kind: .file, originalURL: f.url ?? "",
                                                canvasFileID: f.canvasID, plannedRelativePath: planned))
-            case .unchanged, .relock, .orphan:
+            case .unchanged, .relock:
+                unchangedFileIDs.insert(f.canvasID)
+            case .orphan:
                 break
             }
             fileDrafts.append(FileDraft(
@@ -2234,7 +2263,15 @@ extension IncrementalSyncEngine {
         var bytes: Int64 = 0
         var batchFailures: [FailureEntry] = []
         if !refs.isEmpty, !cancellation.isCancelled {
-            let deduped = Self.dedupeRefs(refs)
+            // Files already reported unavailable would only fail again, and a
+            // redone page's links to unchanged files already on disk need nothing.
+            let deduped = Self.dedupeRefs(refs).filter { ref in
+                guard let id = ref.canvasFileID else { return true }
+                if graph.unavailableFileIDs.contains(id) { return false }
+                return !(unchangedFileIDs.contains(id)
+                         && FileManager.default.fileExists(
+                            atPath: courseDir.appendingPathComponent(ref.plannedRelativePath).path))
+            }
             // One Canvas file can be wanted at two paths (a group file that is
             // also the student's submission): it downloads once, then is copied.
             let otherPaths = Self.otherPlannedPaths(refs, kept: deduped)
@@ -2431,7 +2468,9 @@ extension IncrementalSyncEngine {
     /// re-localize every page once. 2 (2026-10-28): Studio/uploaded videos,
     /// real file names, attachments, module pages, offline link cards.
     /// 3 (2026-10-29): caption tracks and transcripts under Studio videos.
-    nonisolated static let localizerRevision = ":r3"
+    /// 4 (2026-10-29): YouTube downloads (an invalid yt-dlp flag made every
+    /// one fail, and those pages were stored as done).
+    nonisolated static let localizerRevision = ":r4"
 
     /// The part of a page's hash that says how it was localized: the media
     /// settings that change a page's HTML, and the localizer revision.
@@ -2439,6 +2478,9 @@ extension IncrementalSyncEngine {
         "|yt=\(media.youtube.rawValue),studio=\(media.canvasStudio.rawValue),"
             + "tools=\(media.externalTools.rawValue)" + localizerRevision
     }
+
+    /// Appended to a page's hash when one of its videos failed to download.
+    nonisolated static let retryMarker = "|retry"
 
     /// Whether a stored page hash was made by this localizer with these settings.
     nonisolated static func savedWithCurrentLocalizer(_ storedHash: String?, media: MediaPreferences) -> Bool {

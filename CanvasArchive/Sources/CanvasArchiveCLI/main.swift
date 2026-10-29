@@ -243,9 +243,10 @@ case "sync":
         print("""
         discovered \(summary.itemsDiscovered), updated \(summary.itemsUpdated), \
         \(summary.bytesDownloaded) bytes, \(summary.requestCount) requests, \
-        \(summary.failures.count) failure(s)
+        \(summary.failures.count) failure(s), \(summary.unavailable.count) unavailable
         """)
         for f in summary.failures.prefix(25) { print("  failed: \(f)") }
+        for u in summary.unavailable.prefix(25) { print("  unavailable: \(u.kind) \(u.canvasKey): \(u.message)") }
         // Compression runs after the sync, so the archive is complete first.
         if media.compressVideos { _ = await compressArchiveVideos(layout) }
         exit(summary.failures.isEmpty ? 0 : 1)
