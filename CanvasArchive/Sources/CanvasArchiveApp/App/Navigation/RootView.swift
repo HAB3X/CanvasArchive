@@ -40,6 +40,7 @@ private enum RootNav: Hashable {
     case whatIf
     case calendar
     case stats
+    case inbox
     case course(PersistentIdentifier)
 }
 
@@ -110,6 +111,13 @@ struct LoadedRootView: View {
 
     // MARK: Split (macOS / iPad)
 
+    /// `inbox/index.html`, written by the sync once the Inbox has been fetched.
+    private var inboxPage: URL? {
+        guard let root = env.archiveRoot else { return nil }
+        let page = root.appendingPathComponent("inbox/index.html")
+        return FileManager.default.fileExists(atPath: page.path) ? page : nil
+    }
+
     private var splitShell: some View {
         NavigationSplitView {
             List(selection: $nav) {
@@ -118,6 +126,9 @@ struct LoadedRootView: View {
                 Label("What-If", systemImage: "chart.line.uptrend.xyaxis").tag(RootNav.whatIf)
                 Label("Calendar", systemImage: "calendar").tag(RootNav.calendar)
                 Label("Stats", systemImage: "chart.bar.xaxis").tag(RootNav.stats)
+                if inboxPage != nil {
+                    Label("Inbox", systemImage: "tray").tag(RootNav.inbox)
+                }
 
                 Section("Courses") {
                     CourseSidebarList(organisations: false)
@@ -153,6 +164,11 @@ struct LoadedRootView: View {
             CalendarTimelineView(openCourse: { self.nav = .course($0) })
         case .stats:
             DegreeStatsView()
+        case .inbox:
+            if let inbox = inboxPage {
+                LocalHTMLView(source: .file(inbox), readAccessRoot: env.archiveRoot)
+                    .navigationTitle("Inbox")
+            }
         case .course(let id):
             CourseHomeView(courseID: id)
         }

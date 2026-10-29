@@ -143,3 +143,73 @@ struct CourseKindTests {
         #expect(!CourseKind.isOrganisation(accountName: nil, courseCode: "Econometric Analysis (2315AFE_3255)"))
     }
 }
+
+@Suite("Calendar, group and Inbox pages")
+struct ExtraPagesTests {
+    private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
+        let d = JSONDecoder(); d.dateDecodingStrategy = .iso8601
+        return try d.decode(T.self, from: Data(json.utf8))
+    }
+
+    @Test("Calendar events are listed in date order with time and place")
+    func calendar() throws {
+        let events = try decode([CanvasCalendarEventDTO].self, #"""
+        [{"id":2,"title":"Exam","start_at":"2026-08-18T04:00:00Z","end_at":"2026-08-18T06:00:00Z","location_name":"N50"},
+         {"id":1,"title":"Test 1","start_at":"2026-08-04T04:00:00Z","all_day":true,"description":"<p>Bring ID</p>"}]
+        """#)
+        let html = CalendarPage.html(courseName: "3315AFE", events: events)
+        let test1 = try #require(html.range(of: "Test 1")), exam = try #require(html.range(of: "Exam"))
+        #expect(test1.lowerBound < exam.lowerBound)
+        #expect(html.contains("N50") && html.contains("<p>Bring ID</p>"))
+        #expect(CalendarPage.html(courseName: "X", events: []).contains("no calendar events"))
+    }
+
+    @Test("A group page links its files for download and lists its pages")
+    func group() throws {
+        let g = try decode(CanvasGroupDTO.self, #"{"id":88121,"name":"NA Fri 12pm P2 G3","course_id":28904}"#)
+        let file = try decode(CanvasFileDTO.self, #"{"id":555,"display_name":"Draft.docx"}"#)
+        let raw = GroupRaw(group: g, files: [file], pages: [(title: "Plan", body: "<p>Steps</p>")], topics: [])
+        let html = GroupPage.html(raw)
+        #expect(html.contains(#"<a href="/files/555/download">Draft.docx</a>"#))
+        #expect(html.contains("<h2>Plan</h2>"))
+        #expect(raw.filesFolder == "groups/NA Fri 12pm P2 G3")
+        #expect(GroupPage.indexHTML([raw]).contains(#"<a href="88121.html">NA Fri 12pm P2 G3</a> — 1 file"#))
+    }
+
+    @Test("The Inbox shows each message with its author, keeps line breaks, and links saved attachments")
+    func inbox() throws {
+        let c = try decode(CanvasConversationDTO.self, #"""
+        {"id":1,"subject":"Extension","context_name":"3315AFE","last_message_at":"2026-07-16T23:21:11Z",
+         "participants":[{"id":7,"name":"Reza"},{"id":8,"name":"Marcus"}],
+         "messages":[{"id":2,"author_id":7,"created_at":"2026-07-16T23:21:11Z","body":"Approved.\nSee you","attachments":[{"id":9,"display_name":"form.pdf"}]}]}
+        """#)
+        let html = InboxPage.html([c]) { _ in "attachments/9-form.pdf" }
+        #expect(html.contains("<h2>Extension</h2>") && html.contains("<strong>Reza</strong>"))
+        #expect(html.contains("Approved.<br>See you"))
+        #expect(html.contains(#"<a href="attachments/9-form.pdf">form.pdf</a>"#))
+    }
+}
+
+@Suite("Shared files and new section folders")
+struct SharedPathTests {
+    @Test("A page in a section folder that doesn't exist yet still links up to the course")
+    func newSectionFolderPrefix() throws {
+        let rootPath = "/private/tmp/ctx-\(UUID().uuidString)"
+        try FileManager.default.createDirectory(atPath: rootPath + "/courses/C-1", withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: rootPath) }
+        let ctx = AssetPipeline.courseContext(root: URL(fileURLWithPath: rootPath),
+                                              htmlDir: URL(fileURLWithPath: rootPath + "/courses/C-1/groups"))
+        #expect(ctx.depthWithinCourse == 1)
+    }
+
+    @Test("A Canvas file wanted at two paths is downloaded once and listed for copying")
+    func otherPaths() {
+        let sub = DiscoveredAssetRef(kind: .file, originalURL: "a", canvasFileID: 7, plannedRelativePath: "submissions/7-Report.docx")
+        let group = DiscoveredAssetRef(kind: .file, originalURL: "b", canvasFileID: 7, plannedRelativePath: "files/groups/G3/Report.docx")
+        let solo = DiscoveredAssetRef(kind: .file, originalURL: "c", canvasFileID: 8, plannedRelativePath: "files/x.pdf")
+        let refs = [sub, group, group, solo]
+        let kept = IncrementalSyncEngine.dedupeRefs(refs)
+        #expect(kept.count == 2)
+        #expect(IncrementalSyncEngine.otherPlannedPaths(refs, kept: kept) == [7: ["files/groups/G3/Report.docx"]])
+    }
+}

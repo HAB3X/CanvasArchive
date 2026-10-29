@@ -319,6 +319,8 @@ public actor IncrementalSyncEngine {
         try saveContext("apply course results")
 
         // Indexing phase.
+        if !cancelled, !cancellation.isCancelled { await syncInbox(ledger: ledger) }
+
         await report(.indexing, detail: "Updating search index (\(allIndexDocs.count) docs, \(orphanDocIDs.count) removed)")
         if !allIndexDocs.isEmpty {
             do { try await index.upsert(allIndexDocs) }
@@ -1149,6 +1151,8 @@ struct CourseGraph: Sendable {
     var files: [FileRaw]
     var folderFullNames: [Int: String]
     var quizzes: [QuizRaw] = []
+    var calendarEvents: [CanvasCalendarEventDTO] = []
+    var groups: [GroupRaw] = []
 }
 
 extension IncrementalSyncEngine {
@@ -1553,6 +1557,24 @@ extension IncrementalSyncEngine {
             }
         }
 
+        // --- calendar events and the student's groups (full syncs only) ---
+        var calendarEvents: [CanvasCalendarEventDTO] = []
+        var groups: [GroupRaw] = []
+        if withPageBodies, courseFetched, !cancellation.isCancelled {
+            calendarEvents = await guardedList("calendar", key, ledger, {
+                try await api.all(canvasReq("calendar_events", [
+                    canvasQ("context_codes[]", "course_\(courseID)"), canvasQ("type", "event"),
+                    canvasQ("all_events", "true"), canvasQ("per_page", "100")
+                ]), as: CanvasDTO.CalendarEvent.self)
+            }) ?? []
+            let mine = await guardedList("group", key, ledger, {
+                try await api.all(canvasReq("users/self/groups", [canvasQ("per_page", "100")]), as: CanvasDTO.Group.self)
+            }) ?? []
+            for g in mine where g.courseID?.int == courseID {
+                groups.append(await fetchGroup(g, ledger: ledger))
+            }
+        }
+
         return CourseGraph(
             courseFetched: courseFetched, signInRefused: signInRefused, accountName: accountName,
             courseID: courseID, name: name, courseCode: code, term: term,
@@ -1563,7 +1585,9 @@ extension IncrementalSyncEngine {
             assignmentGroups: assignmentGroups,
             topics: topics, folders: folders, files: files,
             folderFullNames: folderFullNames,
-            quizzes: quizzes
+            quizzes: quizzes,
+            calendarEvents: calendarEvents,
+            groups: groups
         )
     }
 
@@ -1903,6 +1927,12 @@ extension IncrementalSyncEngine {
                                           folderPath: graph.folderFullNames[f.folderId ?? -1]))
             },
             uniquingKeysWith: { a, _ in a })
+        for g in graph.groups {
+            for f in g.files where fileIndex[f.id.int] == nil {
+                fileIndex[f.id.int] = FileNameHint(displayName: f.displayName ?? f.filename ?? "file-\(f.id.int)",
+                                                   folderPath: g.filesFolder)
+            }
+        }
         // Topic attachments usually live outside the course's Files tab (which
         // Griffith hides from students), so give them a named home too.
         for t in graph.topics {
@@ -2023,6 +2053,32 @@ extension IncrementalSyncEngine {
                 courseID: courseID, courseDir: courseDir, media: media, prior: nil, fileIndex: fileIndex, ledger: ledger)
             refs += r; mediaOutcomes += mo
             await itemDone(progress, courseID: courseID, outcomes: mo, detail: graph.name)
+        }
+
+        // --- calendar events and groups: pages only, like quizzes ---
+        if !graph.calendarEvents.isEmpty {
+            let (_, r, mo) = await localizeSection(
+                kind: "calendar", canvasKey: "calendar", canvasID: nil, title: "Calendar",
+                rawBody: CalendarPage.html(courseName: graph.name, events: graph.calendarEvents),
+                section: .calendar, stem: "events",
+                updatedAt: nil, lockedForUser: false, unlockAt: nil, lockAt: nil,
+                lockExplanation: nil, authorName: nil, postedAt: nil,
+                courseID: courseID, courseDir: courseDir, media: media, prior: nil, fileIndex: fileIndex, ledger: ledger)
+            refs += r; mediaOutcomes += mo
+        }
+        for g in graph.groups {
+            if cancellation.isCancelled { break }
+            let (_, r, mo) = await localizeSection(
+                kind: "group", canvasKey: String(g.group.id.int), canvasID: g.group.id.int, title: g.group.name ?? "Group",
+                rawBody: GroupPage.html(g), section: .groups, stem: String(g.group.id.int),
+                updatedAt: nil, lockedForUser: false, unlockAt: nil, lockAt: nil,
+                lockExplanation: nil, authorName: nil, postedAt: nil,
+                courseID: courseID, courseDir: courseDir, media: media, prior: nil, fileIndex: fileIndex, ledger: ledger)
+            refs += r; mediaOutcomes += mo
+        }
+        if !graph.groups.isEmpty {
+            let index = layout.htmlDirectory(forCourseDir: courseDir, section: .groups).appendingPathComponent("index.html")
+            try? Data(GroupPage.indexHTML(graph.groups).utf8).write(to: index, options: .atomic)
         }
 
         // --- announcements + discussions ---
@@ -2174,6 +2230,9 @@ extension IncrementalSyncEngine {
         var batchFailures: [FailureEntry] = []
         if !refs.isEmpty, !cancellation.isCancelled {
             let deduped = Self.dedupeRefs(refs)
+            // One Canvas file can be wanted at two paths (a group file that is
+            // also the student's submission): it downloads once, then is copied.
+            let otherPaths = Self.otherPlannedPaths(refs, kept: deduped)
             await report(.downloadingAssets, courseID: courseID, total: deduped.count,
                          detail: "\(deduped.count) asset(s)", bytes: await progress.bytes)
             let byOriginal = Dictionary(deduped.map { ($0.originalURL, $0) }, uniquingKeysWith: { a, _ in a })
@@ -2194,6 +2253,24 @@ extension IncrementalSyncEngine {
                         bytes: max(0, df.bytes), state: .complete, lastError: nil,
                         isPresignedRedirect: df.followedPresignedRedirect, canvasUpdatedAt: nil,
                         supersedesRelativePath: supersededByPlanned[planned]))
+                    for other in ref?.canvasFileID.flatMap({ otherPaths[$0] }) ?? [] {
+                        let dest = courseDir.appendingPathComponent(other)
+                        if !FileManager.default.fileExists(atPath: dest.path) {
+                            try? FileManager.default.createDirectory(at: dest.deletingLastPathComponent(),
+                                                                     withIntermediateDirectories: true)
+                            // APFS clones the file: a second path costs no extra space.
+                            try? FileManager.default.copyItem(at: df.url, to: dest)
+                        }
+                        guard FileManager.default.fileExists(atPath: dest.path) else { continue }
+                        assetOutcomes.append(AssetOutcome(
+                            relativePath: layout.relativePath(for: dest),
+                            sourceURL: ref?.originalURL ?? key, canvasFileID: ref?.canvasFileID,
+                            originRole: Self.role(for: ref?.kind),
+                            sha256: df.sha256, etag: df.etag, mimeType: df.mimeType,
+                            bytes: max(0, df.bytes), state: .complete, lastError: nil,
+                            isPresignedRedirect: df.followedPresignedRedirect, canvasUpdatedAt: nil,
+                            supersedesRelativePath: nil))
+                    }
                 case .failure(let err):
                     let ref = byOriginal[key] ?? byPlanned[key]
                     // `plannedRelativePath` is course-dir-relative; every other
@@ -2262,6 +2339,71 @@ extension IncrementalSyncEngine {
     }
 
     // MARK: Static leaf helpers
+
+    /// Writes `inbox/index.html` with every Inbox conversation (received, sent
+    /// and archived) and saves message attachments beside it, once each.
+    nonisolated func syncInbox(ledger: FailureLedger) async {
+        var byID: [Int: Int] = [:]
+        for scope in ["", "sent", "archived"] {
+            let query = [canvasQ("per_page", "100")] + (scope.isEmpty ? [] : [canvasQ("scope", scope)])
+            for c in await guardedList("inbox", scope.isEmpty ? "inbox" : scope, ledger, {
+                try await api.all(canvasReq("conversations", query), as: CanvasDTO.Conversation.self)
+            }) ?? [] { byID[c.id.int] = c.id.int }
+        }
+        var conversations: [CanvasConversationDTO] = []
+        for id in byID.keys.sorted() {
+            guard let (data, _) = await guarded("inbox", "\(id)", .fetchingMetadata, ledger, {
+                try await api.data(for: canvasReq("conversations/\(id)"))
+            }), let c = await guarded("inbox", "\(id)", .fetchingMetadata, ledger, {
+                try makeDecoder().decode(CanvasDTO.Conversation.self, from: data)
+            }) else { continue }
+            conversations.append(c)
+        }
+
+        let inbox = layout.root.appendingPathComponent("inbox", isDirectory: true)
+        try? FileManager.default.createDirectory(at: inbox.appendingPathComponent("attachments"),
+                                                 withIntermediateDirectories: true)
+        var saved: [Int: String] = [:]
+        let base = api.environment.baseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        for a in conversations.flatMap({ ($0.messages ?? []).flatMap { $0.attachments ?? [] } }) where saved[a.id.int] == nil {
+            let rel = "attachments/\(a.id.int)-\(PathSanitizer.component(a.displayName ?? a.filename ?? "attachment"))"
+            let dest = inbox.appendingPathComponent(rel)
+            if FileManager.default.fileExists(atPath: dest.path) { saved[a.id.int] = rel; continue }
+            guard let url = URL(string: "\(base)/files/\(a.id.int)/download?download_frd=1") else { continue }
+            if await guarded("inboxAttachment", "\(a.id.int)", .downloadingAssets, ledger, {
+                try await api.downloadFile(canvasFileID: a.id.int, downloadURL: url, into: dest,
+                                           expectedETag: nil, progress: nil)
+            }) != nil { saved[a.id.int] = rel }
+        }
+        let html = InboxPage.html(conversations) { saved[$0.id.int] }
+        do { try Data(html.utf8).write(to: inbox.appendingPathComponent("index.html"), options: .atomic) }
+        catch { await ledger.record(kind: "inbox", canvasKey: "index", phase: .localizingHTML, error: error) }
+    }
+
+    /// Files, pages and discussions the student can see in one of their groups.
+    /// Lists a group hides from students are skipped, not failures.
+    nonisolated func fetchGroup(_ g: CanvasGroupDTO, ledger: FailureLedger) async -> GroupRaw {
+        let gid = g.id.int
+        let key = "group-\(gid)"
+        let files = await guardedList("groupFile", key, ledger, {
+            try await api.all(canvasReq("groups/\(gid)/files", [canvasQ("per_page", "100")]), as: CanvasDTO.File.self)
+        }) ?? []
+        var pages: [(title: String, body: String)] = []
+        for p in await guardedList("groupPage", key, ledger, {
+            try await api.all(canvasReq("groups/\(gid)/pages", [canvasQ("per_page", "100")]), as: CanvasDTO.Page.self)
+        }) ?? [] {
+            let slug = p.url
+            guard let (data, _) = await guarded("groupPage", "\(key)/\(slug)", .fetchingMetadata, ledger, {
+                try await api.data(for: canvasReq("groups/\(gid)/pages/\(slug)"))
+            }), let full = try? makeDecoder().decode(CanvasDTO.Page.self, from: data) else { continue }
+            pages.append((title: full.title ?? slug, body: full.body ?? ""))
+        }
+        let topics = (await guardedList("groupDiscussion", key, ledger, {
+            try await api.all(canvasReq("groups/\(gid)/discussion_topics", [canvasQ("per_page", "100")]),
+                              as: CanvasDTO.DiscussionTopic.self)
+        }) ?? []).map { (title: $0.title ?? "Discussion", message: $0.message ?? "") }
+        return GroupRaw(group: g, files: files, pages: pages, topics: topics)
+    }
 
     /// A quiz's questions, or why there are none. A refusal is the normal case
     /// for students, so it is a note on the page, not a sync failure.
@@ -2412,6 +2554,21 @@ extension IncrementalSyncEngine {
         // `a-b.pdf` on disk). Course-dir-relative, like `plannedRelativePath`.
         DefaultPathPlanner().file(id: f.canvasID, displayName: f.name,
                                   folderPath: f.folderId.flatMap { folderFullNames[$0] })
+    }
+
+    /// For each Canvas file id, the planned paths other than the one `kept` downloads to.
+    nonisolated static func otherPlannedPaths(_ refs: [DiscoveredAssetRef],
+                                              kept: [DiscoveredAssetRef]) -> [Int: [String]] {
+        let keptPath = Dictionary(kept.compactMap { r in r.canvasFileID.map { ($0, r.plannedRelativePath) } },
+                                  uniquingKeysWith: { a, _ in a })
+        var out: [Int: [String]] = [:]
+        for r in refs {
+            guard let id = r.canvasFileID, !r.plannedRelativePath.isEmpty,
+                  r.plannedRelativePath != keptPath[id],
+                  !(out[id] ?? []).contains(r.plannedRelativePath) else { continue }
+            out[id, default: []].append(r.plannedRelativePath)
+        }
+        return out
     }
 
     nonisolated static func dedupeRefs(_ refs: [DiscoveredAssetRef]) -> [DiscoveredAssetRef] {

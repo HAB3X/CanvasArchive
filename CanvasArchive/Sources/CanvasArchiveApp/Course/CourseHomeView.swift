@@ -15,7 +15,7 @@ import CanvasArchiveCore
 // MARK: - Section model
 
 enum CourseSection: String, CaseIterable, Identifiable, Hashable {
-    case home, modules, syllabus, announcements, discussions, assignments, whatIf, files, pages
+    case home, modules, syllabus, announcements, discussions, assignments, whatIf, files, pages, calendar, groups
 
     var id: String { rawValue }
 
@@ -30,6 +30,8 @@ enum CourseSection: String, CaseIterable, Identifiable, Hashable {
         case .whatIf: "What-If"
         case .files: "Files"
         case .pages: "Pages"
+        case .calendar: "Calendar"
+        case .groups: "Groups"
         }
     }
 
@@ -44,6 +46,8 @@ enum CourseSection: String, CaseIterable, Identifiable, Hashable {
         case .whatIf: "chart.line.uptrend.xyaxis"
         case .files: "folder"
         case .pages: "doc.richtext"
+        case .calendar: "calendar"
+        case .groups: "person.3"
         }
     }
 
@@ -61,6 +65,7 @@ enum CourseSection: String, CaseIterable, Identifiable, Hashable {
         case .whatIf: []
         case .files: ["files"]
         case .pages: ["pages", "wiki"]
+        case .calendar, .groups: []      // shown only when the sync saved their pages
         }
     }
 }
@@ -71,6 +76,7 @@ struct CourseHomeView: View {
     let courseID: PersistentIdentifier
 
     @Environment(\.modelContext) private var modelContext
+    @Environment(AppEnvironment.self) private var env
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var hSize
     #endif
@@ -161,7 +167,24 @@ struct CourseHomeView: View {
             FilesTreeView(courseCanvasID: course.canvasID)
         case .pages:
             PagesListView(courseCanvasID: course.canvasID)
+        case .calendar, .groups:
+            if let page = savedPage(section, course: course) {
+                LocalHTMLView(source: .file(page), readAccessRoot: env.archiveRoot)
+            }
         }
+    }
+
+    /// The page the sync wrote for a section that has no store entity.
+    private func savedPage(_ section: CourseSection, course: Course) -> URL? {
+        guard let layout = env.layout else { return nil }
+        let dir = layout.courseDirectory(courseCode: course.courseCode, canvasID: course.canvasID)
+        let page: URL
+        switch section {
+        case .calendar: page = layout.htmlDirectory(forCourseDir: dir, section: .calendar).appendingPathComponent("events.html")
+        case .groups: page = layout.htmlDirectory(forCourseDir: dir, section: .groups).appendingPathComponent("index.html")
+        default: return nil
+        }
+        return FileManager.default.fileExists(atPath: page.path) ? page : nil
     }
 
     @ViewBuilder private func courseHome(_ course: Course) -> some View {
@@ -184,7 +207,9 @@ struct CourseHomeView: View {
     // MARK: Tab visibility
 
     private func visibleSections(for course: Course) -> [CourseSection] {
-        guard !course.tabs.isEmpty else { return CourseSection.allCases }   // not yet synced
+        guard !course.tabs.isEmpty else {                                  // not yet synced
+            return CourseSection.allCases.filter { ![.calendar, .groups].contains($0) || hasArchivedContent($0, course: course) }
+        }
         let visibleIDs = Set(course.tabs.filter { !$0.isHidden }.map(\.canvasID))
         return CourseSection.allCases.filter { section in
             section == .home
@@ -211,6 +236,7 @@ struct CourseHomeView: View {
         case .whatIf: !course.assignments.isEmpty
         case .files: !course.fileTree.isEmpty
         case .pages: !course.pages.isEmpty
+        case .calendar, .groups: savedPage(section, course: course) != nil
         }
     }
 }

@@ -529,9 +529,11 @@ public actor AssetPipeline: AssetPipelining {
     /// Pure form of `courseContext(for:)` — see that method's doc. Extracted so
     /// the `../` arithmetic can be unit-tested without an actor instance.
     nonisolated static func courseContext(root: URL, htmlDir: URL) -> CourseContext {
-        let rootComps = root.standardizedFileURL.pathComponents
+        // `/private` alias removed on both: a section folder created for the first
+        // time (here, not yet on disk) would otherwise not compare as inside the root.
+        let rootComps = ArchiveLayout.comparableComponents(root)
         let dir = htmlDir.standardizedFileURL
-        let dirComps = dir.pathComponents
+        let dirComps = ArchiveLayout.comparableComponents(dir)
 
         let underRoot = dirComps.count > rootComps.count
             && Array(dirComps.prefix(rootComps.count)) == rootComps
@@ -544,10 +546,10 @@ public actor AssetPipeline: AssetPipelining {
         // If `htmlDir` is already at or above that level, use it as-is.
         let courseDepth = rootComps.count + 2
         var courseDir = dir
-        while courseDir.standardizedFileURL.pathComponents.count > courseDepth {
+        while ArchiveLayout.comparableComponents(courseDir).count > courseDepth {
             courseDir = courseDir.deletingLastPathComponent()
         }
-        let courseComps = courseDir.standardizedFileURL.pathComponents.count
+        let courseComps = ArchiveLayout.comparableComponents(courseDir).count
         let depthWithin = max(0, dirComps.count - courseComps)
 
         return CourseContext(courseDir: courseDir,

@@ -844,6 +844,74 @@ public struct CanvasQuizQuestionDTO: Decodable, Sendable {
     }
 }
 
+/// `GET /api/v1/calendar_events?context_codes[]=course_:id&type=event&all_events=true`.
+public struct CanvasCalendarEventDTO: Decodable, Sendable {
+    public var id: CanvasID
+    public var title: String?
+    public var startAt: Date?
+    public var endAt: Date?
+    public var allDay: Bool?
+    public var locationName: String?
+    public var locationAddress: String?
+    public var description: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, description
+        case startAt = "start_at"
+        case endAt = "end_at"
+        case allDay = "all_day"
+        case locationName = "location_name"
+        case locationAddress = "location_address"
+    }
+}
+
+/// `GET /api/v1/users/self/groups` — the student's own groups.
+public struct CanvasGroupDTO: Decodable, Sendable {
+    public var id: CanvasID
+    public var name: String?
+    public var courseID: CanvasID?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name
+        case courseID = "course_id"
+    }
+}
+
+/// `GET /api/v1/conversations/:id` — an Inbox conversation with its messages.
+public struct CanvasConversationDTO: Decodable, Sendable {
+    public var id: CanvasID
+    public var subject: String?
+    public var contextName: String?
+    public var lastMessageAt: Date?
+    public var participants: [Participant]?
+    public var messages: [Message]?
+
+    public struct Participant: Decodable, Sendable {
+        public var id: CanvasID
+        public var name: String?
+    }
+
+    public struct Message: Decodable, Sendable {
+        public var id: CanvasID
+        public var authorID: CanvasID?
+        public var createdAt: Date?
+        public var body: String?
+        public var attachments: [CanvasFileDTO]?
+
+        private enum CodingKeys: String, CodingKey {
+            case id, body, attachments
+            case authorID = "author_id"
+            case createdAt = "created_at"
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, subject, participants, messages
+        case contextName = "context_name"
+        case lastMessageAt = "last_message_at"
+    }
+}
+
 public enum CanvasDTO {
     public typealias Course = CanvasCourseDTO
     public typealias Term = CanvasTermDTO
@@ -873,5 +941,8 @@ public enum CanvasDTO {
     public typealias CodableValue = CanvasCodableValue
     public typealias ID = CanvasID
     public typealias Quiz = CanvasQuizDTO
+    public typealias CalendarEvent = CanvasCalendarEventDTO
+    public typealias Group = CanvasGroupDTO
+    public typealias Conversation = CanvasConversationDTO
     public typealias QuizQuestion = CanvasQuizQuestionDTO
 }
