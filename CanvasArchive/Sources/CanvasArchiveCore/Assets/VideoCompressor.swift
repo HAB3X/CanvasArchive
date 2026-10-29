@@ -62,9 +62,9 @@ public enum VideoCompressor {
             return .alreadyHEVC
         }
 
+        // Unique per attempt: two compressors must never share (or delete) a temp file.
         let temp = url.deletingLastPathComponent()
-            .appendingPathComponent(".\(url.deletingPathExtension().lastPathComponent).compressing.mp4")
-        try? FileManager.default.removeItem(at: temp)
+            .appendingPathComponent(".\(url.deletingPathExtension().lastPathComponent).compressing-\(UUID().uuidString).mp4")
         do {
             try await encode(asset: asset, video: video, to: temp, bitRateFactor: bitRateFactor)
         } catch {
@@ -86,9 +86,18 @@ public enum VideoCompressor {
     /// Compresses every saved lecture video (`media/video/*.mp4` in each
     /// course), one at a time, reporting after each. Deletes temp files left by
     /// an interrupted pass first. Course files are never touched.
+    ///
+    /// Only one pass runs per archive at a time, across processes (the app and
+    /// the CLI clashed on 2026-10-28): a pass that finds the archive's lock
+    /// held returns at once with `total == 0`.
     public static func compressSavedVideos(in layout: any ArchiveLayoutProviding,
                                            progress: @Sendable (VideoCompressionPass) async -> Void = { _ in })
         async -> VideoCompressionPass {
+        guard let lock = ArchiveLock(root: layout.root, name: ".video-compression.lock") else {
+            log.notice("Another compression pass holds this archive; skipping")
+            return VideoCompressionPass()
+        }
+        defer { lock.release() }
         let fm = FileManager.default
         var videos: [URL] = []
         let courses = (try? fm.contentsOfDirectory(at: layout.coursesRoot, includingPropertiesForKeys: nil)) ?? []
@@ -97,7 +106,7 @@ public enum VideoCompressor {
             for file in ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
                 .sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
                 let name = file.lastPathComponent
-                if name.hasPrefix("."), name.contains(".compressing.mp4") {
+                if name.hasPrefix("."), name.contains(".compressing") {
                     try? fm.removeItem(at: file)
                 } else if !name.hasPrefix("."), file.pathExtension.lowercased() == "mp4" {
                     videos.append(file)
@@ -207,6 +216,24 @@ public enum VideoCompressor {
 
     private static func fileSize(_ url: URL) throws -> Int64 {
         Int64(try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
+    }
+}
+
+/// An exclusive, non-blocking `flock` on a file in the archive. Held for the
+/// lifetime of a compression pass; released explicitly or when the process exits.
+final class ArchiveLock: @unchecked Sendable {
+    private let fd: Int32
+
+    init?(root: URL, name: String) {
+        let fd = open(root.appendingPathComponent(name).path, O_CREAT | O_RDWR, 0o644)
+        guard fd >= 0 else { return nil }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { close(fd); return nil }
+        self.fd = fd
+    }
+
+    func release() {
+        flock(fd, LOCK_UN)
+        close(fd)
     }
 }
 

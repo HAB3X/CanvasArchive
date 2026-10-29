@@ -105,4 +105,29 @@ struct VideoCompressorTests {
         #expect(!FileManager.default.fileExists(atPath: stale.path))
         #expect(await seen.updates.map(\.done) == [0, 1])
     }
+
+    @Test("Only one compression pass runs per archive; a second one steps aside")
+    func onePassAtATime() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("lock-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let layout = ArchiveLayout(root: root)
+        let videoDir = layout.mediaDirectory(forCourseDir: layout.courseDirectory(courseCode: "C", canvasID: 1))
+            .appendingPathComponent("video")
+        try FileManager.default.createDirectory(at: videoDir, withIntermediateDirectories: true)
+        let video = videoDir.appendingPathComponent("lecture.mp4")
+        try FileManager.default.moveItem(at: try await makeH264Clip(), to: video)
+        let stale = videoDir.appendingPathComponent(".lecture.compressing-OTHER.mp4")
+        try Data(count: 10).write(to: stale)
+
+        // Another pass (here: another holder of the same lock) is running.
+        let other = try #require(ArchiveLock(root: root, name: ".video-compression.lock"))
+        let skipped = await VideoCompressor.compressSavedVideos(in: layout)
+        #expect(skipped == VideoCompressionPass())
+        #expect(FileManager.default.fileExists(atPath: stale.path))   // its temp file is left alone
+        other.release()
+
+        let ran = await VideoCompressor.compressSavedVideos(in: layout)
+        #expect(ran.total == 1 && ran.done == 1)
+        #expect(!FileManager.default.fileExists(atPath: stale.path))
+    }
 }
