@@ -1853,11 +1853,34 @@ extension IncrementalSyncEngine {
         }
         let code = graph.courseCode.isEmpty ? "course-\(courseID)" : graph.courseCode
         let courseDir = layout.courseDirectory(courseCode: code, canvasID: courseID)
+        let launches = media.canvasStudio == .downloadWhenPermitted ? Self.studioLaunches(in: graph) : []
         let progress = CourseProgress(
             courseDir: courseDir,
             total: (graph.syllabusBody?.isEmpty == false ? 1 : 0) + graph.pages.count + graph.assignments.count
-                + graph.quizzes.count + graph.topics.count)
+                + graph.quizzes.count + graph.topics.count + launches.count)
         try? FileManager.default.createDirectory(at: courseDir, withIntermediateDirectories: true)
+
+        // Studio videos dominate a course's time. Fetch them a few at a time up
+        // front; page localization then finds each one already saved.
+        if !launches.isEmpty, !cancellation.isCancelled {
+            await withTaskGroup(of: Void.self) { group in
+                var pending = launches.makeIterator()
+                func addNext() -> Bool {
+                    guard !cancellation.isCancelled, let l = pending.next() else { return false }
+                    group.addTask {
+                        let saved = await self.pipeline.localizeStudioVideo(
+                            courseID: courseID, launchURL: l.url, mediaID: l.mediaID, title: l.title,
+                            courseDir: courseDir, maxHeight: media.maxVideoHeight)
+                        let outcomes: [MediaRewriteOutcome] = (try? saved.get()).map { [.localizedVideo(relativePath: $0)] } ?? []
+                        await self.itemDone(progress, courseID: courseID, outcomes: outcomes,
+                                            detail: "Lecture video: \(l.title ?? "untitled")")
+                    }
+                    return true
+                }
+                for _ in 0..<Self.parallelVideoDownloads { _ = addNext() }
+                while await group.next() != nil { _ = addNext() }
+            }
+        }
 
         var refs: [DiscoveredAssetRef] = []
         var mediaOutcomes: [MediaRewriteOutcome] = []
@@ -2256,6 +2279,39 @@ extension IncrementalSyncEngine {
     /// re-localize every page once. 2 (2026-10-28): Studio/uploaded videos,
     /// real file names, attachments, module pages, offline link cards.
     nonisolated static let localizerRevision = ":r2"
+
+    /// Lecture videos downloaded at once during a sync's prefetch.
+    nonisolated static let parallelVideoDownloads = 3
+
+    /// Every Studio video a course's bodies and module items launch, once each
+    /// (by media id), with the title the page or item gives it.
+    nonisolated static func studioLaunches(in graph: CourseGraph) -> [(url: URL, mediaID: String, title: String?)] {
+        var bodies = graph.pages.compactMap(\.body) + graph.assignments.compactMap(\.description)
+            + graph.topics.compactMap(\.message)
+        if let syllabus = graph.syllabusBody { bodies.append(syllabus) }
+        let links = graph.modules.flatMap(\.items).filter { $0.kindRaw == "ExternalTool" }
+            .compactMap { item in item.externalURL.map { (url: $0, title: item.title) } }
+        return studioLaunches(bodies: bodies, moduleLinks: links)
+    }
+
+    nonisolated static func studioLaunches(bodies: [String], moduleLinks: [(url: String, title: String)])
+        -> [(url: URL, mediaID: String, title: String?)] {
+        var seen = Set<String>()
+        var out: [(url: URL, mediaID: String, title: String?)] = []
+        func add(_ url: URL, _ mediaID: String, _ title: String?) {
+            if seen.insert(mediaID).inserted { out.append((url, mediaID, title)) }
+        }
+        let detector = YouTubeAndMediaDetector(canvasHost: nil)
+        for body in bodies {
+            for m in detector.matches(in: body) {
+                if let launch = m.studioLaunchURL, let id = m.studioMediaID { add(launch, id, m.title) }
+            }
+        }
+        for link in moduleLinks {
+            if let studio = YouTubeAndMediaDetector.studioLaunch(from: link.url) { add(studio.url, studio.mediaID, link.title) }
+        }
+        return out
+    }
 
     /// Reports one more page / assignment / quiz / topic finished, with the
     /// bytes of lecture videos it saved.

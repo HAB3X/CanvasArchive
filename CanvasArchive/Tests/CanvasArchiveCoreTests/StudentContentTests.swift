@@ -103,4 +103,30 @@ struct StudentContentTests {
         await limiter.willSend()
         #expect(await limiter.snapshot.requestsSent == 2)
     }
+
+    @Test("Every Studio video in a course is found once, from page embeds and module links")
+    func studioLaunchesFoundOnce() {
+        let launch = "https://school.instructuremedia.com/lti/launch?custom_arc_media_id=m-1"
+        let wrapped = "https://lms.example.edu/courses/1/external_tools/retrieve?url="
+            + launch.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
+        let body = #"<iframe title="Week 1" src="\#(wrapped.replacingOccurrences(of: "&", with: "&amp;"))"></iframe>"#
+        let other = #"<iframe src="https://school.instructuremedia.com/lti/launch?custom_arc_media_id=m-2"></iframe>"#
+        let found = IncrementalSyncEngine.studioLaunches(
+            bodies: [body, body, other],
+            moduleLinks: [(url: wrapped, title: "Week 1 lecture"), (url: "https://example.com/x", title: "Web")])
+        #expect(found.map(\.mediaID) == ["m-1", "m-2"])
+        #expect(found.first?.title == "Week 1")
+    }
+
+    @Test("A saved Studio video is reused whatever title it was saved under")
+    func savedVideoReused() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sv-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let saved = AssetPipeline.studioVideoPath(mediaID: "m-1", title: "Week 1")
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent("media/video"), withIntermediateDirectories: true)
+        try Data(count: 10).write(to: dir.appendingPathComponent(saved))
+        #expect(AssetPipeline.savedStudioVideo(mediaID: "m-1", courseDir: dir) == saved)
+        #expect(AssetPipeline.studioVideoPath(mediaID: "m-1", title: "Week 1 lecture") != saved)
+        #expect(AssetPipeline.savedStudioVideo(mediaID: "m-2", courseDir: dir) == nil)
+    }
 }

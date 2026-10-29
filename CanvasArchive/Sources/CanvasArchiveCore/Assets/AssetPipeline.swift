@@ -304,11 +304,13 @@ public actor AssetPipeline: AssetPipelining {
                                     title: String?,
                                     courseDir: URL,
                                     maxHeight: Int) async -> Result<String, StudioError> {
+        // The same video under another title (a page embed and a module item
+        // name it differently) is the same file: reuse it.
+        if let existing = Self.savedStudioVideo(mediaID: mediaID, courseDir: courseDir) {
+            return .success(existing)
+        }
         let rel = Self.studioVideoPath(mediaID: mediaID, title: title)
         let dest = courseDir.appendingPathComponent(rel)
-        if let size = try? dest.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 0 {
-            return .success(rel)
-        }
         do {
             let video = try await CanvasStudioClient(api: api).video(courseID: courseID, launchURL: launchURL)
             guard let chosen = StudioMediaSources.choose(from: video.sources, maxHeight: maxHeight) else {
@@ -327,6 +329,18 @@ public actor AssetPipeline: AssetPipelining {
     static func studioVideoPath(mediaID: String, title: String?) -> String {
         let stem = PathSanitizer.component(title ?? "studio-video", maxLength: 60)
         return "media/video/\(stem)-\(ContentHasher.hashHTML(mediaID).prefix(10)).mp4"
+    }
+
+    /// The course-relative path of a non-empty saved copy of this Studio media,
+    /// whatever title it was saved under.
+    static func savedStudioVideo(mediaID: String, courseDir: URL) -> String? {
+        let suffix = "-\(ContentHasher.hashHTML(mediaID).prefix(10)).mp4"
+        let dir = courseDir.appendingPathComponent("media/video")
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+        guard let name = names.first(where: { $0.hasSuffix(suffix) && !$0.hasPrefix(".") }),
+              let size = try? dir.appendingPathComponent(name).resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              size > 0 else { return nil }
+        return "media/video/\(name)"
     }
 
     /// A relative archive path to a video file (no scheme, not site-absolute).
