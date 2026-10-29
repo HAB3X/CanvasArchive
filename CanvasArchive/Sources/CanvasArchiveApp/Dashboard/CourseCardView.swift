@@ -101,6 +101,12 @@ struct CourseCardView: View {
                         }
                         .clipped()
                         .allowsHitTesting(false)
+                } else {
+                    // No Canvas course image: a generated banner keeps every card alike.
+                    GeneratedCourseBanner(canvasID: course.canvasID, courseCode: course.courseCode, name: course.name)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: Self.bannerHeight)
+                        .allowsHitTesting(false)
                 }
                 VStack(alignment: .leading, spacing: Spacing.s) {
                     HStack(alignment: .top) {

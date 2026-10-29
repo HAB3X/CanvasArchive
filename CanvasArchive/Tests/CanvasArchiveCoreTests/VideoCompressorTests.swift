@@ -6,7 +6,7 @@ import AVFoundation
 @Suite("Video compression")
 struct VideoCompressorTests {
 
-    /// A 2-second 320x240 H.264 clip with moving stripes, at a generous bit rate.
+    /// A 2-second 320x240 H.264 clip of slide-like content, at a generous bit rate.
     private func makeH264Clip() async throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("clip-\(UUID().uuidString).mp4")
         let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
@@ -30,9 +30,13 @@ struct VideoCompressorTests {
             let stride = CVPixelBufferGetBytesPerRow(pb)
             for y in 0..<240 {
                 for x in 0..<320 {
-                    let v = UInt8(truncatingIfNeeded: (x * 7 + y * 3 + frame * 11) ^ (x * y))
+                    // Slide-like: a smooth background with a block sliding across it,
+                    // so HEVC reliably beats H.264 (pure noise made the outcome a
+                    // coin flip under parallel-test load).
+                    let inBlock = abs(x - (40 + frame * 3)) < 30 && abs(y - 120) < 30
+                    let v = inBlock ? UInt8(230) : UInt8(truncatingIfNeeded: (x + y) / 3)
                     let p = base + y * stride + x * 4
-                    p[0] = v; p[1] = v &* 3; p[2] = v &+ 90; p[3] = 255
+                    p[0] = v; p[1] = v &+ 20; p[2] = inBlock ? 40 : 200; p[3] = 255
                 }
             }
             CVPixelBufferUnlockBaseAddress(pb, [])
