@@ -24,20 +24,47 @@ public enum Captions {
         return "WEBVTT\n\n" + lines.joined(separator: "\n")
     }
 
+    /// One timed line of captions.
+    public struct Cue: Sendable, Equatable {
+        public var start: Double
+        public var end: Double
+        public var text: String
+    }
+
+    /// The cues of a WebVTT file, tags removed, in file order. A cue whose
+    /// times can't be read is skipped.
+    public static func cues(fromWebVTT vtt: String) -> [Cue] {
+        vtt.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n\n").compactMap { block in
+            let lines = block.split(separator: "\n").map(String.init)
+            guard let timing = lines.firstIndex(where: { $0.contains("-->") }) else { return nil }
+            let times = lines[timing].components(separatedBy: "-->")
+            guard times.count == 2, let start = seconds(times[0]),
+                  let end = seconds(times[1].split(separator: " ", omittingEmptySubsequences: true).first.map(String.init) ?? "")
+            else { return nil }
+            let text = lines[(timing + 1)...]
+                .map { $0.replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression) }
+                .joined(separator: "\n")
+                .trimmingCharacters(in: .whitespaces)
+            return text.isEmpty ? nil : Cue(start: start, end: end, text: text)
+        }
+    }
+
+    /// "01:02:03.500" or "02:03.500" → seconds.
+    static func seconds(_ stamp: String) -> Double? {
+        let parts = stamp.trimmingCharacters(in: .whitespaces).split(separator: ":")
+        guard (2...3).contains(parts.count) else { return nil }
+        var total = 0.0
+        for part in parts {
+            guard let v = Double(part) else { return nil }
+            total = total * 60 + v
+        }
+        return total
+    }
+
     /// The spoken text of a WebVTT file, cue numbers, times and tags removed,
     /// with cues joined into running text.
     public static func transcript(fromWebVTT vtt: String) -> String {
-        var words: [String] = []
-        for block in vtt.components(separatedBy: "\n\n") {
-            let lines = block.split(separator: "\n").map(String.init)
-            guard let timing = lines.firstIndex(where: { $0.contains("-->") }) else { continue }
-            let text = lines[(timing + 1)...]
-                .map { $0.replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression) }
-                .joined(separator: " ")
-                .trimmingCharacters(in: .whitespaces)
-            if !text.isEmpty { words.append(text) }
-        }
-        return words.joined(separator: " ")
+        cues(fromWebVTT: vtt).map { $0.text.replacingOccurrences(of: "\n", with: " ") }.joined(separator: " ")
     }
 }
 
@@ -74,15 +101,20 @@ extension Captions {
     /// The caption tracks saved beside `video`, in language order.
     public static func saved(forVideo video: String, courseDir: URL) -> [SavedCaption] {
         let dir = (video as NSString).deletingLastPathComponent
-        let prefix = (stem(of: video) as NSString).lastPathComponent + "."
-        let names = (try? FileManager.default.contentsOfDirectory(
-            atPath: courseDir.appendingPathComponent(dir).path)) ?? []
-        return names.filter { $0.hasPrefix(prefix) && $0.hasSuffix(".vtt") }.sorted().compactMap { name in
-            let path = (dir as NSString).appendingPathComponent(name)
-            guard let text = try? String(contentsOf: courseDir.appendingPathComponent(path), encoding: .utf8)
-            else { return nil }
-            let language = String(name.dropFirst(prefix.count).dropLast(".vtt".count))
-            return SavedCaption(path: path, language: language, transcript: transcript(fromWebVTT: text))
+        return files(besideVideo: courseDir.appendingPathComponent(video)).compactMap { language, url in
+            guard let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+            return SavedCaption(path: (dir as NSString).appendingPathComponent(url.lastPathComponent),
+                                language: language, transcript: transcript(fromWebVTT: text))
+        }
+    }
+
+    /// The `<video stem>.<language>.vtt` files beside a video file, in language order.
+    public static func files(besideVideo video: URL) -> [(language: String, url: URL)] {
+        let dir = video.deletingLastPathComponent()
+        let prefix = video.deletingPathExtension().lastPathComponent + "."
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+        return names.filter { $0.hasPrefix(prefix) && $0.hasSuffix(".vtt") }.sorted().map { name in
+            (String(name.dropFirst(prefix.count).dropLast(".vtt".count)), dir.appendingPathComponent(name))
         }
     }
 

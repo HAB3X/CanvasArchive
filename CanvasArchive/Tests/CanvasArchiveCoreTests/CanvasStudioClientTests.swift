@@ -206,6 +206,13 @@ struct CanvasStudioClientTests {
         try Data().write(to: dir.appendingPathComponent(Captions.checkedMarker(forVideo: video)))
         try Data("WEBVTT\n".utf8).write(to: dir.appendingPathComponent("media/video/Week 10-xyz.en.vtt"))
 
+        #expect(Captions.cues(fromWebVTT: vtt) == [
+            Captions.Cue(start: 1, end: 3.5, text: "Welcome to week one."),
+            Captions.Cue(start: 4, end: 6, text: "Today: regression & dummies.")])
+        #expect(Captions.seconds("01:02:03.500") == 3723.5)
+        #expect(Captions.cues(fromWebVTT: "WEBVTT\n\n1\nnot a time --> x\nHello\n").isEmpty)
+        #expect(Captions.files(besideVideo: dir.appendingPathComponent(video)).map(\.language) == ["en"])
+
         let saved = Captions.saved(forVideo: video, courseDir: dir)
         #expect(saved.map(\.path) == [captionPath])
         #expect(saved.first?.label == "English")

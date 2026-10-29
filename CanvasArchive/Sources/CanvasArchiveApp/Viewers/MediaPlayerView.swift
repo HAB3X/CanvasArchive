@@ -43,15 +43,11 @@ struct MediaPlayerView: View {
     let content: Content
 
     @Environment(AppEnvironment.self) private var env
-    @State private var player: AVPlayer?
 
     var body: some View {
         switch content {
         case .localVideo(let url):
-            VideoPlayer(player: player)
-                .onAppear { if player == nil { player = AVPlayer(url: url) } }
-                .onDisappear { player?.pause() }
-                .aspectRatio(16.0 / 9.0, contentMode: .fit)
+            CaptionedVideoPlayer(url: url)
 
         case .keptRemoteEmbed(let url):
             fallbackCard(icon: "play.rectangle.on.rectangle",
@@ -114,5 +110,76 @@ struct MediaPlayerView: View {
         .frame(maxWidth: 420)
         .background(Palette.cardBackground, in: RoundedRectangle(cornerRadius: Radius.l))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+// MARK: - Local video with saved captions
+
+/// Plays a saved video and, when captions were saved beside it
+/// (`<video>.<lang>.vtt`), draws the current line over the picture. AVPlayer
+/// can't load a side-car WebVTT file for a local `.mp4`, so the cues are
+/// followed with a time observer instead.
+private struct CaptionedVideoPlayer: View {
+    let url: URL
+
+    @State private var player: AVPlayer?
+    @State private var cues: [Captions.Cue] = []
+    @State private var currentLine: String?
+    @State private var showCaptions = true
+    @State private var observer: Any?
+
+    var body: some View {
+        VideoPlayer(player: player) {
+            if showCaptions, let currentLine {
+                VStack {
+                    Spacer()
+                    Text(currentLine)
+                        .font(.title3.weight(.medium))
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, Spacing.m).padding(.vertical, Spacing.xs)
+                        .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: Radius.s))
+                        .padding(.bottom, 56)   // clear of the playback controls
+                }
+                .allowsHitTesting(false)
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if !cues.isEmpty {
+                Button { showCaptions.toggle() } label: {
+                    Image(systemName: showCaptions ? "captions.bubble.fill" : "captions.bubble")
+                        .font(.title3)
+                        .padding(Spacing.s)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.white)
+                .help(showCaptions ? "Hide captions" : "Show captions")
+                .accessibilityLabel(showCaptions ? "Hide captions" : "Show captions")
+            }
+        }
+        .aspectRatio(16.0 / 9.0, contentMode: .fit)
+        .onAppear(perform: start)
+        .onDisappear {
+            player?.pause()
+            if let observer { player?.removeTimeObserver(observer) }
+            observer = nil
+        }
+    }
+
+    private func start() {
+        guard player == nil else { return }
+        let player = AVPlayer(url: url)
+        self.player = player
+        guard let track = Captions.files(besideVideo: url).first,
+              let text = try? String(contentsOf: track.url, encoding: .utf8) else { return }
+        cues = Captions.cues(fromWebVTT: text)
+        guard !cues.isEmpty else { return }
+        observer = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600),
+                                                  queue: .main) { time in
+            let t = time.seconds
+            MainActor.assumeIsolated {
+                currentLine = cues.first { $0.start <= t && t < $0.end }?.text
+            }
+        }
     }
 }
