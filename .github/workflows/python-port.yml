@@ -3,7 +3,6 @@ on:
   workflow_dispatch:
   push:
     tags: ["v*"]
-    paths: ["CanvasArchive/windows/**", ".github/workflows/python-port.yml"]
   pull_request:
     paths: ["CanvasArchive/windows/**"]
 jobs:
@@ -62,8 +61,32 @@ jobs:
       - run: python -m pip install -e . pyinstaller
       - run: python packaging/build.py
       - run: choco install innosetup -y --no-progress
-      - run: iscc packaging\windows\CanvasArchive.iss /DAppVersion=0.1.0
+      - run: iscc packaging\windows\CanvasArchive.iss /DAppVersion=${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v0.1.0' }}
       - uses: actions/upload-artifact@v4
         with:
           name: CanvasArchive-Setup
           path: CanvasArchive/windows/dist/CanvasArchive-Setup-*.exe
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [package, installer]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Collect the Windows downloads
+        run: |
+          mkdir upload
+          cp artifacts/CanvasArchive-Setup/*.exe upload/
+          cp artifacts/CanvasArchive-windows-latest/CanvasArchive.exe upload/CanvasArchive-portable.exe
+          ls -l upload
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$GITHUB_REF_NAME" upload/*
+          --repo "$GITHUB_REPOSITORY" --title "CanvasArchive $GITHUB_REF_NAME"
+          --notes "Windows downloads. CanvasArchive-Setup-*.exe installs it with Start menu and desktop shortcuts; CanvasArchive-portable.exe runs without installing. Opening it starts the archive's web UI in your browser; sign in with your Canvas cookies (see Guide.md)."
