@@ -7,10 +7,16 @@ const api = async (path, body) => {
 };
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 let busy = false;
+let wizard = null;          // null, or {step, reauth}: the setup steps are showing
+let state = null;
 async function refresh() {
-  const s = await api("/api/state");
+  const s = state = await api("/api/state");
   $("where").textContent = s.archive_dir + (s.base_url ? "  ·  " + s.base_url : "");
-  $("connect").hidden = s.connected; $("main").hidden = !s.connected;
+  if (!wizard && (!s.setup_done || !s.connected))
+    showStep(s.setup_done ? 2 : 1, s.setup_done);
+  $("setup").hidden = !wizard; $("main").hidden = !!wizard; $("where").hidden = !!wizard;
+  $("signedOut").hidden = !s.signed_out;
+  $("quit").hidden = !s.can_quit;
   $("sYoutube").checked = s.settings.download_youtube;
   $("sStudio").checked = s.settings.studio === "downloadWhenPermitted";
   if (document.activeElement !== $("sHeight")) $("sHeight").value = s.settings.max_video_height;
@@ -62,9 +68,86 @@ $("cancel").onclick = () => api("/api/cancel", {});
 $("export").onclick = async () => { $("status").textContent = "Rebuilding site…";
   const r = await api("/api/export", {}); $("status").textContent = r.message || r.error; };
 $("forget").onclick = async () => { await api("/api/logout", {}); refresh(); };
-$("save").onclick = async () => {
-  const r = await api("/api/login", {url: $("url").value, token: $("token").value});
-  $("token").value = ""; $("saveMsg").textContent = r.error || "Saved."; refresh(); };
+$("quit").onclick = async () => { await api("/api/quit", {});
+  document.body.innerHTML = '<main class="content"><h1>CanvasArchive has closed.</h1><p>You can close this tab.</p></main>'; };
+
+// ------------------------------------------------------------ guided setup
+const STEP_NAMES = ["Your Canvas", "Sign in", "Where to save", "Your courses"];
+function showStep(step, reauth = wizard?.reauth ?? false) {
+  wizard = {step, reauth};
+  document.querySelectorAll(".step").forEach(d => d.hidden = +d.dataset.step !== step);
+  $("stepLabel").textContent = reauth ? "Sign in again"
+    : `Step ${step} of 4 · ${STEP_NAMES[step - 1]}`;
+  $("setup").hidden = false; $("main").hidden = true; $("where").hidden = true;
+  if (step === 1 && !$("url").value && state?.base_url) $("url").value = state.base_url;
+  if (step === 2) {
+    $("signinWindow").hidden = !state?.window;
+    $("otherWays").open = !state?.window;
+    $("backToUrl").hidden = reauth;
+    $("signinMsg").textContent = ""; $("manualMsg").textContent = "";
+  }
+  if (step === 3) {
+    if (!$("folder").value) $("folder").value = state.archive_dir;
+    $("pickFolder").hidden = !state.window;
+  }
+  if (step === 4) loadSetupCourses();
+  (document.querySelector(`.step[data-step="${step}"] input`) || $("setup")).focus?.();
+}
+async function signedIn() {
+  state = await api("/api/state");
+  if (wizard.reauth || state.setup_done) { wizard = null; refresh(); }
+  else showStep(3);
+}
+$("toSignIn").onclick = async () => {
+  if (!$("url").value.trim()) { $("urlMsg").textContent = "Enter your Canvas address."; return; }
+  $("urlMsg").textContent = ""; showStep(2); };
+$("url").onkeydown = e => { if (e.key === "Enter") $("toSignIn").click(); };
+$("backToUrl").onclick = () => showStep(1);
+$("openSignIn").onclick = async () => {
+  const r = await api("/api/signin", {url: $("url").value || state.base_url});
+  if (r.error) { $("signinMsg").textContent = r.error; return; }
+  $("openSignIn").disabled = true;
+  for (;;) {
+    const s = await api("/api/state");
+    $("signinMsg").textContent = s.signin.message;
+    if (s.signin.state !== "waiting") break;
+    await new Promise(res => setTimeout(res, 1000));
+  }
+  $("openSignIn").disabled = false;
+  const s = await api("/api/state");
+  if (s.signin.state === "done") signedIn();
+};
+$("saveManual").onclick = async () => {
+  $("manualMsg").textContent = "Checking with Canvas…";
+  const r = await api("/api/login", {url: $("url").value || state.base_url, token: $("token").value,
+    canvas_session: $("cSession").value, csrf_token: $("cCsrf").value});
+  if (r.error) { $("manualMsg").textContent = r.error; return; }
+  ["token", "cSession", "cCsrf"].forEach(id => $(id).value = "");
+  $("manualMsg").textContent = ""; signedIn(); };
+$("backToSignIn").onclick = () => showStep(2);
+$("pickFolder").onclick = async () => {
+  const r = await api("/api/choose-folder", {});
+  if (r.path) $("folder").value = r.path;
+  $("folderMsg").textContent = r.error || ""; };
+$("toCourses").onclick = async () => {
+  const r = await api("/api/setup", {archive_dir: $("folder").value});
+  if (r.error) { $("folderMsg").textContent = r.error; return; }
+  $("folderMsg").textContent = ""; state = await api("/api/state"); showStep(4); };
+$("backToFolder").onclick = () => showStep(3);
+async function loadSetupCourses() {
+  const list = $("setupCourses");
+  list.innerHTML = '<li class="muted">Asking Canvas for your courses…</li>';
+  const r = await api("/api/courses");
+  if (r.error) { list.innerHTML = '<li class="error">Canvas didn\'t send your courses: ' + esc(r.error) + "</li>"; return; }
+  list.innerHTML = r.courses.map(c => `<li><label class="row"><input type="checkbox" data-setup-cid="${c.id}"
+    ${c.included ? "checked" : ""}> ${esc(c.name)} <span class="muted small">${esc(c.term || "")}</span></label></li>`).join("")
+    || '<li class="muted">Canvas lists no courses for this account.</li>';
+}
+$("finish").onclick = async () => {
+  const off = [...document.querySelectorAll("[data-setup-cid]")].filter(b => !b.checked).map(b => +b.dataset.setupCid);
+  await api("/api/settings", {excluded_courses: off});
+  wizard = null; await refresh(); start(null); };
+$("signInAgain").onclick = () => showStep(2, true);
 $("saveSettings").onclick = async () => {
   await api("/api/settings", {download_youtube: $("sYoutube").checked,
     studio: $("sStudio").checked ? "downloadWhenPermitted" : "embedOnly",

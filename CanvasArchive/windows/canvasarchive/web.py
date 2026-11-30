@@ -1,6 +1,8 @@
 """Local web UI — the cross-platform replacement for the SwiftUI app.
 
-Serves on 127.0.0.1 only. Mutating requests need the per-launch token embedded
+Shown in the app's own window (desktop.py) or, without one, in the web
+browser. A first launch walks through setup: Canvas address, signing in,
+where to keep the archive, which courses. Serves on 127.0.0.1 only. Mutating requests need the per-launch token embedded
 in the page (CSRF) and a loopback Host header (DNS-rebinding guard). The Canvas
 token never leaves the OS credential store: the page can save one but cannot
 read it back.
@@ -11,20 +13,23 @@ from __future__ import annotations
 import html as _html
 import json
 import mimetypes
+import os
 import secrets
+import tempfile
 import threading
 import traceback
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Protocol
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import credentials
-from .client import CanvasClient
+from . import canvas_url, credentials
+from .client import CanvasClient, UnauthorizedError, cookie_secret
 from .config import Services, Settings, build_services, load_settings, open_archive, save_settings
 from .engine import Cancellation
 from .exporter import StaticSiteExporter
+from .signin import SignInWatcher, verify_with_canvas
 from .textutil import redact
 
 _STATIC = Path(__file__).resolve().parent / "static"
@@ -48,17 +53,43 @@ class JobState:
                     "message": self.message, "log": self.log[-60:]}
 
 
+# report(state, message, secret): state is "waiting", "done" or "failed";
+# secret is the credential to keep, given once with "done".
+SignInReport = Callable[[str, str, Optional[str]], None]
+
+
+class Windows(Protocol):
+    """What the app's own window offers the page. Absent in a plain browser,
+    which can neither open a sign-in window nor show a folder picker."""
+
+    def open_sign_in(self, watcher: SignInWatcher, report: SignInReport) -> None: ...
+
+    def choose_folder(self, start: str) -> Optional[str]: ...
+
+
+SIGNED_OUT_MESSAGE = "Canvas has signed you out, so the sync stopped. Sign in again to carry on."
+
+
 class App:
     """Everything the HTTP handler needs; separated so it can be tested directly."""
 
     def __init__(self, settings: Optional[Settings] = None,
                  services_factory: Optional[Callable[..., Services]] = None,
-                 client_factory: Optional[Callable[[str, str], Any]] = None) -> None:
+                 client_factory: Optional[Callable[[str, str], Any]] = None,
+                 windows: Optional[Windows] = None,
+                 verify: Callable[[str, str], bool] = verify_with_canvas,
+                 on_quit: Optional[Callable[[], None]] = None) -> None:
         self.settings = settings or load_settings()
         self.csrf = secrets.token_urlsafe(24)
         self.job = JobState()
+        self.windows = windows
         self._factory = services_factory or build_services
         self._client_factory = client_factory or (lambda b, t: CanvasClient(b, lambda: t))
+        self._verify = verify
+        self._on_quit = on_quit
+        self._signin_lock = threading.Lock()
+        self._signin = {"state": "idle", "message": ""}
+        self._signed_out = False   # Canvas refused the stored sign-in during a sync
 
     # --------------------------------------------------------------- state
     def _archive_exists(self) -> bool:
@@ -81,8 +112,13 @@ class App:
             finally:
                 index.close()
                 store.close()
+        with self._signin_lock:
+            signin, signed_out = dict(self._signin), self._signed_out
         return {"archive_dir": str(Path(self.settings.archive_dir).expanduser()),
                 "base_url": base, "connected": connected, "courses": courses,
+                "setup_done": self.settings.setup_done or self._archive_exists(),
+                "window": self.windows is not None, "can_quit": self._on_quit is not None,
+                "signin": signin, "signed_out": signed_out,
                 "settings": self.settings.__dict__, "job": self.job.snapshot()}
 
     # --------------------------------------------------------------- help
@@ -102,17 +138,91 @@ class App:
                 '<main class="content"><p><a href="/">← Back</a></p>' + body + "</main></body></html>")
 
     # --------------------------------------------------------------- actions
-    def login(self, url: str, token: str) -> dict:
-        from urllib.parse import urlsplit as _u
-        u = _u(url.strip())
-        if u.scheme != "https" or not u.hostname:
-            return {"error": "The Canvas URL must start with https://"}
-        if not token.strip():
-            return {"error": "Enter your access token."}
+    def login(self, url: str, token: str = "", canvas_session: str = "", csrf_token: str = "") -> dict:
+        """Sign in by hand: an access token, or two cookies copied from a browser."""
         try:
-            credentials.save(f"https://{u.netloc}", token.strip())
+            base = canvas_url.parse(url)
+        except canvas_url.CanvasURLProblem as e:
+            return {"error": str(e)}
+        if canvas_session.strip() or csrf_token.strip():
+            if not (canvas_session.strip() and csrf_token.strip()):
+                return {"error": "Copy both cookies: canvas_session and _csrf_token."}
+            secret = cookie_secret(canvas_session.strip(), csrf_token.strip())
+        elif token.strip():
+            secret = token.strip()
+        else:
+            return {"error": "Enter your access token, or both cookies."}
+        try:
+            accepted = self._verify(base, secret)
+        except Exception as e:   # noqa: BLE001  network/TLS trouble: say so, keep nothing
+            return {"error": f"Couldn't reach Canvas to check that: {redact(str(e))}"}
+        if not accepted:
+            return {"error": "Canvas didn't accept that. Check you copied the whole value, "
+                             "and that you're signed in to Canvas in your browser."}
+        return self._keep_sign_in(base, secret)
+
+    def _keep_sign_in(self, base: str, secret: str) -> dict:
+        try:
+            credentials.save(base, secret)
         except credentials.CredentialsUnavailable as e:
             return {"error": str(e)}
+        with self._signin_lock:
+            self._signed_out = False
+        return {"ok": True}
+
+    def start_sign_in(self, url: str) -> dict:
+        """Open the sign-in window; its progress shows in `state()["signin"]`."""
+        try:
+            base = canvas_url.parse(url)
+        except canvas_url.CanvasURLProblem as e:
+            return {"error": str(e)}
+        if self.windows is None:
+            return {"error": "Signing in through a window needs the CanvasArchive app window. "
+                             "Use one of the other ways to sign in below."}
+        with self._signin_lock:
+            if self._signin["state"] == "waiting":
+                return {"ok": True}
+            self._signin = {"state": "waiting",
+                            "message": "Sign in to Canvas in the window that opened."}
+        self.windows.open_sign_in(SignInWatcher(base, verify=self._verify),
+                                  lambda state, message, secret=None: self._sign_in_report(base, state, message, secret))
+        return {"ok": True}
+
+    def _sign_in_report(self, base: str, state: str, message: str, secret: Optional[str]) -> None:
+        if secret:
+            kept = self._keep_sign_in(base, secret)
+            state, message = ("done", "You're signed in.") if kept.get("ok") else ("failed", kept["error"])
+        with self._signin_lock:
+            self._signin = {"state": state, "message": message}
+
+    def choose_folder(self) -> dict:
+        if self.windows is None:
+            return {"error": "Type the folder's full path instead."}
+        chosen = self.windows.choose_folder(str(Path(self.settings.archive_dir).expanduser()))
+        if not chosen:
+            return {"cancelled": True}
+        return {"path": str(archive_folder_for(Path(chosen)))}
+
+    def finish_setup(self, archive_dir: str) -> dict:
+        raw = archive_dir.strip()
+        if not raw:
+            return {"error": "Choose a folder for your archive."}
+        folder = Path(raw).expanduser()
+        if not folder.is_absolute():
+            return {"error": "Use the folder's full path, for example "
+                             + str(Path.home() / "Documents" / "CanvasArchive")}
+        problem = writable_folder_problem(folder)
+        if problem:
+            return {"error": problem}
+        self.settings.archive_dir = str(folder)
+        self.settings.setup_done = True
+        save_settings(self.settings)
+        return {"ok": True}
+
+    def quit(self) -> dict:
+        if self._on_quit is None:
+            return {"error": "Close the CanvasArchive window to quit."}
+        threading.Thread(target=self._on_quit, daemon=True).start()
         return {"ok": True}
 
     def logout(self) -> dict:
@@ -203,6 +313,7 @@ class App:
         svc: Optional[Services] = None
         try:
             svc = self._factory(self.settings, progress=self._progress)
+            svc.client.get_json("users/self")   # an expired sign-in stops here, before any change
             ids = course_ids
             if not ids:
                 skip = {int(x) for x in self.settings.excluded_courses}
@@ -221,6 +332,12 @@ class App:
                 self.job.message = ("Cancelled." if summary.cancelled else
                                     f"Finished — {summary.items_updated} updated, "
                                     f"{len(summary.failures)} failure(s).")
+        except UnauthorizedError:
+            self._log("error: Canvas refused the stored sign-in")
+            with self._signin_lock:
+                self._signed_out = True
+            with self.job.lock:
+                self.job.message = SIGNED_OUT_MESSAGE
         except Exception as e:   # noqa: BLE001
             self._log("error: " + str(e))
             with self.job.lock:
@@ -268,6 +385,31 @@ class App:
         finally:
             index.close()
             store.close()
+
+
+def archive_folder_for(chosen: Path) -> Path:
+    """The archive gets a folder of its own: picking Documents must not spill
+    course folders among the person's files. An empty folder or an existing
+    archive is used as it is."""
+    if (chosen / "archive.sqlite").is_file() or not chosen.exists():
+        return chosen
+    if not any(chosen.iterdir()):
+        return chosen
+    return chosen / "CanvasArchive"
+
+
+def writable_folder_problem(folder: Path) -> Optional[str]:
+    """None when the archive can be written in `folder` (made if missing), else why not."""
+    if folder.exists() and not folder.is_dir():
+        return f"{folder} is a file, not a folder. Choose a folder."
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        fd, probe = tempfile.mkstemp(prefix=".canvasarchive-", dir=folder)
+        os.close(fd)
+        os.remove(probe)
+    except OSError as e:
+        return f"CanvasArchive can't save in {folder} ({e.strerror or e}). Choose another folder."
+    return None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -369,7 +511,16 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         a = self.app
         if path == "/api/login":
-            return self._send_json(a.login(str(data.get("url", "")), str(data.get("token", ""))))
+            return self._send_json(a.login(*(str(data.get(k, "")) for k in
+                                             ("url", "token", "canvas_session", "csrf_token"))))
+        if path == "/api/signin":
+            return self._send_json(a.start_sign_in(str(data.get("url", ""))))
+        if path == "/api/choose-folder":
+            return self._send_json(a.choose_folder())
+        if path == "/api/setup":
+            return self._send_json(a.finish_setup(str(data.get("archive_dir", ""))))
+        if path == "/api/quit":
+            return self._send_json(a.quit())
         if path == "/api/logout":
             return self._send_json(a.logout())
         if path == "/api/settings":

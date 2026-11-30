@@ -223,3 +223,100 @@ def test_sync_all_skips_excluded_courses(running):
         threading.Event().wait(0.05)
     assert not [r for r in fake.requests if r.url.path.startswith("/api/v1/courses/7")]
     assert "planning 0 course(s)" in " ".join(app.job.snapshot()["log"])
+
+
+# --------------------------------------------------------------- guided setup
+class FakeWindows:
+    """Stands in for desktop.py's window: signs in with the cookies given."""
+
+    def __init__(self, cookies=None, folder=None):
+        self.cookies, self.folder, self.opened = cookies, folder, []
+
+    def open_sign_in(self, watcher, report):
+        self.opened.append(watcher.login_url)
+        if self.cookies is None:
+            report("failed", "The sign-in window was closed before you finished signing in.")
+            return
+        report("done", "", watcher.check(watcher.base_url + "/", self.cookies))
+
+    def choose_folder(self, start):
+        return self.folder
+
+
+@pytest.fixture
+def kept(monkeypatch):
+    saved = {}
+    monkeypatch.setattr(credentials, "save", lambda base, secret: saved.update(base=base, secret=secret))
+    monkeypatch.setattr("canvasarchive.web.save_settings", lambda s: None)
+    return saved
+
+
+def test_sign_in_window_keeps_what_canvas_accepted(kept, tmp_path):
+    windows = FakeWindows(cookies=[("canvas_session", "S", "lms.school.edu"), ("_csrf_token", "C", "lms.school.edu")])
+    app = App(Settings(archive_dir=str(tmp_path)), windows=windows, verify=lambda b, s: True)
+    assert app.start_sign_in("lms.school.edu") == {"ok": True}
+    assert windows.opened == ["https://lms.school.edu/login"]
+    assert kept == {"base": "https://lms.school.edu", "secret": "cookies canvas_session=S; _csrf_token=C"}
+    assert app.state()["signin"]["state"] == "done"
+
+
+def test_closing_the_sign_in_window_says_so_and_keeps_nothing(kept, tmp_path):
+    app = App(Settings(archive_dir=str(tmp_path)), windows=FakeWindows(cookies=None), verify=lambda b, s: True)
+    app.start_sign_in("lms.school.edu")
+    assert kept == {}
+    assert app.state()["signin"] == {"state": "failed",
+                                     "message": "The sign-in window was closed before you finished signing in."}
+
+
+def test_without_a_window_the_page_offers_the_other_ways(kept, tmp_path):
+    app = App(Settings(archive_dir=str(tmp_path)))
+    assert "other ways" in app.start_sign_in("lms.school.edu")["error"]
+    assert app.state()["window"] is False
+    assert "path" in app.choose_folder()["error"]
+
+
+def test_copied_cookies_are_checked_with_canvas_before_they_are_kept(kept, tmp_path):
+    accept = {"ok": False}
+    app = App(Settings(archive_dir=str(tmp_path)), verify=lambda b, s: accept["ok"])
+    assert "both cookies" in app.login("lms.school.edu", canvas_session="S")["error"]
+    assert "didn't accept" in app.login("lms.school.edu", canvas_session="S", csrf_token="C")["error"]
+    assert kept == {}
+    accept["ok"] = True
+    assert app.login("lms.school.edu", canvas_session="S", csrf_token="C") == {"ok": True}
+    assert kept["secret"] == "cookies canvas_session=S; _csrf_token=C"
+
+
+def test_setup_keeps_the_folder_and_is_then_done(kept, tmp_path):
+    app = App(Settings(archive_dir=str(tmp_path / "default")))
+    assert app.state()["setup_done"] is False
+    assert "full path" in app.finish_setup("relative/folder")["error"]
+    (tmp_path / "a-file").write_text("x")
+    assert "is a file" in app.finish_setup(str(tmp_path / "a-file"))["error"]
+    assert app.finish_setup(str(tmp_path / "new" / "Archive")) == {"ok": True}
+    assert (tmp_path / "new" / "Archive").is_dir()
+    assert app.state()["setup_done"] is True
+
+
+def test_a_chosen_folder_with_other_files_gets_an_archive_folder_inside(tmp_path):
+    (tmp_path / "Documents").mkdir()
+    (tmp_path / "Documents" / "essay.docx").write_text("x")
+    (tmp_path / "Empty").mkdir()
+    app = App(Settings(archive_dir=str(tmp_path)), windows=FakeWindows(folder=str(tmp_path / "Documents")))
+    assert app.choose_folder() == {"path": str(tmp_path / "Documents" / "CanvasArchive")}
+    app.windows = FakeWindows(folder=str(tmp_path / "Empty"))
+    assert app.choose_folder() == {"path": str(tmp_path / "Empty")}
+    app.windows = FakeWindows(folder=None)
+    assert app.choose_folder() == {"cancelled": True}
+
+
+def test_an_expired_sign_in_stops_the_sync_and_asks_to_sign_in_again(running, kept):
+    app, url, fake = running
+    fake.signed_out = True
+    app.start_sync(None, wait=True)
+    state = app.state()
+    assert state["signed_out"] is True
+    assert state["job"]["message"] == "Canvas has signed you out, so the sync stopped. Sign in again to carry on."
+    assert state["courses"] == []
+    app._verify = lambda b, s: True
+    assert app.login("lms.school.edu", token="new") == {"ok": True}
+    assert app.state()["signed_out"] is False

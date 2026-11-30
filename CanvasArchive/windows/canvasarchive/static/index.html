@@ -16,18 +16,84 @@
    max-height:14rem;overflow:auto;font-size:.8rem;white-space:pre-wrap}
  .hit b{background:var(--progress-bg);color:var(--progress-fg)}
  label.row{display:flex;gap:.5rem;align-items:center;margin:.3rem 0}
+ .step{max-width:40rem} .error{color:#c0392b;min-height:1.2em}
+ .banner{border:1px solid var(--progress-fg);background:var(--progress-bg);color:var(--progress-fg);
+   border-radius:10px;padding:.6rem .9rem;display:flex;gap:1rem;align-items:center;flex-wrap:wrap}
+ .banner p{margin:0;flex:1}
+ [hidden]{display:none !important}
+ details{margin:1rem 0} summary{cursor:pointer;color:var(--accent)}
+ @media (prefers-color-scheme: dark){.error{color:#ff8a80}}
 </style></head><body><main class="content">
 <header class="page-head"><h1>CanvasArchive</h1>
 <p class="muted" id="where"></p><p><a href="/guide" target="_blank">Help &amp; troubleshooting</a></p></header>
 
-<section id="connect" hidden><h2>Connect to Canvas</h2>
-<p class="muted">Your access token is stored in this computer's credential store and is never shown again.</p>
-<p><input id="url" type="text" placeholder="https://your-school.instructure.com" autocomplete="off"></p>
-<p><input id="token" type="password" placeholder="Canvas access token" autocomplete="off"></p>
-<p><button class="primary" id="save">Save</button> <span id="saveMsg" class="muted"></span></p>
-<p class="muted small">Create a token in Canvas under Account → Settings → New Access Token.</p></section>
+<section id="setup" hidden aria-live="polite">
+ <p class="steps muted small" id="stepLabel"></p>
+
+ <div class="step" data-step="1">
+  <h2>Which Canvas does your school use?</h2>
+  <p>Type the address you see in your web browser when you have Canvas open.
+     For example <b>lms.griffith.edu.au</b> or <b>canvas.school.edu</b>.</p>
+  <p><input id="url" type="text" placeholder="canvas.school.edu" autocomplete="off" spellcheck="false"></p>
+  <p class="error" id="urlMsg" role="alert"></p>
+  <div class="bar"><button class="primary" id="toSignIn">Next</button></div>
+ </div>
+
+ <div class="step" data-step="2">
+  <h2>Sign in to Canvas</h2>
+  <div id="signinWindow">
+   <p>A window opens with your school's normal Canvas sign-in page. Sign in the way you always do.
+      When Canvas has opened, the window closes by itself and CanvasArchive remembers you.</p>
+   <div class="bar"><button class="primary" id="openSignIn">Open the Canvas sign-in</button></div>
+   <p class="muted" id="signinMsg" role="status"></p>
+  </div>
+  <details id="otherWays"><summary>Other ways to sign in</summary>
+   <h3>Copy two cookies from your web browser</h3>
+   <ol class="small">
+    <li>Open Canvas in Chrome, Edge or Firefox and sign in.</li>
+    <li>Press <b>F12</b> to open the developer tools.</li>
+    <li>Chrome or Edge: open the <b>Application</b> tab. Firefox: open the <b>Storage</b> tab.</li>
+    <li>Under <b>Cookies</b>, click your Canvas address.</li>
+    <li>Copy the <b>Value</b> of <code>canvas_session</code> into the first box below,
+        and the value of <code>_csrf_token</code> into the second.</li>
+   </ol>
+   <p><input id="cSession" type="password" placeholder="canvas_session value" autocomplete="off"></p>
+   <p><input id="cCsrf" type="password" placeholder="_csrf_token value" autocomplete="off"></p>
+   <h3>Or use an access token</h3>
+   <p class="small">Some schools let you make one in Canvas: <b>Account → Settings → New Access Token</b>.</p>
+   <p><input id="token" type="password" placeholder="Canvas access token" autocomplete="off"></p>
+   <div class="bar"><button id="saveManual">Sign in with these</button></div>
+   <p class="small muted">These work like a password. CanvasArchive keeps them only in this computer's
+      password store and never shows them again.</p>
+  </details>
+  <p class="error" id="manualMsg" role="alert"></p>
+  <div class="bar"><button id="backToUrl">Back</button></div>
+ </div>
+
+ <div class="step" data-step="3">
+  <h2>Where should your archive go?</h2>
+  <p>CanvasArchive saves everything into one folder. You can move that folder later.</p>
+  <p><input id="folder" type="text" autocomplete="off" spellcheck="false" style="min-width:min(32rem,100%)"></p>
+  <div class="bar"><button id="pickFolder">Choose a folder…</button></div>
+  <p class="error" id="folderMsg" role="alert"></p>
+  <div class="bar"><button id="backToSignIn">Back</button><button class="primary" id="toCourses">Next</button></div>
+ </div>
+
+ <div class="step" data-step="4">
+  <h2>Which courses do you want to keep?</h2>
+  <p>Untick anything you don't need, such as old orientation or tools courses. You can change this later.</p>
+  <ul class="rows" id="setupCourses"><li class="muted">Asking Canvas for your courses…</li></ul>
+  <div class="bar"><button id="backToFolder">Back</button>
+   <button class="primary" id="finish">Start downloading</button></div>
+  <p class="muted small">The first download can take an hour or more if your courses have lots of video.
+     You can keep using your computer, and you can stop and carry on later.</p>
+ </div>
+</section>
 
 <section id="main" hidden>
+ <div class="banner" id="signedOut" hidden role="alert">
+  <p>Canvas has signed you out. Sign in again to keep your archive up to date.</p>
+  <button class="primary" id="signInAgain">Sign in again</button></div>
  <div class="bar">
   <button class="primary" id="syncAll">Sync all courses</button>
   <button id="cancel" disabled>Cancel</button>
@@ -35,7 +101,8 @@
   <button id="choose">Choose courses…</button>
   <a class="btn" href="/archive/index.html" target="_blank">Open archive ↗</a>
   <a class="btn" href="/archive/whats-new.html" target="_blank">Sync report ↗</a>
-  <button id="forget">Forget token</button>
+  <button id="forget">Sign out</button>
+  <button id="quit" hidden>Quit CanvasArchive</button>
  </div>
  <section id="chooser" hidden><h2>Courses included in "Sync all"</h2>
   <p class="muted small">Untick anything you don't want archived (old units, tools courses…).</p>

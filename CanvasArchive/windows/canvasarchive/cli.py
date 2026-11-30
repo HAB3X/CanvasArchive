@@ -5,9 +5,8 @@ from __future__ import annotations
 import argparse
 import getpass
 import sys
-from urllib.parse import urlparse
 
-from . import credentials
+from . import canvas_url, credentials
 from .client import CanvasClient, CanvasError, cookie_secret
 from .config import build_services, load_settings, open_archive
 from .engine import InsufficientSpace
@@ -26,10 +25,10 @@ def _client() -> CanvasClient:
 
 
 def cmd_login(args: argparse.Namespace) -> int:
-    base = input("Canvas URL (e.g. https://lms.griffith.edu.au): ").strip()
-    u = urlparse(base)
-    if u.scheme != "https" or not u.hostname:
-        print("error: the Canvas URL must be an https:// address", file=sys.stderr)
+    try:
+        base = canvas_url.parse(input("Canvas address (e.g. lms.griffith.edu.au): "))
+    except canvas_url.CanvasURLProblem as e:
+        print(f"error: {e}", file=sys.stderr)
         return 2
     if getattr(args, "cookies", False):
         # For a Canvas that doesn't let students make tokens: the two cookies
@@ -46,7 +45,7 @@ def cmd_login(args: argparse.Namespace) -> int:
             print("error: no token entered", file=sys.stderr)
             return 2
     try:
-        credentials.save(f"https://{u.netloc}", token)
+        credentials.save(base, token)
     except credentials.CredentialsUnavailable as e:
         print(f"error: {redact(str(e))}", file=sys.stderr)
         return 1
@@ -246,9 +245,14 @@ def cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_app(_: argparse.Namespace) -> int:
+    from .desktop import run
+    return run()
+
+
 def ui_main() -> int:
     """Entry point for the windowed launcher (no console on Windows)."""
-    return main(["serve"])
+    return main(["app"])
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -290,7 +294,8 @@ def main(argv: list[str] | None = None) -> int:
     dr = sub.add_parser("doctor", help="check your setup and say what is wrong")
     dr.add_argument("--archive")
     dr.set_defaults(fn=cmd_doctor)
-    sv = sub.add_parser("serve", help="run the local web UI")
+    sub.add_parser("app", help="open the CanvasArchive window (what double-clicking does)").set_defaults(fn=cmd_app)
+    sv = sub.add_parser("serve", help="run the local web UI in your web browser")
     sv.add_argument("--port", type=int, default=8765)
     sv.add_argument("--no-browser", action="store_true")
     sv.set_defaults(fn=cmd_serve)

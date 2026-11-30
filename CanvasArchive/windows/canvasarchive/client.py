@@ -75,7 +75,13 @@ COOKIE_PREFIX = "cookies "
 def cookie_secret(canvas_session: str, csrf_token: str) -> str:
     """The stored form of a browser sign-in, for institutions (Griffith) that
     don't let students make access tokens."""
-    return f"{COOKIE_PREFIX}canvas_session={canvas_session}; _csrf_token={csrf_token}"
+    return cookie_secret_from({"canvas_session": canvas_session, "_csrf_token": csrf_token})
+
+
+def cookie_secret_from(cookies: Mapping[str, str]) -> str:
+    """Every cookie a Canvas sign-in left (some schools add load-balancer or
+    firewall cookies Canvas also needs), in the stored form."""
+    return COOKIE_PREFIX + "; ".join(f"{k}={v}" for k, v in cookies.items())
 
 
 def auth_headers(secret: str) -> dict[str, str]:

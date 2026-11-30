@@ -44,6 +44,7 @@ class Settings:
     max_video_height: int = 720
     ytdlp_path: str = ""
     excluded_courses: list = field(default_factory=list)   # Canvas course ids left out of "sync all"
+    setup_done: bool = False   # the guided setup was finished (address, sign-in, folder)
 
     def media(self) -> MediaPreferences:
         return MediaPreferences(
