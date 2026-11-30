@@ -51,10 +51,11 @@ struct WelcomeView: View {
                 .controlSize(.large)
             }
 
-            if let errorMessage {
-                Label(errorMessage, systemImage: "exclamationmark.triangle")
+            if let message = errorMessage ?? env.lastError {
+                Label(message, systemImage: "exclamationmark.triangle")
                     .font(.callout)
                     .foregroundStyle(.red)
+                    .frame(maxWidth: 460)
             }
         }
         .padding(Spacing.xxl)

@@ -231,14 +231,7 @@ final class AppEnvironment {
         let archive = Archive(title: label,
                               canvasBaseURL: baseURL.absoluteString,
                               accountLabel: label)
-        #if os(macOS)
-        archive.exportBookmark = try? exportDir.bookmarkData(options: [.withSecurityScope],
-                                                             includingResourceValuesForKeys: nil,
-                                                             relativeTo: nil)
-        #else
-        archive.exportBookmark = try? exportDir.bookmarkData(includingResourceValuesForKeys: nil,
-                                                             relativeTo: nil)
-        #endif
+        archive.exportBookmark = try? ArchiveFolderLink.make(for: exportDir)
         context.insert(archive)
         try context.save()
 
@@ -246,24 +239,18 @@ final class AppEnvironment {
         persistLastArchiveBookmark(for: exportDir)
     }
 
-    /// Re-open whatever archive was open last launch, if the bookmark resolves.
+    /// Re-open whatever archive was open last launch. If it can't be found the
+    /// welcome screen says why (`lastError`) instead of looking brand new.
     func restoreLastArchive() async {
         guard modelContainer == nil,
               let data = UserDefaults.standard.data(forKey: lastArchiveBookmarkKey)
         else { return }
-        var stale = false
-        #if os(macOS)
-        let options: URL.BookmarkResolutionOptions = [.withSecurityScope]
-        #else
-        let options: URL.BookmarkResolutionOptions = []
-        #endif
-        guard let url = try? URL(resolvingBookmarkData: data,
-                                 options: options,
-                                 relativeTo: nil,
-                                 bookmarkDataIsStale: &stale)
-        else { return }
-        do { try await openArchive(at: url) }
-        catch { lastError = error.localizedDescription }
+        do {
+            let link = try ArchiveFolderLink.resolve(data)
+            try await openArchive(at: link.folder)   // saves a fresh link
+        } catch {
+            lastError = error.localizedDescription
+        }
     }
 
     func closeArchive() {
@@ -492,13 +479,11 @@ final class AppEnvironment {
     }
 
     private func persistLastArchiveBookmark(for url: URL) {
-        #if os(macOS)
-        let data = try? url.bookmarkData(options: [.withSecurityScope],
-                                         includingResourceValuesForKeys: nil, relativeTo: nil)
-        #else
-        let data = try? url.bookmarkData(includingResourceValuesForKeys: nil, relativeTo: nil)
-        #endif
-        if let data { UserDefaults.standard.set(data, forKey: lastArchiveBookmarkKey) }
+        do {
+            UserDefaults.standard.set(try ArchiveFolderLink.make(for: url), forKey: lastArchiveBookmarkKey)
+        } catch {
+            lastError = "CanvasArchive couldn't remember this archive for next time: \(error.localizedDescription)"
+        }
     }
 }
 
