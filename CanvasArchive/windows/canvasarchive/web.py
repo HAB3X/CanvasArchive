@@ -27,143 +27,9 @@ from .engine import Cancellation
 from .exporter import StaticSiteExporter
 from .textutil import redact
 
-_PAGE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark"><title>CanvasArchive</title>
-<link rel="stylesheet" href="/_static/style.css">
-<style>
- .bar{display:flex;gap:.6rem;flex-wrap:wrap;margin:.8rem 0}
- button,.btn{font:inherit;padding:.45rem .9rem;border-radius:8px;border:1px solid var(--border);
-   background:var(--card);color:var(--fg);cursor:pointer;text-decoration:none}
- button.primary{background:var(--accent);color:#fff;border-color:var(--accent)}
- button:disabled{opacity:.5;cursor:default}
- input[type=text],input[type=password],input[type=search]{font:inherit;padding:.45rem .6rem;
-   border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--fg);min-width:16rem}
- progress{width:100%;height:.9rem}
- pre#log{background:var(--card);border:1px solid var(--border);border-radius:8px;padding:.7rem;
-   max-height:14rem;overflow:auto;font-size:.8rem;white-space:pre-wrap}
- .hit b{background:var(--progress-bg);color:var(--progress-fg)}
- label.row{display:flex;gap:.5rem;align-items:center;margin:.3rem 0}
-</style></head><body><main class="content">
-<header class="page-head"><h1>CanvasArchive</h1>
-<p class="muted" id="where"></p><p><a href="/guide" target="_blank">Help &amp; troubleshooting</a></p></header>
-
-<section id="connect" hidden><h2>Connect to Canvas</h2>
-<p class="muted">Your access token is stored in this computer's credential store and is never shown again.</p>
-<p><input id="url" type="text" placeholder="https://your-school.instructure.com" autocomplete="off"></p>
-<p><input id="token" type="password" placeholder="Canvas access token" autocomplete="off"></p>
-<p><button class="primary" id="save">Save</button> <span id="saveMsg" class="muted"></span></p>
-<p class="muted small">Create a token in Canvas under Account → Settings → New Access Token.</p></section>
-
-<section id="main" hidden>
- <div class="bar">
-  <button class="primary" id="syncAll">Sync all courses</button>
-  <button id="cancel" disabled>Cancel</button>
-  <button id="export">Rebuild site</button>
-  <button id="choose">Choose courses…</button>
-  <a class="btn" href="/archive/index.html" target="_blank">Open archive ↗</a>
-  <a class="btn" href="/archive/whats-new.html" target="_blank">Sync report ↗</a>
-  <button id="forget">Forget token</button>
- </div>
- <section id="chooser" hidden><h2>Courses included in "Sync all"</h2>
-  <p class="muted small">Untick anything you don't want archived (old units, tools courses…).</p>
-  <ul class="rows" id="courseList"></ul>
-  <p><button class="primary" id="saveCourses">Save</button> <span id="courseMsg" class="muted"></span></p></section>
- <progress id="prog" value="0" max="1" hidden></progress>
- <p id="status" class="muted"></p>
- <pre id="log" hidden></pre>
- <h2>Search</h2>
- <p><input id="q" type="search" placeholder="Search everything…"></p>
- <ul class="rows" id="hits"></ul>
- <h2>Courses</h2>
- <section class="grid" id="courses"></section>
- <h2>Settings</h2>
- <label class="row"><input type="checkbox" id="sYoutube"> Download YouTube videos (needs yt-dlp)</label>
- <label class="row"><input type="checkbox" id="sStudio"> Download Canvas Studio videos when allowed</label>
- <label class="row">Max video height <input id="sHeight" type="text" size="5"></label>
- <p><button id="saveSettings">Save settings</button></p>
-</section></main>
-<script>
-const CSRF = "__CSRF__";
-const $ = id => document.getElementById(id);
-const api = async (path, body) => {
-  const r = await fetch(path, body === undefined ? {} : {method: "POST",
-    headers: {"Content-Type": "application/json", "X-CSRF": CSRF}, body: JSON.stringify(body)});
-  return r.json();
-};
-const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-let busy = false;
-async function refresh() {
-  const s = await api("/api/state");
-  $("where").textContent = s.archive_dir + (s.base_url ? "  ·  " + s.base_url : "");
-  $("connect").hidden = s.connected; $("main").hidden = !s.connected;
-  $("sYoutube").checked = s.settings.download_youtube;
-  $("sStudio").checked = s.settings.studio === "downloadWhenPermitted";
-  if (document.activeElement !== $("sHeight")) $("sHeight").value = s.settings.max_video_height;
-  $("courses").innerHTML = s.courses.map(c => `<div class="card">
-    <h2><a href="/archive/${encodeURI(c.directory)}/course.html" target="_blank">${esc(c.name)}</a></h2>
-    <p class="code">${esc(c.code)}</p>
-    <p class="muted small">${c.last_synced_at ? "synced " + esc(c.last_synced_at) : "not synced"}</p>
-    <button data-sync="${c.canvas_id}">Sync this course</button></div>`).join("")
-    || '<p class="muted">No courses yet — press “Sync all courses”.</p>';
-  document.querySelectorAll("[data-sync]").forEach(b => b.onclick = () => start([+b.dataset.sync]));
-  render(s.job);
-}
-function render(job) {
-  busy = job.running;
-  $("syncAll").disabled = busy; $("cancel").disabled = !busy;
-  document.querySelectorAll("[data-sync]").forEach(b => b.disabled = busy);
-  $("prog").hidden = !busy && !job.message;
-  $("prog").max = Math.max(1, job.total); $("prog").value = job.done;
-  $("status").textContent = job.message || "";
-  $("log").hidden = !job.log.length; $("log").textContent = job.log.join("\\n");
-}
-async function start(ids) {
-  const r = await api("/api/sync", {course_ids: ids});
-  if (r.error) $("status").textContent = r.error;
-  poll();
-}
-async function poll() {
-  for (;;) {
-    const s = await api("/api/job"); render(s);
-    if (!s.running) { refresh(); return; }
-    await new Promise(r => setTimeout(r, 800));
-  }
-}
-$("syncAll").onclick = () => start(null);
-$("choose").onclick = async () => {
-  const box = $("chooser");
-  if (!box.hidden) { box.hidden = true; return; }
-  $("courseList").innerHTML = '<li class="muted">Asking Canvas…</li>'; box.hidden = false;
-  const r = await api("/api/courses");
-  if (r.error) { $("courseList").innerHTML = '<li class="muted">' + esc(r.error) + "</li>"; return; }
-  $("courseList").innerHTML = r.courses.map(c => `<li><label><input type="checkbox" data-cid="${c.id}"
-    ${c.included ? "checked" : ""}> ${esc(c.name)} <span class="muted small">${esc(c.term || "")}</span></label></li>`).join("");
-};
-$("saveCourses").onclick = async () => {
-  const off = [...document.querySelectorAll("[data-cid]")].filter(b => !b.checked).map(b => +b.dataset.cid);
-  await api("/api/settings", {excluded_courses: off});
-  $("courseMsg").textContent = "Saved."; };
-$("cancel").onclick = () => api("/api/cancel", {});
-$("export").onclick = async () => { $("status").textContent = "Rebuilding site…";
-  const r = await api("/api/export", {}); $("status").textContent = r.message || r.error; };
-$("forget").onclick = async () => { await api("/api/logout", {}); refresh(); };
-$("save").onclick = async () => {
-  const r = await api("/api/login", {url: $("url").value, token: $("token").value});
-  $("token").value = ""; $("saveMsg").textContent = r.error || "Saved."; refresh(); };
-$("saveSettings").onclick = async () => {
-  await api("/api/settings", {download_youtube: $("sYoutube").checked,
-    studio: $("sStudio").checked ? "downloadWhenPermitted" : "embedOnly",
-    max_video_height: parseInt($("sHeight").value) || 720}); refresh(); };
-let t;
-$("q").oninput = () => { clearTimeout(t); t = setTimeout(async () => {
-  const q = $("q").value.trim(); if (!q) { $("hits").innerHTML = ""; return; }
-  const r = await api("/api/search?q=" + encodeURIComponent(q));
-  $("hits").innerHTML = r.hits.map(h => `<li class="hit"><a href="/archive/${encodeURI(h.path).replace(/#/g, '%23').replace(/\\?/g, '%3F')}" target="_blank">${esc(h.title)}</a>
-    <span class="chip">${esc(h.kind)}</span><span class="row-sub muted">${h.snippet}</span></li>`).join("")
-    || '<li class="muted">No results.</li>'; }, 250); };
-refresh().then(() => { if (busy) poll(); });
-</script></body></html>"""
+_STATIC = Path(__file__).resolve().parent / "static"
+# The app page and its own assets; everything else under static/ belongs to the exported site.
+_APP_ASSETS = {"style.css": "text/css; charset=utf-8", "app.js": "text/javascript; charset=utf-8"}
 
 
 class JobState:
@@ -443,11 +309,12 @@ class Handler(BaseHTTPRequestHandler):
         u = urlsplit(self.path)
         path = u.path
         if path == "/":
-            html = _PAGE.replace("__CSRF__", self.app.csrf)
-            return self._send_bytes(html.encode("utf-8"), "text/html; charset=utf-8")
-        if path == "/_static/style.css":
-            css = (Path(__file__).parent / "static" / "style.css").read_bytes()
-            return self._send_bytes(css, "text/css; charset=utf-8")
+            html = (_STATIC / "index.html").read_text(encoding="utf-8").replace("__CSRF__", self.app.csrf)
+            return self._send_bytes(html.encode("utf-8"), "text/html; charset=utf-8",
+                                    extra={"Cache-Control": "no-store"})
+        name = path[len("/_static/"):] if path.startswith("/_static/") else ""
+        if name in _APP_ASSETS:
+            return self._send_bytes((_STATIC / name).read_bytes(), _APP_ASSETS[name])
         if path == "/guide":
             return self._send_bytes(self.app.guide_page().encode("utf-8"), "text/html; charset=utf-8")
         if path == "/api/state":

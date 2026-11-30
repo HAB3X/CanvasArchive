@@ -1,0 +1,58 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="csrf" content="__CSRF__">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark"><title>CanvasArchive</title>
+<link rel="stylesheet" href="/_static/style.css">
+<style>
+ .bar{display:flex;gap:.6rem;flex-wrap:wrap;margin:.8rem 0}
+ button,.btn{font:inherit;padding:.45rem .9rem;border-radius:8px;border:1px solid var(--border);
+   background:var(--card);color:var(--fg);cursor:pointer;text-decoration:none}
+ button.primary{background:var(--accent);color:#fff;border-color:var(--accent)}
+ button:disabled{opacity:.5;cursor:default}
+ input[type=text],input[type=password],input[type=search]{font:inherit;padding:.45rem .6rem;
+   border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--fg);min-width:16rem}
+ progress{width:100%;height:.9rem}
+ pre#log{background:var(--card);border:1px solid var(--border);border-radius:8px;padding:.7rem;
+   max-height:14rem;overflow:auto;font-size:.8rem;white-space:pre-wrap}
+ .hit b{background:var(--progress-bg);color:var(--progress-fg)}
+ label.row{display:flex;gap:.5rem;align-items:center;margin:.3rem 0}
+</style></head><body><main class="content">
+<header class="page-head"><h1>CanvasArchive</h1>
+<p class="muted" id="where"></p><p><a href="/guide" target="_blank">Help &amp; troubleshooting</a></p></header>
+
+<section id="connect" hidden><h2>Connect to Canvas</h2>
+<p class="muted">Your access token is stored in this computer's credential store and is never shown again.</p>
+<p><input id="url" type="text" placeholder="https://your-school.instructure.com" autocomplete="off"></p>
+<p><input id="token" type="password" placeholder="Canvas access token" autocomplete="off"></p>
+<p><button class="primary" id="save">Save</button> <span id="saveMsg" class="muted"></span></p>
+<p class="muted small">Create a token in Canvas under Account → Settings → New Access Token.</p></section>
+
+<section id="main" hidden>
+ <div class="bar">
+  <button class="primary" id="syncAll">Sync all courses</button>
+  <button id="cancel" disabled>Cancel</button>
+  <button id="export">Rebuild site</button>
+  <button id="choose">Choose courses…</button>
+  <a class="btn" href="/archive/index.html" target="_blank">Open archive ↗</a>
+  <a class="btn" href="/archive/whats-new.html" target="_blank">Sync report ↗</a>
+  <button id="forget">Forget token</button>
+ </div>
+ <section id="chooser" hidden><h2>Courses included in "Sync all"</h2>
+  <p class="muted small">Untick anything you don't want archived (old units, tools courses…).</p>
+  <ul class="rows" id="courseList"></ul>
+  <p><button class="primary" id="saveCourses">Save</button> <span id="courseMsg" class="muted"></span></p></section>
+ <progress id="prog" value="0" max="1" hidden></progress>
+ <p id="status" class="muted"></p>
+ <pre id="log" hidden></pre>
+ <h2>Search</h2>
+ <p><input id="q" type="search" placeholder="Search everything…"></p>
+ <ul class="rows" id="hits"></ul>
+ <h2>Courses</h2>
+ <section class="grid" id="courses"></section>
+ <h2>Settings</h2>
+ <label class="row"><input type="checkbox" id="sYoutube"> Download YouTube videos (needs yt-dlp)</label>
+ <label class="row"><input type="checkbox" id="sStudio"> Download Canvas Studio videos when allowed</label>
+ <label class="row">Max video height <input id="sHeight" type="text" size="5"></label>
+ <p><button id="saveSettings">Save settings</button></p>
+</section></main>
+<script src="/_static/app.js"></script></body></html>
