@@ -76,9 +76,7 @@ writing `<video stem>.<locale>.vtt` and `<track>`s via `Captions.videoElement`.
 
 ## Phase 5: study tools and organising
 
-- AI study pack export (#44), Markdown copies of pages (#47), slides and Word
-  to PDF (#45), semantic search on the device (#43), a connector so Claude or
-  ChatGPT can read the archive (#46).
+- Markdown copies of pages (#47), slides and Word to PDF (#45).
 - Your own course groups (#53), one course as a zip (#54), rename and reorder
   modules in your copy (#55), a course timeline on Windows/Linux (#56; the Mac
   has one).
@@ -86,6 +84,9 @@ writing `<video stem>.<locale>.vtt` and `<track>`s via `Captions.videoElement`.
   whose sign-in page refuses to load in an app window.
 
 ## Not doing
+
+- AI features (owner's decision, 2026-12-01): the AI study pack (#44), search
+  by meaning (#43), and a connector for Claude or ChatGPT (#46).
 
 - QR-code sign-in (#4): only at schools with that system; not Griffith.
 - Panopto, Kaltura, Zoom (#7, #9): none in the owner's courses.
