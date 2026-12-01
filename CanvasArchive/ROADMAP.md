@@ -1,0 +1,83 @@
+# CanvasArchive roadmap
+
+Features taken from a survey of 30 open-source Canvas archivers (report:
+`similar-canvas-projects.md` in the side-session notes; clones in
+`~/Developer/canvas-archivers-ref`). Every feature is built for **both** apps
+(the Swift Mac app and the Python Windows/Linux app), clean-room: their code
+is read for ideas and edge cases only, never copied (several are GPL).
+
+Each phase is finished, tested on all four builds (GitHub Actions) and pushed
+before the next starts. Numbers refer to the 56-item feature list.
+
+## Done (v0.2.0)
+
+- Guided setup and the in-app Canvas sign-in window, every system.
+- A sign-in that expires mid-sync stops the sync instead of marking the course
+  removed (#27, in part: courses already saved stay; the next sync carries on).
+- Downloads never reach the home network (from aymane-amounas).
+- Lecture videos resume after a dropped connection (#16).
+- The student's edited files are kept beside a new version (#21).
+
+## Phase 1: top picks
+
+1. **Stay signed in for months** (#1, #5): after the window sign-in, ask Canvas
+   for a 120-day access token (`POST /api/v1/users/self/tokens`, X-CSRF-Token =
+   the URL-decoded `_csrf_token` cookie); keep cookies for session-only routes;
+   delete the token on Sign out. Falls back to cookies if Griffith refuses.
+2. **Studio backup route** (#6): if `sessionless_launch` is refused, open the
+   tool the way a browser does (`/courses/:id/external_tools/retrieve?url=…`)
+   and reuse the existing LTI form parser.
+3. **Search inside documents** (#42): text of PDFs, slides and Word files into
+   the search index; OCR for scanned PDFs (Vision on the Mac, optional on
+   Windows/Linux); only new or changed files.
+
+## Phase 2: lectures and media
+
+- On-device transcripts for lectures without captions, searchable (#11).
+- Captions and best copy for videos recorded in the Canvas editor (#14).
+- Audio-only copies of lectures (#10).
+- Echo360 recordings (#8): the owner's archive has 21 Echo360 embeds, all in
+  1029LHS Foundations of Academic Writing (checked 2026-12-01). Panopto,
+  Kaltura and Zoom: none in the archive, so not built (#7, #9).
+- Show video sizes before downloading (#13), a size limit (#20), a link card
+  for skipped videos (#15).
+
+## Phase 3: syncing and day-to-day use
+
+- Automatic daily sync on the Mac (#25; Windows/Linux has `schedule`), a
+  "Today" view (#26), notifications (#48), new-content badges (#49), a menu-bar
+  / tray icon (#50).
+- Free-space check on the Mac (#29), adaptive request speed (#19), downloads
+  at once setting (#18), pause/resume/cancel per download (#17), live speed and
+  time left (#51).
+- Review screen before a sync with per-file states (#23), quick sync (#24),
+  saved setups (#28), sync history (#30), exportable error list (#31).
+- In-app update check against the releases page (#52).
+
+## Phase 4: records and grades
+
+- Class mean/low/high on the grades page (#32), grades CSV (#33), a
+  deadlines-only calendar (#34), rubrics (#35), course grading scales and
+  outcomes (#37), external links per course (#38), New Quizzes list (#36,
+  probe at Griffith first).
+- Inside the archive: what couldn't be saved and why (#39), a manifest with
+  file hashes (#40), unpacked teacher zips (#41).
+
+## Phase 5: study tools and organising
+
+- AI study pack export (#44), Markdown copies of pages (#47), slides and Word
+  to PDF (#45), semantic search on the device (#43), a connector so Claude or
+  ChatGPT can read the archive (#46).
+- Your own course groups (#53), one course as a zip (#54), rename and reorder
+  modules in your copy (#55), a course timeline on Windows/Linux (#56; the Mac
+  has one).
+- Signing in from your own browser (extension #2, cookies.txt #3), for schools
+  whose sign-in page refuses to load in an app window.
+
+## Not doing
+
+- QR-code sign-in (#4): only at schools with that system; not Griffith.
+- Panopto, Kaltura, Zoom (#7, #9): none in the owner's courses.
+- Moodle/WordPress export, Gemini sorting or transcripts (uploads course
+  content to Google), remote-controlled-browser scraping, Telegram, a
+  terminal-only interface.

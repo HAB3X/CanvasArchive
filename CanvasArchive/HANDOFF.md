@@ -33,6 +33,16 @@ The Swift package builds clean (Swift 6 language mode, strict concurrency) and
   and under Rosetta, from the mounted dmg; the Mac setup sheet on screen up to
   Griffith's Microsoft sign-in page (not signed in); the Windows/Linux setup
   page against the fake Canvas in a browser.
+- **Fixes from comparing 30 other archivers (2026-12-01):** a sign-in that
+  expires mid-sync no longer orphans the course or empties the Mac inbox
+  (`SignedOutError` / `SignInWatchingAPI`; 401 bodies classified by
+  `says_signed_out` / `CanvasAPIError.saysSignedOut`); links that resolve to a
+  private address are refused on every hop (`non_public_address`,
+  `NetworkAddressGuard`); Studio videos resume (`resume.py`,
+  `ResumableDownload`; partials with a `.part.etag` survive the start-of-sync
+  cleanup); edited files are kept as `name (my edits).ext`
+  (`edited_copy_path`, `RetentionPolicy.keepStudentEdits`); the yt-dlp
+  runner no longer loses its last lines. Next work: `ROADMAP.md`.
 - **Not verified yet:** a real sign-in through either window (needs the
   owner's login); Windows and Linux builds until CI runs; Google-SSO schools
   (some block embedded browsers).
