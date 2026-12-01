@@ -18,6 +18,23 @@ before the next starts. Numbers refer to the 56-item feature list.
 - Lecture videos resume after a dropped connection (#16).
 - The student's edited files are kept beside a new version (#21).
 
+## Done after v0.3.0 (2026-12-01, both apps unless noted; not yet released)
+
+Class statistics, grades CSV, deadlines calendar (#32-#34); outside links,
+file manifest, not-saved list, unpacked teacher zips (#38-#41); grading scale
+(#37); Mac free-space check (#29); update check (#52); size limit for big
+files (#20); download size shown before a sync (#13); one course as a zip
+(#54); Markdown copies (#47); Windows/Linux timeline (#56); your own course
+groups (#53). Already covered before: rubrics with each assignment (#35),
+link cards for skipped videos (#15), sync history (#30). Not verified on
+GitHub's Windows/Linux builds: Actions stopped running (account spending
+limit) after the size-limit commit.
+
+Left: the big steps below (daily sync, notifications, badges, tray icon,
+review screen, presets, pause/resume, adaptive speed, transcripts, Echo360,
+Mac editor-video captions, browser sign-in extension), plus #36 (New Quizzes,
+needs a live probe) and #55 (reorder modules) and #45 (slides/Word to PDF).
+
 ## Phase 1: top picks (done 2026-12-01, for v0.3.0)
 
 1. **Stay signed in for months** (#1, #5): after the window sign-in, ask Canvas
