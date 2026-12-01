@@ -52,3 +52,24 @@ struct ArchiveFolderLinkTests {
         #expect(throws: ArchiveFolderLink.Problem.folderGone) { try ArchiveFolderLink.resolve(Data("x".utf8)) }
     }
 }
+
+@Suite("Choosing where a new archive goes")
+struct ArchiveFolderChoiceTests {
+
+    @Test("A folder with other files gets an archive folder inside it; an empty or new one is used as is")
+    func ownFolder() throws {
+        let parent = FileManager.default.temporaryDirectory
+            .appending(path: "ArchiveFolderChoiceTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let documents = parent.appending(path: "Documents", directoryHint: .isDirectory)
+        let empty = parent.appending(path: "Empty", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: documents.appending(path: "essay.docx"))
+        try Data().write(to: empty.appending(path: ".DS_Store"))
+
+        #expect(ArchiveFolderChoice.archiveFolder(for: documents).lastPathComponent == "Canvas Archive")
+        #expect(ArchiveFolderChoice.archiveFolder(for: empty) == empty)
+        let new = parent.appending(path: "New", directoryHint: .isDirectory)
+        #expect(ArchiveFolderChoice.archiveFolder(for: new) == new)
+    }
+}

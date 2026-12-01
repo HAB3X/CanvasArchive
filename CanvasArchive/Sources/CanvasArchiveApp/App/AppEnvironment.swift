@@ -160,6 +160,15 @@ final class AppEnvironment {
     /// Surfaced so views can show inline errors without a throwing call site.
     var lastError: String?
 
+    /// What the guided setup asks for once the new archive's window shows.
+    enum AfterSetup: Sendable { case chooseCourses, signInAnotherWay }
+    private var afterSetup: AfterSetup?
+    func requestAfterSetup(_ step: AfterSetup) { afterSetup = step }
+    func takeAfterSetup() -> AfterSetup? {
+        defer { afterSetup = nil }
+        return afterSetup
+    }
+
     var isArchiveOpen: Bool { modelContainer != nil }
     var isAuthenticated: Bool { apiClient != nil }
 

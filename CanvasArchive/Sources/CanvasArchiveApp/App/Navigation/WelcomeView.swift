@@ -2,8 +2,9 @@
 //  WelcomeView.swift
 //  CanvasArchiveApp
 //
-//  Empty state shown when no archive is open. Lets the user create a new archive
-//  (choosing an export directory) or open an existing archive folder.
+//  Empty state shown when no archive is open. "Get Started" walks through
+//  setup (Canvas address, where to save, signing in); an existing archive
+//  folder can be opened instead.
 //
 
 import SwiftUI
@@ -36,7 +37,7 @@ struct WelcomeView: View {
                 Button {
                     showingCreate = true
                 } label: {
-                    Label("Create Archive…", systemImage: "plus.circle.fill")
+                    Label("Get Started", systemImage: "arrow.right.circle.fill")
                         .frame(maxWidth: 320)
                 }
                 .buttonStyle(.borderedProminent)
@@ -60,17 +61,7 @@ struct WelcomeView: View {
         }
         .padding(Spacing.xxl)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .sheet(isPresented: $showingCreate) {
-            CreateArchiveSheet { baseURL, label, dir in
-                Task {
-                    do {
-                        try await env.createArchive(baseURL: baseURL, label: label, exportDir: dir)
-                    } catch {
-                        errorMessage = error.localizedDescription
-                    }
-                }
-            }
-        }
+        .sheet(isPresented: $showingCreate) { SetupSheet() }
         .fileImporter(isPresented: $showOpenImporter,
                       allowedContentTypes: [.folder],
                       allowsMultipleSelection: false) { result in
@@ -88,88 +79,129 @@ struct WelcomeView: View {
     }
 }
 
-// MARK: - Create sheet
+// MARK: - Guided setup
 
-private struct CreateArchiveSheet: View {
-    /// (canvasBaseURL, label, exportDirectory)
-    let onCreate: (URL, String, URL) -> Void
+/// Three steps: which Canvas, where to save, sign in. Signing in creates the
+/// archive, keeps the session and opens course selection.
+private struct SetupSheet: View {
+    private enum Step: Int, CaseIterable {
+        case canvas = 1, folder, signIn
+        var title: String {
+            switch self {
+            case .canvas: "Which Canvas does your school use?"
+            case .folder: "Where should your archive go?"
+            case .signIn: "Sign in to Canvas"
+            }
+        }
+    }
 
+    @Environment(AppEnvironment.self) private var env
     @Environment(\.dismiss) private var dismiss
 
-    @State private var baseURLString = ""
-    @State private var label = ""
-    @State private var exportDir: URL?
-    @State private var showDirImporter = false
+    @State private var step: Step = .canvas
+    @State private var addressText = ""
+    @State private var folder = ArchiveFolderChoice.suggested
+    @State private var showFolderPicker = false
 
-    private var parsedBaseURL: Result<URL, CanvasInstanceURL.Problem> { CanvasInstanceURL.parse(baseURLString) }
-    private var baseURL: URL? { try? parsedBaseURL.get() }
-
-    private var canCreate: Bool { baseURL != nil && !label.isEmpty && exportDir != nil }
-
-    /// Why Create is disabled, so the button is never greyed out without a reason.
-    private var missingRequirement: String? {
-        if case .failure(let problem) = parsedBaseURL { return problem.message }
-        if label.isEmpty { return "Give the archive a name." }
-        if exportDir == nil { return "Choose a folder to keep the archive in." }
-        return nil
-    }
+    private var parsedAddress: Result<URL, CanvasInstanceURL.Problem> { CanvasInstanceURL.parse(addressText) }
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    TextField("Canvas address", text: $baseURLString, prompt: Text("canvas.school.edu"))
-                        #if os(iOS)
-                        .textInputAutocapitalization(.never)
-                        .keyboardType(.URL)
-                        #endif
-                        .autocorrectionDisabled()
-                    TextField("Archive name", text: $label, prompt: Text("Fall 2026"))
-                } header: {
-                    Text("Canvas")
-                } footer: {
-                    if let missingRequirement {
-                        Text(missingRequirement).foregroundStyle(.secondary)
-                    }
-                }
-
-                Section {
-                    HStack {
-                        Text(exportDir?.path ?? "No folder chosen")
-                            .foregroundStyle(exportDir == nil ? .secondary : .primary)
-                            .lineLimit(1).truncationMode(.middle)
-                        Spacer()
-                        Button("Choose…") { showDirImporter = true }
-                    }
-                } header: {
-                    Text("Location")
-                } footer: {
-                    Text("The archive is written here as a single folder: the SQLite index lives inside it, so the whole thing is portable.")
+            VStack(alignment: .leading, spacing: Spacing.l) {
+                Text("Step \(step.rawValue) of \(Step.allCases.count)")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Text(step.title).font(.title2.bold())
+                switch step {
+                case .canvas: canvasStep
+                case .folder: folderStep
+                case .signIn: signInStep
                 }
             }
-            .formStyle(.grouped)
-            .navigationTitle("New Archive")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
+            .padding(Spacing.xl)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Create") {
-                        if let baseURL, let exportDir {
-                            onCreate(baseURL, label, exportDir)
-                            dismiss()
-                        }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(step == .canvas ? "Cancel" : "Back") {
+                        if let previous = Step(rawValue: step.rawValue - 1) { step = previous } else { dismiss() }
                     }
-                    .disabled(!canCreate)
                 }
-            }
-            .fileImporter(isPresented: $showDirImporter,
-                          allowedContentTypes: [.folder],
-                          allowsMultipleSelection: false) { result in
-                if case .success(let urls) = result { exportDir = urls.first }
+                if step != .signIn {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Next") { step = Step(rawValue: step.rawValue + 1) ?? step }
+                            .disabled(step == .canvas && (try? parsedAddress.get()) == nil)
+                    }
+                }
             }
         }
-        .frame(minWidth: 460, minHeight: 360)
+        .frame(minWidth: step == .signIn ? 780 : 520, minHeight: step == .signIn ? 700 : 340)
+    }
+
+    private var canvasStep: some View {
+        VStack(alignment: .leading, spacing: Spacing.m) {
+            Text("Type the address you see in your web browser when you have Canvas open, for example lms.griffith.edu.au or canvas.school.edu.")
+                .fixedSize(horizontal: false, vertical: true)
+            TextField("Canvas address", text: $addressText, prompt: Text("canvas.school.edu"))
+                .textFieldStyle(.roundedBorder)
+                .autocorrectionDisabled()
+                .onSubmit { if (try? parsedAddress.get()) != nil { step = .folder } }
+            if !addressText.isEmpty, case .failure(let problem) = parsedAddress {
+                Text(problem.message).font(.callout).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var folderStep: some View {
+        VStack(alignment: .leading, spacing: Spacing.m) {
+            Text("CanvasArchive saves everything into one folder. You can move it later; open it again with Open Existing Archive….")
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Label(folder.path, systemImage: "folder")
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer()
+                Button("Choose a Folder…") { showFolderPicker = true }
+            }
+            .padding(Spacing.m)
+            .background(Palette.cardBackground, in: .rect(cornerRadius: 8))
+        }
+        .fileImporter(isPresented: $showFolderPicker, allowedContentTypes: [.folder]) { result in
+            if case .success(let url) = result { folder = ArchiveFolderChoice.archiveFolder(for: url) }
+        }
+    }
+
+    @ViewBuilder private var signInStep: some View {
+        if case .success(let baseURL) = parsedAddress {
+            Text("A page from your school opens below. Sign in the way you always do; CanvasArchive carries on by itself once Canvas has opened.")
+                .fixedSize(horizontal: false, vertical: true)
+            CanvasSignInPanel(baseURL: baseURL, keep: { header in
+                try await createArchive(at: baseURL)
+                // The archive now exists and this sheet is going away, so a
+                // Keychain failure is handed to the sign-in settings to retry.
+                do {
+                    try env.signIn(rawCookieHeader: header, csrfToken: nil, baseURL: baseURL, requireBiometrics: false)
+                    env.requestAfterSetup(.chooseCourses)
+                } catch {
+                    env.lastError = "Signed in, but the sign-in couldn't be saved: \(error.localizedDescription)"
+                    env.requestAfterSetup(.signInAnotherWay)
+                }
+            }, otherWays: {
+                Task {
+                    do {
+                        try await createArchive(at: baseURL)
+                        env.requestAfterSetup(.signInAnotherWay)
+                    } catch {
+                        env.lastError = error.localizedDescription
+                        dismiss()
+                    }
+                }
+            })
+            .clipShape(.rect(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Palette.cardStroke))
+        }
+    }
+
+    private func createArchive(at baseURL: URL) async throws {
+        try await env.createArchive(baseURL: baseURL, label: baseURL.host() ?? "Canvas", exportDir: folder)
     }
 }

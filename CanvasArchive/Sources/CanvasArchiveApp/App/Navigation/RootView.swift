@@ -57,6 +57,7 @@ struct LoadedRootView: View {
     @State private var showSettings = false
     @State private var showQuickOpen = false
     @State private var showQueue = false
+    @State private var showWebSignIn = false
 
     @AppStorage("sync.autoSync") private var autoSyncEnabled = false
     @Query(sort: \Course.name) private var allCourses: [Course]
@@ -65,8 +66,18 @@ struct LoadedRootView: View {
         shell
             .task { search.attach(index: env.searchIndex) }
             .task { await autoSyncLoop() }
+            .task {
+                switch env.takeAfterSetup() {
+                case .chooseCourses: showSync = true
+                case .signInAnotherWay: showSettings = true
+                case nil: break
+                }
+            }
             .onReceive(NotificationCenter.default.publisher(for: .requestSync)) { _ in showSync = true }
-            .onReceive(NotificationCenter.default.publisher(for: .requestSignIn)) { _ in showSettings = true }
+            .onReceive(NotificationCenter.default.publisher(for: .requestSignIn)) { _ in
+                // No address on record yet: only the settings sheet can take one.
+                if env.canvasBaseURL != nil { showWebSignIn = true } else { showSettings = true }
+            }
             .onReceive(NotificationCenter.default.publisher(for: .requestQuickOpen)) { _ in showQuickOpen = true }
             .onReceive(NotificationCenter.default.publisher(for: .requestDownloadQueue)) { _ in showQueue = true }
             .sheet(isPresented: $showSync) {
@@ -84,6 +95,12 @@ struct LoadedRootView: View {
                     compactPath = [id]
                 }
             }
+            .sheet(isPresented: $showWebSignIn) {
+                if let baseURL = env.canvasBaseURL {
+                    CanvasSignInSheet(baseURL: baseURL) { showSettings = true }
+                        .environment(env)
+                }
+            }
             .sheet(isPresented: $showQueue) {
                 DownloadQueueView().environment(env)
                     .modelContainer(env.modelContainer!)
@@ -91,13 +108,13 @@ struct LoadedRootView: View {
             .alert("Sign-In Expired",
                    isPresented: Binding(get: { env.credentialNeedsAttention },
                                         set: { if !$0 { env.acknowledgeCredentialWarning() } })) {
-                Button("Update Credentials") {
+                Button("Sign In Again") {
                     env.acknowledgeCredentialWarning()
-                    showSettings = true
+                    NotificationCenter.default.post(name: .requestSignIn, object: nil)
                 }
                 Button("Later", role: .cancel) { env.acknowledgeCredentialWarning() }
             } message: {
-                Text("Canvas no longer accepts your stored token or session cookies — they may have expired. Sign in again to keep syncing.")
+                Text("Canvas has signed you out, which it does after a while. Sign in again to keep your archive up to date.")
             }
     }
 

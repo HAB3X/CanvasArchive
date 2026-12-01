@@ -187,10 +187,10 @@ struct DashboardView: View {
     @ViewBuilder private var dashboardBody: some View {
         Group {
             if !env.isAuthenticated {
-                EmptyStateView(title: "Connect Your Canvas Account",
-                               message: "Add a Personal Access Token or your session cookies to start syncing courses into this archive.",
+                EmptyStateView(title: "Sign In to Canvas",
+                               message: "Sign in to start saving your courses into this archive.",
                                systemImage: "person.crop.circle.badge.exclamationmark") {
-                    Button("Add Credentials…") {
+                    Button("Sign In to Canvas…") {
                         NotificationCenter.default.post(name: .requestSignIn, object: nil)
                     }
                     .buttonStyle(.borderedProminent)

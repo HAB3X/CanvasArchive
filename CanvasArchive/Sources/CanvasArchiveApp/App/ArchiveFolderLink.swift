@@ -58,3 +58,23 @@ enum ArchiveFolderLink {
         return Resolved(folder: folder, needsRefresh: stale)
     }
 }
+
+/// Where a new archive goes when the person picks a folder for it.
+enum ArchiveFolderChoice {
+    static let defaultName = "Canvas Archive"
+
+    /// `~/Documents/Canvas Archive`.
+    static var suggested: URL {
+        URL.documentsDirectory.appending(path: defaultName, directoryHint: .isDirectory)
+    }
+
+    /// The archive gets a folder of its own: picking Documents must not spill
+    /// course folders among the person's files. A missing or empty folder is
+    /// used as it is. Same rule as the Windows/Linux app.
+    static func archiveFolder(for chosen: URL) -> URL {
+        let fm = FileManager.default
+        guard let contents = try? fm.contentsOfDirectory(atPath: chosen.path) else { return chosen }
+        let visible = contents.filter { !$0.hasPrefix(".") }
+        return visible.isEmpty ? chosen : chosen.appending(path: defaultName, directoryHint: .isDirectory)
+    }
+}
