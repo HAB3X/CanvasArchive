@@ -180,11 +180,11 @@ struct ExtraPagesTests {
     func inbox() throws {
         let c = try decode(CanvasConversationDTO.self, #"""
         {"id":1,"subject":"Extension","context_name":"3315AFE","last_message_at":"2026-07-16T23:21:11Z",
-         "participants":[{"id":7,"name":"Reza"},{"id":8,"name":"Marcus"}],
+         "participants":[{"id":7,"name":"Sam"},{"id":8,"name":"Marcus"}],
          "messages":[{"id":2,"author_id":7,"created_at":"2026-07-16T23:21:11Z","body":"Approved.\nSee you","attachments":[{"id":9,"display_name":"form.pdf"}]}]}
         """#)
         let html = InboxPage.html([c]) { _ in "attachments/9-form.pdf" }
-        #expect(html.contains("<h2>Extension</h2>") && html.contains("<strong>Reza</strong>"))
+        #expect(html.contains("<h2>Extension</h2>") && html.contains("<strong>Sam</strong>"))
         #expect(html.contains("Approved.<br>See you"))
         #expect(html.contains(#"<a href="attachments/9-form.pdf">form.pdf</a>"#))
     }
