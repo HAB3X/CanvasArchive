@@ -97,3 +97,23 @@ struct FreeSpaceTests {
         try IncrementalSyncEngine.checkFreeSpace(needed: 0, at: folder, available: { _ in 0 })
     }
 }
+
+@Suite("Files over the size limit")
+struct SizeLimitTests {
+    @Test("Skipped files are listed apart in not-saved.csv")
+    func listed() {
+        let text = ArchiveRecords.notSaved(failures: [], unavailable: [],
+                                           skipped: [FailureEntry(kind: "file", canvasKey: "70", phase: "x",
+                                                                  message: "Lecture.mp4: not downloaded: 2 GB is over your size limit")])
+        #expect(text.contains("Skipped,file,70,Lecture.mp4: not downloaded: 2 GB is over your size limit"))
+    }
+
+    @Test("The setting survives a round trip and defaults to no limit")
+    func setting() throws {
+        #expect(MediaPreferences.default.maxFileBytes == 0)
+        var prefs = MediaPreferences.default
+        prefs.maxFileBytes = 500_000_000
+        let decoded = try JSONDecoder().decode(MediaPreferences.self, from: JSONEncoder().encode(prefs))
+        #expect(decoded.maxFileBytes == 500_000_000)
+    }
+}

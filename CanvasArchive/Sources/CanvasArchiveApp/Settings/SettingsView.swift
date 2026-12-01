@@ -376,6 +376,13 @@ struct MediaPreferencesControls: View {
             ForEach(VideoQuality.choices, id: \.height) { q in Text(q.label).tag(q.height) }
         }
         Toggle("Compress videos after download", isOn: $prefs.compressVideos)
+        Picker("Skip files larger than", selection: $prefs.maxFileBytes) {
+            Text("No limit").tag(Int64(0))
+            ForEach([100, 250, 500, 1000, 2000], id: \.self) { mb in
+                Text(mb >= 1000 ? "\(mb / 1000) GB" : "\(mb) MB").tag(Int64(mb) * 1_000_000)
+            }
+        }
+        .help("Course files bigger than this aren't downloaded; the sync's not-saved.csv lists them.")
         Toggle("Also save an audio-only copy of each lecture", isOn: $prefs.saveLectureAudio)
             .help("Canvas Studio's own audio version, saved beside the video: much smaller, for listening on a phone.")
 

@@ -35,9 +35,13 @@ public enum ArchiveRecords {
 
     /// `not-saved.csv`: what the last sync couldn't save, and why: failures
     /// (worth another try) and what Canvas won't give (restricted or deleted).
-    public static func notSaved(failures: [FailureEntry], unavailable: [FailureEntry]) -> String {
-        let rows = failures.map { ["Failed", field($0.kind), field($0.canvasKey), field($0.message)].joined(separator: ",") }
-            + unavailable.map { ["Not available from Canvas", field($0.kind), field($0.canvasKey), field($0.message)].joined(separator: ",") }
+    public static func notSaved(failures: [FailureEntry], unavailable: [FailureEntry],
+                                skipped: [FailureEntry] = []) -> String {
+        func row(_ outcome: String, _ e: FailureEntry) -> String {
+            [outcome, field(e.kind), field(e.canvasKey), field(e.message)].joined(separator: ",")
+        }
+        let rows = failures.map { row("Failed", $0) } + unavailable.map { row("Not available from Canvas", $0) }
+            + skipped.map { row("Skipped", $0) }
         return csv(header: "Outcome,Kind,Canvas id,Reason", rows)
     }
 

@@ -357,7 +357,7 @@ public actor IncrementalSyncEngine {
         // Finalize.
         let finishedAt = Date.now
         let failures = await ledger.all()
-        writeArchiveRecords(failures: failures, unavailable: await ledger.unavailable())
+        writeArchiveRecords(failures: failures, unavailable: await ledger.unavailable(), skipped: await ledger.skipped())
         let summaryJSON = await ledger.serialized()
         let rate = await api.rateLimit
 
@@ -951,7 +951,7 @@ extension IncrementalSyncEngine {
     /// `manifest.csv` and `not-saved.csv` at the archive root, and teacher zips
     /// unpacked beside themselves (ArchiveRecords). Best effort: a write that
     /// fails is logged; the sync itself already succeeded.
-    func writeArchiveRecords(failures: [FailureEntry], unavailable: [FailureEntry]) {
+    func writeArchiveRecords(failures: [FailureEntry], unavailable: [FailureEntry], skipped: [FailureEntry]) {
         let assets = ((try? context.fetch(FetchDescriptor<LocalAsset>())) ?? []).filter { $0.downloadState == .complete }
         for asset in assets where asset.relativePath.lowercased().hasSuffix(".zip") {
             if let sha = asset.sha256 {
@@ -961,7 +961,8 @@ extension IncrementalSyncEngine {
         let files = assets.map { ArchiveRecords.SavedFile(path: $0.relativePath, bytes: $0.sizeBytes,
                                                           sha256: $0.sha256, savedAt: $0.lastDownloadedAt) }
         for (name, text) in [("manifest.csv", ArchiveRecords.manifest(files)),
-                             ("not-saved.csv", ArchiveRecords.notSaved(failures: failures, unavailable: unavailable))] {
+                             ("not-saved.csv", ArchiveRecords.notSaved(failures: failures, unavailable: unavailable,
+                                                                       skipped: skipped))] {
             do { try Data(text.utf8).write(to: layout.root.appendingPathComponent(name), options: .atomic) }
             catch { Self.log.error("couldn't write \(name, privacy: .public): \(error.localizedDescription, privacy: .public)") }
         }
@@ -2366,6 +2367,7 @@ extension IncrementalSyncEngine {
         var fileDrafts: [FileDraft] = []
         var unchangedFileIDs = Set<Int>()
         var supersededByPlanned: [String: String] = [:]
+        var tooBig = Set<Int>()   // over the size limit: not fetched through page links either
         let filesDir = layout.filesDirectory(forCourseDir: courseDir)
         for f in graph.files {
             if cancellation.isCancelled { break }
@@ -2378,6 +2380,26 @@ extension IncrementalSyncEngine {
                 remote: SyncDiff.Remote(updatedAt: f.updatedAt, etag: ep?.etag, contentHash: f.md5,
                                         sizeBytes: f.size, priorSizeBytes: ep?.sizeBytes,
                                         lockedForUser: f.lockedForUser, unlockAt: f.unlockAt, lockAt: f.lockAt))
+            // Over the size limit and not saved yet: neither this list nor a
+            // page's link fetches it, and its draft keeps no date or hash so
+            // a later sync with a higher limit downloads it.
+            let wanted: Set<SyncAction> = [.create, .updateRevision, .retryFailed]
+            let savedBefore = ep?.localPath.map { FileManager.default.fileExists(atPath: layout.root.appendingPathComponent($0).path) } ?? false
+            if media.maxFileBytes > 0, f.size > media.maxFileBytes, wanted.contains(v.action), !savedBefore {
+                tooBig.insert(f.canvasID)
+                let reason = "not downloaded: \(ByteCountFormatter.string(fromByteCount: f.size, countStyle: .file)) is over your size limit"
+                await ledger.recordSkipped(kind: "file", canvasKey: String(f.canvasID), reason: "\(f.name): \(reason)")
+                fileDrafts.append(FileDraft(
+                    canvasID: f.canvasID, name: f.name, parentCanvasID: f.folderId,
+                    fullPath: (graph.folderFullNames[f.folderId ?? -1].map { $0 + "/" } ?? "") + f.name,
+                    // Size 0: nothing saved; with no date either, the next sync's
+                    // diff can't read it as "unchanged" and fetches it once allowed.
+                    contentType: f.contentType, sizeBytes: 0, canvasUpdatedAt: nil,
+                    canvasURL: f.url, lockedForUser: f.lockedForUser, hiddenForUser: f.hiddenForUser,
+                    unlockAt: f.unlockAt, lockAt: f.lockAt, md5: nil,
+                    plannedRelativePath: planned, verdict: v.action, reason: reason))
+                continue
+            }
             // The student's own edits: kept beside the file before a new version
             // takes its place (pages link to the live path), whatever the
             // keep-old-versions setting says, and not kept twice.
@@ -2440,7 +2462,7 @@ extension IncrementalSyncEngine {
             // redone page's links to unchanged files already on disk need nothing.
             let deduped = Self.dedupeRefs(refs).filter { ref in
                 guard let id = ref.canvasFileID else { return true }
-                if graph.unavailableFileIDs.contains(id) { return false }
+                if graph.unavailableFileIDs.contains(id) || tooBig.contains(id) { return false }
                 return !(unchangedFileIDs.contains(id)
                          && FileManager.default.fileExists(
                             atPath: courseDir.appendingPathComponent(ref.plannedRelativePath).path))

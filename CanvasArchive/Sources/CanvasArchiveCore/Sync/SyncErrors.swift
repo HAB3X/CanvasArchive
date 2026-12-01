@@ -160,6 +160,14 @@ public actor FailureLedger {
 
     public func keptEdits() -> [FailureEntry] { keptEditEntries }
 
+    /// Files deliberately not downloaded (over the size limit).
+    private var skippedEntries: [FailureEntry] = []
+    public func recordSkipped(kind: String, canvasKey: String, reason: String) {
+        skippedEntries.append(FailureEntry(kind: kind, canvasKey: canvasKey,
+                                           phase: SyncProgress.Phase.downloadingAssets.rawValue, message: reason))
+    }
+    public func skipped() -> [FailureEntry] { skippedEntries }
+
     public func byKind() -> [String: Int] {
         entries.reduce(into: [:]) { $0[$1.kind, default: 0] += 1 }
     }
