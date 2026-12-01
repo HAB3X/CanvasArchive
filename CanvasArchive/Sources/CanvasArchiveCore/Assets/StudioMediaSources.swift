@@ -58,6 +58,18 @@ public enum StudioMediaSources {
 
     /// Renditions from a Studio perspective's `media.sources`: each carries a
     /// signed `download_url`, a `mime_type`, and its height under `metadata`.
+    /// Studio's audio-only rendition in a perspective's `media.sources`, if any.
+    static func audio(perspectiveSources any: Any?) -> URL? {
+        guard let list = any as? [[String: Any]] else { return nil }
+        for o in list {
+            guard let type = o["mime_type"] as? String, type.lowercased().hasPrefix("audio/"),
+                  let raw = o["download_url"] as? String, let url = URL(string: raw),
+                  url.scheme?.lowercased() == "https" else { continue }
+            return url
+        }
+        return nil
+    }
+
     static func extract(perspectiveSources any: Any?) -> [StudioMediaSource] {
         guard let list = any as? [[String: Any]] else { return [] }
         return list.compactMap { o in

@@ -301,6 +301,7 @@ struct SyncSheet: View {
     /// Video settings for this download, seeded from the archive's defaults.
     @State private var videoHeight = MediaPreferences.default.maxVideoHeight
     @State private var compressVideos = MediaPreferences.default.compressVideos
+    @State private var saveLectureAudio = MediaPreferences.default.saveLectureAudio
     @State private var downloadYouTube = MediaPreferences.default.youtube == .downloadAndLocalize
     @State private var didSeedVideoSettings = false
 
@@ -443,6 +444,7 @@ struct SyncSheet: View {
                 }
                 Toggle("Download YouTube videos", isOn: $downloadYouTube)
                 Toggle("Compress videos after download", isOn: $compressVideos)
+                Toggle("Also save an audio-only copy of each lecture", isOn: $saveLectureAudio)
             } header: {
                 Text("Videos")
             } footer: {
@@ -480,6 +482,7 @@ struct SyncSheet: View {
         var media = archive.mediaPreferences
         media.maxVideoHeight = videoHeight
         media.compressVideos = compressVideos
+        media.saveLectureAudio = saveLectureAudio
         media.youtube = downloadYouTube ? .downloadAndLocalize : .embedLinkOnly
         archive.mediaPreferences = media
         return media
@@ -490,6 +493,7 @@ struct SyncSheet: View {
         didSeedVideoSettings = true
         videoHeight = media.maxVideoHeight
         compressVideos = media.compressVideos
+        saveLectureAudio = media.saveLectureAudio
         downloadYouTube = media.youtube == .downloadAndLocalize
     }
 

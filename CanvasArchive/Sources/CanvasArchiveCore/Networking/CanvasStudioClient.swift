@@ -34,6 +34,8 @@ public struct StudioVideo: Sendable, Equatable {
     public var sources: [StudioMediaSource]
     /// The video's caption tracks, or why Studio wouldn't list them.
     public var captions: Result<[StudioCaption], StudioError>
+    /// Studio's audio-only rendition, when it has one.
+    public var audioURL: URL?
 }
 
 /// One caption track of a Studio video.
@@ -152,7 +154,8 @@ public struct CanvasStudioClient: Sendable {
         } else {
             captions = .failure(.unexpectedResponse(step: "perspective media id"))
         }
-        return StudioVideo(title: media?["title"] as? String, sources: sources, captions: captions)
+        return StudioVideo(title: media?["title"] as? String, sources: sources, captions: captions,
+                           audioURL: StudioMediaSources.audio(perspectiveSources: media?["sources"]))
     }
 
     /// The finished tracks in a `caption_files` answer, with absolute URLs.

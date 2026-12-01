@@ -292,6 +292,8 @@ class App:
     def _update_settings(self, data: dict) -> dict:
         if "download_youtube" in data:
             self.settings.download_youtube = bool(data["download_youtube"])
+        if "lecture_audio" in data:
+            self.settings.lecture_audio = bool(data["lecture_audio"])
         if data.get("studio") in ("downloadWhenPermitted", "embedOnly"):
             self.settings.studio = data["studio"]
         if data.get("images") in ("localizeAll", "localizeCanvasAndKnownCDNs", "keepRemote"):

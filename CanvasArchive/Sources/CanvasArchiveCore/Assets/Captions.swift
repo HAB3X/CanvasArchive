@@ -123,7 +123,7 @@ extension Captions {
     /// which also makes the lecture's words searchable. `prefix` leads from
     /// the page to the course root.
     public static func videoElement(video: String, captions: [SavedCaption], prefix: String,
-                                    style: String? = nil) -> String {
+                                    style: String? = nil, audio: String? = nil) -> String {
         func src(_ path: String) -> String {
             HTMLParsing.encodeAttribute(prefix + (path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? path))
         }
@@ -134,11 +134,20 @@ extension Captions {
                 + "label=\"\(HTMLParsing.encodeAttribute(c.label))\"\(i == 0 ? " default" : "")>"
         }
         html += "</video>"
+        if let audio {
+            html += "<p class=\"audio-copy\"><a href=\"\(src(audio))\">Listen to the audio only</a></p>"
+        }
         for c in captions where !c.transcript.isEmpty {
             html += "<details class=\"ca-transcript\"><summary>Transcript (\(HTMLParsing.encodeText(c.label)))</summary>"
                 + "<p>\(HTMLParsing.encodeText(c.transcript))</p></details>"
         }
         return html
+    }
+
+    /// The audio-only copy saved beside `video`, if there is one.
+    public static func savedAudio(forVideo video: String, courseDir: URL) -> String? {
+        let audio = stem(of: video) + ".m4a"
+        return FileManager.default.fileExists(atPath: courseDir.appendingPathComponent(audio).path) ? audio : nil
     }
 
     private static func stem(of video: String) -> String {

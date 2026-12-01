@@ -43,6 +43,7 @@ class MediaPreferences:
     max_video_height: int = 720
     images: ImageStrategy = ImageStrategy.LOCALIZE_ALL
     canvas_studio: str = "downloadWhenPermitted"   # | "embedOnly"
+    lecture_audio: bool = False    # also keep Studio's audio-only copy (`<video stem>.m4a`)
 
 
 @dataclass(frozen=True)
@@ -220,17 +221,18 @@ class AssetPipeline:
 
             elif isinstance(cls, CanvasMedia):
                 enabled = media.canvas_studio == "downloadWhenPermitted"
-                rel, tracks, why = None, [], None
+                rel, tracks, why, audio = None, [], None, None
                 if enabled and m.studio_launch_url and m.studio_media_id:
-                    rel, tracks, why = self._localize_studio(
+                    rel, tracks, why, audio = self._localize_studio(
                         course_id, m.studio_launch_url, m.studio_media_id, m.title, course_dir,
-                        media.max_video_height)
+                        media.max_video_height, media.lecture_audio)
                 elif enabled and m.canvas_file_id is not None:
                     rel, tracks = self._localize_canvas_upload(m.canvas_file_id, m.title, course_dir,
                                                                media.max_video_height)
                 if rel:
                     edits.append((m.start, m.end, self._video_tag(
-                        prefix + rel, [(prefix + t, loc, k) for t, loc, k in tracks])))
+                        prefix + rel, [(prefix + t, loc, k) for t, loc, k in tracks],
+                        prefix + audio if audio else None)))
                     outcomes.append(MediaOutcome("localizedVideo", relative_path=rel))
                 else:
                     if not enabled:
@@ -272,15 +274,18 @@ class AssetPipeline:
         return body, outcomes
 
     @staticmethod
-    def _video_tag(ref: str, tracks: Optional[list] = None) -> str:
-        """`tracks` is [(href, locale, kind)] of caption files saved beside the video."""
+    def _video_tag(ref: str, tracks: Optional[list] = None, audio: Optional[str] = None) -> str:
+        """`tracks` is [(href, locale, kind)] of caption files saved beside the video;
+        `audio`, an audio-only copy saved beside it."""
         inner = "".join(
             '<track kind="%s" srclang="%s" label="%s" src="%s">' % (
                 hs.encode_attribute(kind), hs.encode_attribute(loc), hs.encode_attribute(loc),
                 hs.encode_attribute(quote(href, safe="/")))
             for href, loc, kind in (tracks or []))
+        listen = (f'<p class="audio-copy"><a href="{hs.encode_attribute(quote(audio, safe="/"))}">'
+                  "Listen to the audio only</a></p>") if audio else ""
         return (f'<video controls preload="metadata" src="{hs.encode_attribute(ref)}">'
-                f"{inner}</video>")
+                f"{inner}</video>{listen}")
 
     def _splice_card(self, builder, m, vendor, protected, media, course_dir, edits, note=None):
         include = media.external_tools == "placeholderCard"
@@ -299,11 +304,13 @@ class AssetPipeline:
         return MediaOutcome("placeholderCard", card.outcome[1], card.planned_shortcut_relative_path)
 
     def _localize_studio(self, course_id: int, launch_url: str, media_id: str, title: Optional[str],
-                         course_dir: Path, max_height: int
-                         ) -> tuple[Optional[str], list[tuple[str, str, str]], Optional[str]]:
+                         course_dir: Path, max_height: int, want_audio: bool = False
+                         ) -> tuple[Optional[str], list[tuple[str, str, str]], Optional[str], Optional[str]]:
         """Save a Studio video as `media/video/<title>-<id hash>.mp4` (the Swift
         app's name, so either app reuses the other's copy) with its captions as
-        `<video stem>.<lang>.vtt`. Returns (path, tracks, None) or (None, [], why)."""
+        `<video stem>.<lang>.vtt` and, when asked, Studio's audio-only copy as
+        `<video stem>.m4a`. Returns (path, tracks, None, audio path or None) or
+        (None, [], why, None)."""
         suffix = f"-{hash_html(media_id)[:10]}.mp4"
         video_dir = course_dir / "media" / "video"
         existing = next((p for p in sorted(video_dir.glob(f"*{suffix}"))
@@ -312,25 +319,31 @@ class AssetPipeline:
         rel = (f"media/video/{existing.name}" if existing else
                f"media/video/{sanitize_component(title or 'studio-video', 60)}{suffix}")
         marker = video_dir / f".{Path(rel).name}.captions"
-        if existing is None or not marker.exists():
+        audio_file = (course_dir / rel).with_suffix(".m4a")
+        need_audio = want_audio and not audio_file.exists()
+        if existing is None or not marker.exists() or need_audio:
             try:
                 video = self.studio.video(course_id, launch_url)
                 if existing is None:
                     chosen = studio_sources.choose(video.sources, max_height)
                     if chosen is None:
-                        return None, [], "Canvas Studio has no downloadable copy of this video."
+                        return None, [], "Canvas Studio has no downloadable copy of this video.", None
                     self.studio.download(chosen.url, course_dir / rel)
-                self._save_studio_captions(video, rel, course_dir, marker)
+                if not marker.exists():
+                    self._save_studio_captions(video, rel, course_dir, marker)
+                if need_audio and video.audio_url:
+                    self.studio.download(video.audio_url, audio_file)
             except StudioError as e:
                 if existing is None:
-                    return None, [], str(e)
+                    return None, [], str(e), None
             except (httpx.HTTPError, OSError) as e:
                 if existing is None:
-                    return None, [], f"Downloading this Canvas Studio video failed ({e}); the next sync will retry it."
+                    return None, [], f"Downloading this Canvas Studio video failed ({e}); the next sync will retry it.", None
         name = Path(rel).stem
         tracks = [(f"media/video/{p.name}", p.name[len(name) + 1: -len(".vtt")], "captions")
                   for p in sorted(video_dir.glob(f"{glob_escape(name)}.*.vtt"))]
-        return rel, tracks, None
+        audio = f"media/video/{audio_file.name}" if want_audio and audio_file.is_file() else None
+        return rel, tracks, None, audio
 
     def _save_studio_captions(self, video, rel: str, course_dir: Path, marker: Path) -> None:
         """Each caption track as WebVTT beside the video, then the marker that says

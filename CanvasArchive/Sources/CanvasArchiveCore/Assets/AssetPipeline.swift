@@ -188,7 +188,8 @@ public actor AssetPipeline: AssetPipelining {
                 } else if let launch = m.studioLaunchURL, let mediaID = m.studioMediaID {
                     saved = await localizeStudioVideo(courseID: courseID, launchURL: launch, mediaID: mediaID,
                                                       title: m.title, courseDir: courseDir,
-                                                      maxHeight: media.maxVideoHeight)
+                                                      maxHeight: media.maxVideoHeight,
+                                                      saveAudio: media.saveLectureAudio)
                 } else if Self.isLocalVideo(m.url) {
                     // A video uploaded to Canvas: the link pass already pointed the
                     // frame at its saved file, which the file download fetches.
@@ -203,7 +204,8 @@ public actor AssetPipeline: AssetPipelining {
                 case .success(let rel):
                     edits.append((m.range, Captions.videoElement(
                         video: rel, captions: Captions.saved(forVideo: rel, courseDir: courseDir),
-                        prefix: prefixToCourseRoot)))
+                        prefix: prefixToCourseRoot,
+                        audio: media.saveLectureAudio ? Captions.savedAudio(forVideo: rel, courseDir: courseDir) : nil)))
                     outcomes.append(.localizedVideo(relativePath: rel))
                 case .failure(let error):
                     let outcome = spliceCard(builder: cardBuilder, match: m, vendor: .generic,
@@ -302,16 +304,20 @@ public actor AssetPipeline: AssetPipelining {
                                     mediaID: String,
                                     title: String?,
                                     courseDir: URL,
-                                    maxHeight: Int) async -> Result<String, StudioError> {
+                                    maxHeight: Int,
+                                    saveAudio: Bool) async -> Result<String, StudioError> {
         // The same video under another title (a page embed and a module item
         // name it differently) is the same file: reuse it.
         if let existing = Self.savedStudioVideo(mediaID: mediaID, courseDir: courseDir) {
-            // Saved before captions were kept: fetch just its captions, once.
+            // Saved before captions (or the audio copy) were kept: fetch just those, once.
             let marker = courseDir.appendingPathComponent(Captions.checkedMarker(forVideo: existing))
-            if !FileManager.default.fileExists(atPath: marker.path) {
+            let needCaptions = !FileManager.default.fileExists(atPath: marker.path)
+            let needAudio = saveAudio && Captions.savedAudio(forVideo: existing, courseDir: courseDir) == nil
+            if needCaptions || needAudio {
                 do {
                     let video = try await CanvasStudioClient(api: api).video(courseID: courseID, launchURL: launchURL)
-                    await saveCaptions(video.captions, forVideo: existing, courseDir: courseDir)
+                    if needCaptions { await saveCaptions(video.captions, forVideo: existing, courseDir: courseDir) }
+                    if needAudio { try await saveAudioCopy(of: video, forVideo: existing, courseDir: courseDir) }
                 } catch {
                     // The video itself is saved; its captions are retried next sync.
                     Self.log.error("captions for \(existing, privacy: .public) not fetched: \(String(describing: error), privacy: .public)")
@@ -328,12 +334,20 @@ public actor AssetPipeline: AssetPipelining {
             }
             try await CanvasStudioClient.download(chosen.url, to: dest)
             await saveCaptions(video.captions, forVideo: rel, courseDir: courseDir)
+            if saveAudio { try await saveAudioCopy(of: video, forVideo: rel, courseDir: courseDir) }
             return .success(rel)
         } catch let error as StudioError {
             return .failure(error)
         } catch {
             return .failure(.downloadFailed("\(error)"))
         }
+    }
+
+    /// Studio's audio-only rendition saved as `<video stem>.m4a`, when Studio has one.
+    private func saveAudioCopy(of video: StudioVideo, forVideo rel: String, courseDir: URL) async throws {
+        guard let audio = video.audioURL else { return }
+        let dest = courseDir.appendingPathComponent((rel as NSString).deletingPathExtension + ".m4a")
+        try await CanvasStudioClient.download(audio, to: dest)
     }
 
     /// Download `source` with the video localizer unless an earlier sync

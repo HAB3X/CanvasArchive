@@ -1994,7 +1994,7 @@ extension IncrementalSyncEngine {
                     group.addTask {
                         let saved = await self.pipeline.localizeStudioVideo(
                             courseID: courseID, launchURL: l.url, mediaID: l.mediaID, title: l.title,
-                            courseDir: courseDir, maxHeight: media.maxVideoHeight)
+                            courseDir: courseDir, maxHeight: media.maxVideoHeight, saveAudio: media.saveLectureAudio)
                         let outcomes: [MediaRewriteOutcome] = (try? saved.get()).map { [.localizedVideo(relativePath: $0)] } ?? []
                         await self.itemDone(progress, courseID: courseID, outcomes: outcomes,
                                             detail: "Lecture video: \(l.title ?? "untitled")")
@@ -2251,7 +2251,8 @@ extension IncrementalSyncEngine {
                    let studio = YouTubeAndMediaDetector.studioLaunch(from: url) {
                     if case .success(let rel) = await pipeline.localizeStudioVideo(
                         courseID: courseID, launchURL: studio.url, mediaID: studio.mediaID,
-                        title: it.title, courseDir: courseDir, maxHeight: media.maxVideoHeight) {
+                        title: it.title, courseDir: courseDir, maxHeight: media.maxVideoHeight,
+                        saveAudio: media.saveLectureAudio) {
                         localVideo = rel
                         await progress.countVideo(rel)
                     }
@@ -2260,7 +2261,8 @@ extension IncrementalSyncEngine {
                                               contentID: it.contentID, pageSlug: it.pageURLSlug,
                                               externalURL: it.externalURL,
                                               fileIndex: fileIndex, localVideo: localVideo,
-                                              captions: localVideo.map { Captions.saved(forVideo: $0, courseDir: courseDir) } ?? []).utf8)
+                                              captions: localVideo.map { Captions.saved(forVideo: $0, courseDir: courseDir) } ?? [],
+                                              audio: localVideo.flatMap { Captions.savedAudio(forVideo: $0, courseDir: courseDir) }).utf8)
                     .write(to: stub, options: .atomic)
                 let isExternal = it.kindRaw == "ExternalTool" || it.kindRaw == "ExternalUrl"
                 if localVideo == nil, isExternal, let url = it.externalURL, !url.isEmpty {

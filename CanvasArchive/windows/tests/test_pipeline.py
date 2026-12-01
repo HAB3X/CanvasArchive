@@ -235,3 +235,26 @@ def test_studio_opens_through_the_tool_page_when_the_one_time_launch_is_refused(
     videos = sorted((course / "media/video").glob("Lecture 1-*.mp4"))
     assert len(videos) == 1 and videos[0].read_bytes() == b"VIDEO", r.media_outcomes
     assert any(c.url.path == "/courses/1/external_tools/retrieve" for c in calls)
+
+
+def test_an_audio_only_copy_of_a_lecture_when_asked_for(tmp_path):
+    from canvasarchive.pipeline import MediaPreferences
+    calls = []
+    pipe, layout = make(tmp_path, studio_handler(calls))
+    course = layout.course_dir("X", 1)
+    r = pipe.localize(STUDIO_EMBED, 1, course / "pages", MediaPreferences(lecture_audio=True))
+    video = next((course / "media/video").glob("Lecture 1-*.mp4"))
+    audio = video.with_suffix(".m4a")
+    assert audio.read_bytes() == b"BIG"                       # Studio's own audio rendition
+    assert f'href="../media/video/{audio.name.replace(" ", "%20")}"' in r.html
+
+    # Turned on later: a video saved earlier gets its audio copy on the next sync.
+    audio.unlink()
+    calls.clear()
+    pipe.localize(STUDIO_EMBED, 1, course / "pages", MediaPreferences(lecture_audio=True))
+    assert audio.is_file()
+    # Off (the default): no audio copy, and nothing asked of Studio for one.
+    audio.unlink()
+    calls.clear()
+    pipe.localize(STUDIO_EMBED, 1, course / "pages")
+    assert not audio.exists() and calls == []

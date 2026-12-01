@@ -132,6 +132,8 @@ public struct MediaPreferences: Codable, Sendable, Hashable {
     /// background when that saves space (`VideoCompressor.compressSavedVideos`).
     /// Course files are never touched.
     public var compressVideos: Bool
+    /// Also save each Studio lecture's audio-only copy (`<video stem>.m4a`).
+    public var saveLectureAudio: Bool
 
     public init(youtube: YouTubeStrategy,
                 externalTools: ExternalToolStrategy,
@@ -141,7 +143,8 @@ public struct MediaPreferences: Codable, Sendable, Hashable {
                 keepSupersededRevisions: Bool,
                 images: ImageStrategy = .localizeAll,
                 canvasStudio: StudioStrategy = .downloadWhenPermitted,
-                compressVideos: Bool = true) {
+                compressVideos: Bool = true,
+                saveLectureAudio: Bool = false) {
         self.youtube = youtube
         self.externalTools = externalTools
         self.maxVideoHeight = maxVideoHeight
@@ -151,6 +154,7 @@ public struct MediaPreferences: Codable, Sendable, Hashable {
         self.images = images
         self.canvasStudio = canvasStudio
         self.compressVideos = compressVideos
+        self.saveLectureAudio = saveLectureAudio
     }
 
     public static let `default` = MediaPreferences(
@@ -170,7 +174,7 @@ public struct MediaPreferences: Codable, Sendable, Hashable {
     // struct to `.default`, dropping the user's yt-dlp path and toggles).
     private enum CodingKeys: String, CodingKey {
         case youtube, externalTools, maxVideoHeight, downloadCanvasMediaComments
-        case ytdlpHelperPath, keepSupersededRevisions, images, canvasStudio, compressVideos
+        case ytdlpHelperPath, keepSupersededRevisions, images, canvasStudio, compressVideos, saveLectureAudio
     }
 
     public init(from decoder: Decoder) throws {
@@ -185,5 +189,6 @@ public struct MediaPreferences: Codable, Sendable, Hashable {
         images = try c.decodeIfPresent(ImageStrategy.self, forKey: .images) ?? d.images
         canvasStudio = try c.decodeIfPresent(StudioStrategy.self, forKey: .canvasStudio) ?? d.canvasStudio
         compressVideos = try c.decodeIfPresent(Bool.self, forKey: .compressVideos) ?? d.compressVideos
+        saveLectureAudio = try c.decodeIfPresent(Bool.self, forKey: .saveLectureAudio) ?? d.saveLectureAudio
     }
 }

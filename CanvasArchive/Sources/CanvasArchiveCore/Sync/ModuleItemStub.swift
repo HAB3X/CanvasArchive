@@ -37,6 +37,7 @@ enum ModuleItemStub {
                      externalURL: String?, fileIndex: [Int: FileNameHint],
                      localVideo: String? = nil,
                      captions: [SavedCaption] = [],
+                     audio: String? = nil,
                      planner: any PathPlanning = DefaultPathPlanner()) -> String {
         var target: String?
         switch kind {
@@ -63,7 +64,7 @@ enum ModuleItemStub {
         let body: String
         if let localVideo {
             body = "<h1>\(t)</h1>" + Captions.videoElement(video: localVideo, captions: captions,
-                                                          prefix: "../../", style: "max-width:100%")
+                                                          prefix: "../../", style: "max-width:100%", audio: audio)
         } else if let target {
             let encoded = target.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? target
             let href = HTMLParsing.encodeAttribute(encoded)

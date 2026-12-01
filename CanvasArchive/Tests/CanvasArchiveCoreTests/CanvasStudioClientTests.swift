@@ -265,3 +265,24 @@ private actor CountingVideoLocalizer: VideoLocalizing {
                               followedPresignedRedirect: false)
     }
 }
+
+@Suite("Audio-only lecture copies")
+struct LectureAudioTests {
+    @Test("Studio's audio rendition is found; video renditions aren't mistaken for it")
+    func findsAudio() {
+        let sources: [[String: Any]] = [
+            ["mime_type": "video/mp4", "download_url": "https://cdn.example.com/m.mp4", "metadata": ["height": 720]],
+            ["mime_type": "audio/mp4", "download_url": "https://cdn.example.com/a.m4a", "metadata": ["height": 0]],
+        ]
+        #expect(StudioMediaSources.audio(perspectiveSources: sources) == URL(string: "https://cdn.example.com/a.m4a"))
+        #expect(StudioMediaSources.audio(perspectiveSources: [sources[0]]) == nil)
+    }
+
+    @Test("The lecture page links the audio copy beside the video")
+    func linksAudio() {
+        let html = Captions.videoElement(video: "media/video/Week 1-ab.mp4", captions: [], prefix: "../",
+                                         audio: "media/video/Week 1-ab.m4a")
+        #expect(html.contains(#"<a href="../media/video/Week%201-ab.m4a">Listen to the audio only</a>"#))
+        #expect(!Captions.videoElement(video: "v.mp4", captions: [], prefix: "../").contains("audio only"))
+    }
+}

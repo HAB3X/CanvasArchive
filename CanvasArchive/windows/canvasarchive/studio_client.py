@@ -54,6 +54,7 @@ class StudioVideo:
     sources: list[StudioMediaSource]
     captions: list[StudioCaption] = field(default_factory=list)
     captions_error: Optional[str] = None   # set when Studio wouldn't list the captions
+    audio_url: Optional[str] = None        # Studio's audio-only rendition, when it has one
 
 
 def launch_media_id(launch_url: str) -> Optional[str]:
@@ -78,6 +79,16 @@ def perspective_sources(raw) -> list[StudioMediaSource]:
         out.append(StudioMediaSource(url, height if isinstance(height, int) and not isinstance(height, bool) else 0,
                                      ctype if isinstance(ctype, str) else None))
     return out
+
+
+def perspective_audio(raw) -> Optional[str]:
+    """Studio's audio-only rendition in a perspective's `media.sources`, if any."""
+    for o in raw if isinstance(raw, list) else []:
+        if isinstance(o, dict) and isinstance(o.get("mime_type"), str) \
+                and o["mime_type"].lower().startswith("audio/") \
+                and isinstance(o.get("download_url"), str) and urlsplit(o["download_url"]).scheme.lower() == "https":
+            return o["download_url"]
+    return None
 
 
 def caption_files(listing, origin: str) -> list[StudioCaption]:
@@ -149,7 +160,7 @@ class StudioClient:
         if not sources:
             raise StudioError("Canvas Studio has no downloadable copy of this video "
                               "(the owner may have disabled saving).")
-        video = StudioVideo(media.get("title"), sources)
+        video = StudioVideo(media.get("title"), sources, audio_url=perspective_audio(media.get("sources")))
         try:
             listing = self._get(origin, f"api/media_management/media/{media.get('id')}/caption_files",
                                 "caption list", params, auth)

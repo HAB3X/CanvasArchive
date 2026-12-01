@@ -376,6 +376,8 @@ struct MediaPreferencesControls: View {
             ForEach(VideoQuality.choices, id: \.height) { q in Text(q.label).tag(q.height) }
         }
         Toggle("Compress videos after download", isOn: $prefs.compressVideos)
+        Toggle("Also save an audio-only copy of each lecture", isOn: $prefs.saveLectureAudio)
+            .help("Canvas Studio's own audio version, saved beside the video: much smaller, for listening on a phone.")
 
         Toggle("Download Canvas media comments", isOn: $prefs.downloadCanvasMediaComments)
 

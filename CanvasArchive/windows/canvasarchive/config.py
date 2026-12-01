@@ -42,6 +42,7 @@ class Settings:
     studio: str = "downloadWhenPermitted"
     images: str = "localizeAll"
     max_video_height: int = 720
+    lecture_audio: bool = False   # also save each Studio lecture's audio-only copy
     ytdlp_path: str = ""
     excluded_courses: list = field(default_factory=list)   # Canvas course ids left out of "sync all"
     setup_done: bool = False   # the guided setup was finished (address, sign-in, folder)
@@ -54,6 +55,7 @@ class Settings:
         return MediaPreferences(
             youtube="downloadAndLocalize" if self.download_youtube else "embedLinkOnly",
             max_video_height=self.max_video_height, canvas_studio=self.studio,
+            lecture_audio=self.lecture_audio,
             images=_image_strategy(self.images))
 
 
