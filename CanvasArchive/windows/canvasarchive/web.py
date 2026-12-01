@@ -40,6 +40,12 @@ _STATIC = Path(__file__).resolve().parent / "static"
 _APP_ASSETS = {"style.css": "text/css; charset=utf-8", "app.js": "text/javascript; charset=utf-8"}
 
 
+def sanitize_language(value) -> str:
+    """A whisper.cpp language code ("en", "zh"), or "en"."""
+    code = "".join(c for c in str(value).lower() if c.isalpha())[:8]
+    return code or "en"
+
+
 def review_of(plan) -> dict:
     """What a sync would do, per course, for the review step."""
     from . import syncdiff
@@ -330,6 +336,13 @@ class App:
             self.settings.course_groups = {str(int(k)): str(v).strip()[:60]
                                            for k, v in data["course_groups"].items()
                                            if str(k).isdigit() and str(v).strip()}
+        if "transcribe_lectures" in data:
+            self.settings.transcribe_lectures = bool(data["transcribe_lectures"])
+        for key in ("whisper_path", "whisper_model"):
+            if key in data:
+                setattr(self.settings, key, str(data[key]).strip()[:1024])
+        if "whisper_language" in data:
+            self.settings.whisper_language = sanitize_language(data["whisper_language"])
         if "office_pdf_copies" in data:
             self.settings.office_pdf_copies = bool(data["office_pdf_copies"])
         if "markdown_copies" in data:

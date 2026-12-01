@@ -149,6 +149,7 @@ class AssetPipeline:
         self.layout = layout
         self.video = video_localizer or DisabledVideoLocalizer()
         self.max_concurrent = max(1, max_concurrent_downloads)
+        self.transcriber = None   # transcribe.Transcriber when the student turned it on
 
     # ------------------------------------------------------------------ localize
     def localize(self, raw_html: str, base_course_id: int, html_dir: Path,
@@ -343,6 +344,8 @@ class AssetPipeline:
             except (httpx.HTTPError, OSError) as e:
                 if existing is None:
                     return None, [], f"Downloading this Canvas Studio video failed ({e}); the next sync will retry it.", None
+        if self.transcriber is not None and (course_dir / rel).is_file():
+            self.transcriber.caption(course_dir / rel)
         name = Path(rel).stem
         tracks = [(f"media/video/{p.name}", p.name[len(name) + 1: -len(".vtt")], "captions")
                   for p in sorted(video_dir.glob(f"{glob_escape(name)}.*.vtt"))]

@@ -40,6 +40,34 @@ jobs:
       - run: python -m pip install -e ".[dev]"
       - run: python -m pytest -q tests/test_office_pdf.py -rs
 
+  transcripts:
+    # Captions for lectures without them, made by a real whisper.cpp from real speech.
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: CanvasArchive/windows } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg espeak-ng cmake build-essential
+      - name: Build whisper.cpp and fetch its smallest English model
+        working-directory: ${{ runner.temp }}
+        run: |
+          git clone --depth 1 https://github.com/ggml-org/whisper.cpp
+          cmake -S whisper.cpp -B whisper.cpp/build -DCMAKE_BUILD_TYPE=Release -DWHISPER_BUILD_TESTS=OFF
+          cmake --build whisper.cpp/build -j 4 --target whisper-cli
+          sh whisper.cpp/models/download-ggml-model.sh tiny.en
+      - name: A spoken test lecture
+        working-directory: ${{ runner.temp }}
+        run: |
+          espeak-ng -s 140 -w speech.wav "Welcome to the first lecture. Today we cover supply and demand."
+          ffmpeg -loglevel error -f lavfi -i color=c=black:s=320x240:d=6 -i speech.wav -c:v libx264 -c:a aac -shortest lecture.mp4
+      - run: python -m pip install -e ".[dev]"
+      - run: python -m pytest -q tests/test_transcribe.py -rs
+        env:
+          CANVASARCHIVE_WHISPER: ${{ runner.temp }}/whisper.cpp/build/bin/whisper-cli
+          CANVASARCHIVE_WHISPER_MODEL: ${{ runner.temp }}/whisper.cpp/models/ggml-tiny.en.bin
+          CANVASARCHIVE_SPEECH_VIDEO: ${{ runner.temp }}/lecture.mp4
+
   swift-tests:
     runs-on: macos-26
     defaults: { run: { working-directory: CanvasArchive } }

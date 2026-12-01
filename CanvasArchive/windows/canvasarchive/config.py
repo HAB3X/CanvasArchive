@@ -48,6 +48,11 @@ class Settings:
     markdown_copies: bool = False # also save pages as Markdown (markdown/ in each course)
     course_groups: dict = field(default_factory=dict)   # {course id: group name} the student chose
     ytdlp_path: str = ""
+    # Captions for lectures without them (transcribe.py): whisper.cpp, its model file, the language.
+    transcribe_lectures: bool = False
+    whisper_path: str = ""
+    whisper_model: str = ""
+    whisper_language: str = "en"
     excluded_courses: list = field(default_factory=list)   # Canvas course ids left out of "sync all"
     # {course id: {"order": [module keys], "names": {module key: name}}}: the
     # student's own module order and names; a sync never changes them.
@@ -133,6 +138,10 @@ def build_services(settings: Settings, progress: Optional[Callable] = None,
     helper = settings.ytdlp_path or find_ytdlp()
     video = YtDlpLocalizer(helper) if (settings.download_youtube and helper) else DisabledVideoLocalizer()
     pipeline = AssetPipeline(client, layout, video)
+    if settings.transcribe_lectures:
+        from .transcribe import Transcriber
+        pipeline.transcriber = Transcriber.from_settings(settings.whisper_path, settings.whisper_model,
+                                                         settings.whisper_language)
     engine = SyncEngine(client, pipeline, layout, store, index, settings.media(),
                         progress=progress, vendor_source=find_vendor_dir())
     return Services(client, layout, store, index, engine, settings)
