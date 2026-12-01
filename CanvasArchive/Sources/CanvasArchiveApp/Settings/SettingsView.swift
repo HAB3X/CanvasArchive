@@ -61,6 +61,9 @@ private struct SettingsForm: View {
     @State private var exportError: String?
     #endif
 
+    #if os(macOS)
+    @AppStorage(MenuBarPreference.key) private var showMenuBarIcon = false
+    #endif
     @AppStorage("app.appearance") private var appearanceRaw = AppAppearance.system.rawValue
     @AppStorage(GradeCountryPreference.key) private var gradeCountryRaw = GradeCountry.australia.rawValue
     @AppStorage(TermSystemPreference.systemKey) private var termSystemRaw = TermSystem.trimester.rawValue
@@ -93,6 +96,10 @@ private struct SettingsForm: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
+            #if os(macOS)
+            Toggle("Show in the menu bar", isOn: $showMenuBarIcon)
+                .help("Sync progress, Sync Now and Open CanvasArchive from the menu bar.")
+            #endif
         }
 
         Section {

@@ -19,6 +19,7 @@ struct CanvasArchiveApp: App {
     @State private var env = AppEnvironment()
     @AppStorage("app.appearance") private var appearanceRaw = AppAppearance.system.rawValue
     #if os(macOS)
+    @AppStorage(MenuBarPreference.key) private var showMenuBarIcon = false
     @NSApplicationDelegateAdaptor(AppActivationDelegate.self) private var activationDelegate
     #endif
 
@@ -66,6 +67,10 @@ struct CanvasArchiveApp: App {
         #endif
 
         #if os(macOS)
+        MenuBarExtra("CanvasArchive", systemImage: "books.vertical", isInserted: $showMenuBarIcon) {
+            MenuBarStatus().environment(env)
+        }
+
         Settings {
             SettingsScene()
                 .environment(env)
