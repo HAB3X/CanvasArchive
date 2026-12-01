@@ -89,6 +89,12 @@ public struct CoreSpotlightIndexer: FullTextIndexing {
         []
     }
 
+    /// Spotlight can't list what it holds. The sync engine uses `FTS5Index`;
+    /// this says so instead of claiming an empty index.
+    public func indexedIDs(withPrefix prefix: String) async throws -> Set<String> {
+        throw CanvasAPIError.transport(underlying: "Spotlight can't list its entries")
+    }
+
     public func rebuild() async throws {
         guard CSSearchableIndex.isIndexingAvailable() else { return }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in

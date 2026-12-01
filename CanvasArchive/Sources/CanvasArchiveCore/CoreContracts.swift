@@ -317,6 +317,8 @@ public protocol FullTextIndexing: Sendable {
     func delete(ids: [String]) async throws
     func search(_ query: String, courseCanvasID: Int?, limit: Int) async throws -> [SearchHit]
     func rebuild() async throws
+    /// Every indexed `doc_id` starting with `prefix`.
+    func indexedIDs(withPrefix prefix: String) async throws -> Set<String>
 }
 
 // MARK: - Progress reporting

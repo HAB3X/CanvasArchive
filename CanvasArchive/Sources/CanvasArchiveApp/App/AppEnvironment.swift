@@ -611,6 +611,7 @@ actor StubFullTextIndex: FullTextIndexing {
     func delete(ids: [String]) async throws {}
     func search(_ query: String, courseCanvasID: Int?, limit: Int) async throws -> [SearchHit] { [] }
     func rebuild() async throws {}
+    func indexedIDs(withPrefix prefix: String) async throws -> Set<String> { [] }
 }
 
 /// Sync engine that discovers nothing and completes instantly. Keeps the whole

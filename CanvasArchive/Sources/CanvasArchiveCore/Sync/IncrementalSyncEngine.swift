@@ -334,6 +334,11 @@ public actor IncrementalSyncEngine {
 
         // Indexing phase.
         if !cancelled, !cancellation.isCancelled { await syncInbox(ledger: ledger) }
+        if !cancelled, !cancellation.isCancelled {
+            let documents = await documentIndexChanges(cancellation: cancellation)
+            allIndexDocs.append(contentsOf: documents.add)
+            orphanDocIDs.append(contentsOf: documents.remove)
+        }
 
         await report(.indexing, detail: "Updating search index (\(allIndexDocs.count) docs, \(orphanDocIDs.count) removed)")
         if !allIndexDocs.isEmpty {
@@ -905,6 +910,50 @@ extension IncrementalSyncEngine {
         } catch {
             return await guarded(kind, key, .fetchingMetadata, ledger) { throw error }
         }
+    }
+}
+
+// =============================================================================
+// MARK: - Private: words inside downloaded documents
+// =============================================================================
+
+extension IncrementalSyncEngine {
+
+    /// Search entries for the text of downloaded PDF, Word and PowerPoint
+    /// files. An entry's id carries the file's SHA-256, so a file is read once
+    /// per version: on the first sync after this was added (every saved file),
+    /// then only when it is new or changed. Entries for versions no longer on
+    /// disk are removed.
+    func documentIndexChanges(cancellation: SyncCancellationToken) async -> (add: [IndexDocument], remove: [String]) {
+        let indexed = (try? await index.indexedIDs(withPrefix: "file:")) ?? []
+        let assets = (try? context.fetch(FetchDescriptor<LocalAsset>())) ?? []
+        var current = Set<String>()
+        var pending: [(id: String, asset: LocalAsset)] = []
+        for asset in assets where asset.downloadState == .complete {
+            guard let sha = asset.sha256, DocumentText.canRead(URL(fileURLWithPath: asset.relativePath)) else { continue }
+            let id = "file:\(asset.relativePath)#\(sha.prefix(16))"
+            current.insert(id)
+            if !indexed.contains(id) { pending.append((id, asset)) }
+        }
+        var added: [IndexDocument] = []
+        for (n, item) in pending.enumerated() {
+            if cancellation.isCancelled { break }
+            await report(.indexing, detail: "Reading documents for search (\(n + 1) of \(pending.count))")
+            let url = layout.root.appendingPathComponent(item.asset.relativePath)
+            guard FileManager.default.fileExists(atPath: url.path) else { continue }
+            let name = url.lastPathComponent
+            added.append(IndexDocument(id: item.id, courseCanvasID: Self.courseID(inArchivePath: item.asset.relativePath),
+                                       kind: "file", title: name, body: name + "\n" + DocumentText.extract(url),
+                                       deepLinkPath: item.asset.relativePath))
+        }
+        return (added, Array(indexed.subtracting(current)))
+    }
+
+    /// `courses/<folder>-<canvas id>/…` → the Canvas course id; 0 outside a course.
+    static func courseID(inArchivePath path: String) -> Int {
+        let parts = path.split(separator: "/")
+        guard parts.count > 1, parts[0] == "courses", let last = parts[1].split(separator: "-").last else { return 0 }
+        return Int(last) ?? 0
     }
 }
 

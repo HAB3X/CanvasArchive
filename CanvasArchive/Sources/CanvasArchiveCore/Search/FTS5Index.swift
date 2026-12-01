@@ -95,6 +95,12 @@ public actor FTS5Index: FullTextIndexing {
         try await db.inTransaction(statements)
     }
 
+    public func indexedIDs(withPrefix prefix: String) async throws -> Set<String> {
+        let rows = try await db.query("SELECT doc_id FROM docs WHERE substr(doc_id, 1, ?) = ?;",
+                                      [.integer(Int64(prefix.count)), .text(prefix)])
+        return Set(rows.compactMap { $0.string(0) })
+    }
+
     /// Delete rows by `doc_id`. Unknown ids are ignored.
     public func delete(ids: [String]) async throws {
         guard !ids.isEmpty else { return }
