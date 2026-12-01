@@ -565,7 +565,7 @@ private extension CanvasAPIError {
             return true
         case .http(let status, _, _):
             return (500...599).contains(status)
-        case .notAuthenticated, .unauthorizedStrippedRedirect, .decoding, .cancelled:
+        case .notAuthenticated, .unauthorizedStrippedRedirect, .decoding, .cancelled, .privateNetwork:
             return false
         }
     }

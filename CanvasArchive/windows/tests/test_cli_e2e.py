@@ -108,7 +108,10 @@ def test_token_is_not_sent_across_a_real_redirect(tmp_path):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         port = server.server_address[1]
-        with CanvasClient(f"http://127.0.0.1:{port}", lambda: "SECRET") as c:
+        # localhost stands in for a storage host on the internet; the private-
+        # address guard (tested in test_client) would rightly refuse the real one.
+        with CanvasClient(f"http://127.0.0.1:{port}", lambda: "SECRET",
+                          address_lookup=lambda host: ["93.184.216.34"]) as c:
             d = c.download(f"http://127.0.0.1:{port}/files/1/download", tmp_path / "f")
         assert (tmp_path / "f").read_bytes() == b"BYTES" and d.size == 5
         first, second = seen[0], seen[1]

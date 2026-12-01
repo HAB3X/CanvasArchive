@@ -2,8 +2,8 @@ import httpx
 import pytest
 
 from canvasarchive.client import (
-    CanvasClient, NotFoundError, SignedOutError, UnauthorizedError, is_canvas_origin,
-    is_known_storage_host,
+    BlockedAddressError, CanvasClient, NotFoundError, SignedOutError, UnauthorizedError,
+    is_canvas_origin, is_known_storage_host, non_public_address,
 )
 from canvasarchive.ratelimit import RateLimiter
 
@@ -193,3 +193,39 @@ def test_a_login_page_where_json_was_expected_means_signed_out():
     with client(lambda r: httpx.Response(200, html="<html><form id='login_form'>")) as c:
         with pytest.raises(SignedOutError):
             c.get_json("courses")
+
+
+def test_non_public_addresses_are_recognised():
+    fixed = {"router.home": ["192.168.1.1"], "me": ["127.0.0.1"], "cg": ["100.64.0.9"],
+             "v6": ["fe80::1"], "cdn.example.com": ["93.184.216.34"], "mixed": ["93.184.216.34", "10.0.0.2"]}
+    look = fixed.__getitem__
+    assert non_public_address("router.home", look) == "192.168.1.1"
+    assert non_public_address("me", look) == "127.0.0.1"
+    assert non_public_address("cg", look) == "100.64.0.9"
+    assert non_public_address("v6", look) == "fe80::1"
+    assert non_public_address("mixed", look) == "10.0.0.2"
+    assert non_public_address("cdn.example.com", look) is None
+
+
+def test_downloads_never_reach_the_home_network(tmp_path):
+    """A page can embed any address. Fetching http://192.168.1.1/... would reach
+    the student's router, so a non-Canvas host on a private address is refused,
+    also when a public address redirects there."""
+    addresses = {"cdn.example.com": ["93.184.216.34"], "router.home": ["192.168.1.1"],
+                 "lms.example.edu": ["10.1.2.3"]}   # campus DNS may answer privately for Canvas itself
+    sent = []
+
+    def h(req):
+        sent.append(req.url.host)
+        if req.url.path == "/bounce":
+            return httpx.Response(302, headers={"location": "http://router.home/admin"})
+        return httpx.Response(200, content=b"ok")
+
+    with client(h, address_lookup=addresses.__getitem__) as c:
+        with pytest.raises(BlockedAddressError):
+            c.download("http://router.home/cam.jpg", tmp_path / "a")
+        with pytest.raises(BlockedAddressError):
+            c.download("https://cdn.example.com/bounce", tmp_path / "b")
+        assert c.download("https://cdn.example.com/pic.png", tmp_path / "c").size == 2
+        assert c.download(BASE + "/files/1/download", tmp_path / "d").size == 2
+    assert "router.home" not in sent

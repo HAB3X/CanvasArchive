@@ -11,6 +11,8 @@ Behaviour that matters (and is tested):
 from __future__ import annotations
 
 import hashlib
+import ipaddress
+import socket
 import threading
 import time
 from dataclasses import dataclass
@@ -71,6 +73,30 @@ class SignedOutError(CanvasError):
 
     def __init__(self, url: str = "") -> None:
         super().__init__("Canvas has signed you out" + (f" ({url})" if url else ""))
+
+
+class BlockedAddressError(CanvasError):
+    """A link outside Canvas points at a private address (a home router, a
+    printer, this computer). Fetching it would reach the student's own network
+    from somebody else's page, so it is refused."""
+
+
+def lookup_addresses(host: str) -> list[str]:
+    return [info[4][0] for info in socket.getaddrinfo(host, None)]
+
+
+def non_public_address(host: str, lookup: Callable[[str], list[str]] = lookup_addresses) -> str | None:
+    """The first address of `host` that isn't on the public internet, if any.
+    A name that doesn't resolve returns None: the request itself fails and says so."""
+    try:
+        addresses = lookup(host)
+    except (OSError, UnicodeError):
+        return None
+    for raw in addresses:
+        ip = ipaddress.ip_address(raw.split("%", 1)[0])   # drop an IPv6 zone index
+        if not ip.is_global:
+            return str(ip)
+    return None
 
 
 def says_signed_out(status: int, body: bytes) -> bool:
@@ -156,6 +182,7 @@ class CanvasClient:
         max_retries: int = 5,
         timeout: float = 30.0,
         sleeper: Callable[[float], None] = time.sleep,
+        address_lookup: Callable[[str], list[str]] | None = None,
     ) -> None:
         parsed = urlparse(base_url)
         if parsed.scheme not in ("http", "https") or not parsed.hostname:
@@ -173,6 +200,9 @@ class CanvasClient:
         self.signed_out = False
         self._count_lock = threading.Lock()
         self._transport = transport
+        # With a stand-in transport (tests) there is no real network to protect
+        # unless a test passes its own lookup.
+        self._address_lookup = address_lookup or (None if transport is not None else lookup_addresses)
         kwargs: dict = {} if transport is not None else {"verify": _tls_verify()}
         self._http = httpx.Client(transport=transport, timeout=timeout, follow_redirects=False,
                                   **kwargs)
@@ -266,6 +296,13 @@ class CanvasClient:
             host = (urlparse(current).hostname or "").lower()
             if not is_canvas_origin(host, self.canvas_host):
                 send_auth = False
+                # Every hop, so a public link can't redirect into the home network.
+                # Canvas itself is exempt: campus DNS may give it a private address.
+                if not is_known_storage_host(host) and self._address_lookup is not None:
+                    private = non_public_address(host, self._address_lookup)
+                    if private:
+                        raise BlockedAddressError(
+                            f"not saved: {host} is on a private network ({private}), not the internet")
             # JSON negotiation only for API calls; a file download must not ask
             # Canvas for JSON (it may answer with metadata instead of the bytes).
             is_api = urlsplit(current).path.startswith("/api/") and stream_to is None

@@ -51,7 +51,18 @@ public enum CanvasAPIError: Error, Sendable {
     case decoding(underlying: String, url: URL)
     case transport(underlying: String)
     case cancelled
+    /// A link outside Canvas resolves to a private address (NetworkAddressGuard).
+    case privateNetwork(host: String, address: String)
 }
+extension CanvasAPIError: LocalizedError {
+    public var errorDescription: String? {
+        if case .privateNetwork(let host, let address) = self {
+            return "Not saved: \(host) is on a private network (\(address)), not the internet."
+        }
+        return nil   // the other cases keep their default descriptions
+    }
+}
+
 extension CanvasAPIError {
     /// Whether a 401 body says the sign-in is no good (an expired session,
     /// a bad or expired token) rather than "this area is hidden from you".
@@ -116,17 +127,36 @@ public protocol CanvasAPIProviding: Sendable {
 
 public extension CanvasAPIProviding {
     func fetchRemoteAsset(_ url: URL) async throws -> (Data, HTTPURLResponse) {
+        try await RemoteAssetFetch.fetch(url)
+    }
+}
+
+/// The unauthenticated GET behind `fetchRemoteAsset`, refusing private
+/// addresses before the request and on every redirect.
+public enum RemoteAssetFetch {
+    public static func fetch(_ url: URL,
+                             lookup: @escaping NetworkAddressGuard.Lookup = NetworkAddressGuard.resolve,
+                             configuration: URLSessionConfiguration = .ephemeral) async throws -> (Data, HTTPURLResponse) {
+        if let host = url.host(), let address = NetworkAddressGuard.nonPublicAddress(of: host, lookup: lookup) {
+            throw CanvasAPIError.privateNetwork(host: host, address: address)
+        }
         var req = URLRequest(url: url)
         req.httpMethod = "GET"
         req.setValue("*/*", forHTTPHeaderField: "Accept")
+        let redirects = PrivateRedirectGuard(lookup: lookup)
+        let session = URLSession(configuration: configuration, delegate: redirects, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
         let data: Data
         let resp: URLResponse
         do {
-            (data, resp) = try await URLSession.shared.data(for: req)
+            (data, resp) = try await session.data(for: req)
         } catch let e as URLError where e.code == .cancelled {
             throw CanvasAPIError.cancelled
         } catch {
             throw CanvasAPIError.transport(underlying: error.localizedDescription)
+        }
+        if let host = redirects.blockedHost {
+            throw CanvasAPIError.privateNetwork(host: host, address: NetworkAddressGuard.nonPublicAddress(of: host, lookup: lookup) ?? "?")
         }
         guard let http = resp as? HTTPURLResponse else {
             throw CanvasAPIError.transport(underlying: "non-HTTP response for \(url.absoluteString)")
