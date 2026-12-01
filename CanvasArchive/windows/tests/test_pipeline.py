@@ -258,3 +258,31 @@ def test_an_audio_only_copy_of_a_lecture_when_asked_for(tmp_path):
     calls.clear()
     pipe.localize(STUDIO_EMBED, 1, course / "pages")
     assert not audio.exists() and calls == []
+
+
+def test_a_video_recorded_in_the_canvas_editor_keeps_its_captions(tmp_path):
+    """Teachers record short videos straight into a page (a Canvas upload, not
+    Studio). Its caption tracks come from the Media Tracks API."""
+    def handler(req):
+        u = req.url
+        if u.path == "/api/v1/files/555":
+            return httpx.Response(200, json={"id": 555, "content-type": "video/mp4",
+                                             "url": "https://cdn.example.com/v.mp4"})
+        if u.path == "/api/v1/media_attachments/555/media_tracks":
+            assert u.params.get("include[]") == "content"
+            return httpx.Response(200, json=[
+                {"locale": "en", "kind": "subtitles", "content": "1\n00:00:01,000 --> 00:00:02,000\nWelcome\n"},
+                {"locale": "fr", "kind": "subtitles", "content": "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nBienvenue\n"}])
+        if u.host == "cdn.example.com":
+            return httpx.Response(200, content=b"VIDEO")
+        return httpx.Response(404)
+
+    pipe, layout = make(tmp_path, handler)
+    course = layout.course_dir("X", 1)
+    html = f'<iframe src="{BASE}/media_attachments_iframe/555?type=video" title="Week 1 intro"></iframe>'
+    r = pipe.localize(html, 1, course / "pages")
+    video = course / "media/video/Week 1 intro.mp4"
+    assert video.read_bytes() == b"VIDEO", r.media_outcomes
+    assert (course / "media/video/Week 1 intro.en.vtt").read_text() == "WEBVTT\n\n1\n00:00:01.000 --> 00:00:02.000\nWelcome\n"
+    assert "Bienvenue" in (course / "media/video/Week 1 intro.fr.vtt").read_text()
+    assert 'srclang="en"' in r.html and 'srclang="fr"' in r.html

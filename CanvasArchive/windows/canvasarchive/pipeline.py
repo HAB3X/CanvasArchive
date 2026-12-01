@@ -13,6 +13,7 @@ from __future__ import annotations
 import httpx
 
 import hashlib
+import logging
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,6 +24,8 @@ from . import html_scan as hs
 from . import math_inject, studio_sources
 from .content_hasher import hash_html
 from .studio_client import StudioClient, StudioError, webvtt
+
+log = logging.getLogger("canvasarchive")
 from .client import CanvasClient, CanvasError, Download
 from .layout import ArchiveLayout
 from .media import (
@@ -379,7 +382,31 @@ class AssetPipeline:
             self.client.download(chosen.url, course_dir / rel)
         except (CanvasError, OSError):
             return None, []
-        return rel, []
+        return rel, self._save_upload_captions(file_id, rel, course_dir)
+
+    def _save_upload_captions(self, file_id: int, rel: str, course_dir: Path) -> list[tuple[str, str, str]]:
+        """The caption tracks of a video recorded into a Canvas page (Media
+        Tracks API), as `<video stem>.<locale>.vtt`. Captions are a bonus: a
+        refusal leaves the video without them and is logged."""
+        try:
+            listing = self.client.get_json(f"media_attachments/{file_id}/media_tracks", {"include[]": "content"})
+        except CanvasError as e:
+            log.info("no captions for Canvas video %s (%s)", file_id, type(e).__name__)
+            return []
+        tracks, seen = [], set()
+        for t in listing if isinstance(listing, list) else []:
+            content, locale = (t.get("content"), t.get("locale")) if isinstance(t, dict) else (None, None)
+            if not isinstance(content, str) or not content.strip() or not isinstance(locale, str):
+                continue
+            lang = sanitize_component(locale, 16)
+            if lang in seen:
+                continue
+            seen.add(lang)
+            vtt = f"{rel[: -len('.mp4')]}.{lang}.vtt"
+            fmt = "vtt" if content.lstrip("\ufeff").startswith("WEBVTT") else "srt"
+            (course_dir / vtt).write_text(webvtt(content, fmt), encoding="utf-8", newline="")
+            tracks.append((vtt, lang, "captions"))
+        return tracks
 
     # ------------------------------------------------------------- fetch assets
     def fetch_assets(self, refs: list[DiscoveredAssetRef], course_dir: Path,

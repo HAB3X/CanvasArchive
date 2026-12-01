@@ -254,10 +254,12 @@ class MediaDetector:
         weak = (host is not None and self._is_canvas_host(host) and "media" in lower
                 and ExternalVendor.classify(host, src) is ExternalVendor.GENERIC)
         if strong or weak:
+            attachment = _first_match(r"media_attachments(?:_iframe)?/([0-9]+)", src)
             mid = (_first_match(r"media_objects(?:_iframe)?/([A-Za-z0-9_\-]+)", src)
-                   or _first_match(r"media_attachments(?:_iframe)?/([0-9]+)", src)
-                   or tag.attr("data-media-id"))
-            return Match(CanvasMedia(mid), src, s, e, tag.name, title)
+                   or attachment or tag.attr("data-media-id"))
+            # A video recorded into a page is a Canvas file: its id is how it downloads.
+            return Match(CanvasMedia(mid), src, s, e, tag.name, title,
+                         canvas_file_id=int(attachment) if attachment else None)
 
         if (lower.startswith("blob:") or ".m3u8" in lower or ".mpd" in lower
                 or "widevine" in lower or "/drm/" in lower):
