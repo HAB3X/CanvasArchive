@@ -209,7 +209,7 @@ public extension ArchiveLayoutProviding {
 }
 
 public enum ArchiveHTMLSection: String, Sendable {
-    case syllabus, pages, assignments, announcements, discussions, quizzes, calendar, groups
+    case syllabus, pages, assignments, announcements, discussions, quizzes, calendar, groups, links
 }
 
 // MARK: - Asset pipeline contract

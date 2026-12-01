@@ -15,7 +15,7 @@ import CanvasArchiveCore
 // MARK: - Section model
 
 enum CourseSection: String, CaseIterable, Identifiable, Hashable {
-    case home, modules, syllabus, announcements, discussions, assignments, whatIf, files, pages, calendar, groups
+    case home, modules, syllabus, announcements, discussions, assignments, whatIf, files, pages, calendar, groups, links
 
     var id: String { rawValue }
 
@@ -32,6 +32,7 @@ enum CourseSection: String, CaseIterable, Identifiable, Hashable {
         case .pages: "Pages"
         case .calendar: "Calendar"
         case .groups: "Groups"
+        case .links: "Outside Links"
         }
     }
 
@@ -48,6 +49,7 @@ enum CourseSection: String, CaseIterable, Identifiable, Hashable {
         case .pages: "doc.richtext"
         case .calendar: "calendar"
         case .groups: "person.3"
+        case .links: "link"
         }
     }
 
@@ -65,7 +67,7 @@ enum CourseSection: String, CaseIterable, Identifiable, Hashable {
         case .whatIf: []
         case .files: ["files"]
         case .pages: ["pages", "wiki"]
-        case .calendar, .groups: []      // shown only when the sync saved their pages
+        case .calendar, .groups, .links: []      // shown only when the sync saved their pages
         }
     }
 }
@@ -167,7 +169,7 @@ struct CourseHomeView: View {
             FilesTreeView(courseCanvasID: course.canvasID)
         case .pages:
             PagesListView(courseCanvasID: course.canvasID)
-        case .calendar, .groups:
+        case .calendar, .groups, .links:
             if let page = savedPage(section, course: course) {
                 LocalHTMLView(source: .file(page), readAccessRoot: env.archiveRoot)
             }
@@ -182,6 +184,7 @@ struct CourseHomeView: View {
         switch section {
         case .calendar: page = layout.htmlDirectory(forCourseDir: dir, section: .calendar).appendingPathComponent("events.html")
         case .groups: page = layout.htmlDirectory(forCourseDir: dir, section: .groups).appendingPathComponent("index.html")
+        case .links: page = layout.htmlDirectory(forCourseDir: dir, section: .links).appendingPathComponent("index.html")
         default: return nil
         }
         return FileManager.default.fileExists(atPath: page.path) ? page : nil
@@ -236,7 +239,7 @@ struct CourseHomeView: View {
         case .whatIf: !course.assignments.isEmpty
         case .files: !course.fileTree.isEmpty
         case .pages: !course.pages.isEmpty
-        case .calendar, .groups: savedPage(section, course: course) != nil
+        case .calendar, .groups, .links: savedPage(section, course: course) != nil
         }
     }
 }

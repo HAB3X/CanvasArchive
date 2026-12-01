@@ -356,6 +356,7 @@ public actor IncrementalSyncEngine {
         // Finalize.
         let finishedAt = Date.now
         let failures = await ledger.all()
+        writeArchiveRecords(failures: failures, unavailable: await ledger.unavailable())
         let summaryJSON = await ledger.serialized()
         let rate = await api.rateLimit
 
@@ -910,6 +911,32 @@ extension IncrementalSyncEngine {
             return nil
         } catch {
             return await guarded(kind, key, .fetchingMetadata, ledger) { throw error }
+        }
+    }
+}
+
+// =============================================================================
+// MARK: - Private: files written into the archive after a sync
+// =============================================================================
+
+extension IncrementalSyncEngine {
+
+    /// `manifest.csv` and `not-saved.csv` at the archive root, and teacher zips
+    /// unpacked beside themselves (ArchiveRecords). Best effort: a write that
+    /// fails is logged; the sync itself already succeeded.
+    func writeArchiveRecords(failures: [FailureEntry], unavailable: [FailureEntry]) {
+        let assets = ((try? context.fetch(FetchDescriptor<LocalAsset>())) ?? []).filter { $0.downloadState == .complete }
+        for asset in assets where asset.relativePath.lowercased().hasSuffix(".zip") {
+            if let sha = asset.sha256 {
+                ArchiveRecords.unpack(layout.root.appendingPathComponent(asset.relativePath), version: sha)
+            }
+        }
+        let files = assets.map { ArchiveRecords.SavedFile(path: $0.relativePath, bytes: $0.sizeBytes,
+                                                          sha256: $0.sha256, savedAt: $0.lastDownloadedAt) }
+        for (name, text) in [("manifest.csv", ArchiveRecords.manifest(files)),
+                             ("not-saved.csv", ArchiveRecords.notSaved(failures: failures, unavailable: unavailable))] {
+            do { try Data(text.utf8).write(to: layout.root.appendingPathComponent(name), options: .atomic) }
+            catch { Self.log.error("couldn't write \(name, privacy: .public): \(error.localizedDescription, privacy: .public)") }
         }
     }
 }
@@ -2153,6 +2180,26 @@ extension IncrementalSyncEngine {
             refs += r; mediaOutcomes += mo
             await itemDone(progress, courseID: courseID, outcomes: mo, detail: graph.name)
         }
+
+        // --- links to other websites: one page ---
+        let links = OutsideLinks.collect(
+            sources: [("Syllabus", graph.syllabusBody ?? "")]
+                + graph.pages.map { ($0.title, $0.body ?? "") }
+                + graph.assignments.map { ($0.name, $0.description ?? "") }
+                + graph.topics.map { ($0.title, $0.message ?? "") },
+            moduleLinks: graph.modules.flatMap { $0.items }.compactMap { item in
+                guard item.kindRaw == "ExternalUrl" || item.kindRaw == "ExternalTool", let url = item.externalURL
+                else { return nil }
+                return (item.title, url)
+            },
+            canvasHost: api.environment.baseURL.host() ?? "")
+        _ = await localizeSection(
+            kind: "links", canvasKey: "links", canvasID: nil, title: "Outside links",
+            rawBody: OutsideLinks.html(courseName: graph.name, links: links),
+            section: .links, stem: "index",
+            updatedAt: nil, lockedForUser: false, unlockAt: nil, lockAt: nil,
+            lockExplanation: nil, authorName: nil, postedAt: nil,
+            courseID: courseID, courseDir: courseDir, media: media, prior: nil, fileIndex: fileIndex, ledger: ledger)
 
         // --- calendar events and groups: pages only, like quizzes ---
         if !graph.calendarEvents.isEmpty {
