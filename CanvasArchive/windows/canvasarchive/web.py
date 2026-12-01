@@ -496,6 +496,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(self.app.job.snapshot())
         if path == "/api/courses":
             return self._send_json(self.app.list_courses())
+        if path == "/api/course-zip":
+            return self._send_course_zip(parse_qs(u.query).get("dir", [""])[0])
         if path == "/api/update":
             from . import updates
             return self._send_json(updates.check().__dict__)
@@ -505,6 +507,31 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/archive/"):
             return self._serve_archive(unquote(path[len("/archive/"):]))
         self._send_json({"error": "not found"}, 404)
+
+    def _send_course_zip(self, directory: str) -> None:
+        """One course folder as a zip, built in a temporary file (a course can be
+        gigabytes) and streamed. Only a known course's folder is offered."""
+        import shutil
+        import zipfile
+        known = {c["directory"] for c in self.app.state()["courses"]}
+        if directory not in known:
+            return self._send_json({"error": "not found"}, 404)
+        root = Path(self.app.settings.archive_dir).expanduser()
+        folder = root / directory
+        with tempfile.TemporaryFile() as tmp:
+            with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as z:
+                for f in sorted(folder.rglob("*")):
+                    if f.is_file() and not f.name.endswith(".part"):
+                        z.write(f, f.relative_to(folder.parent).as_posix())
+            size = tmp.tell()
+            tmp.seek(0)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Length", str(size))
+            name = Path(directory).name.replace('"', "")
+            self.send_header("Content-Disposition", f'attachment; filename="{name}.zip"')
+            self.end_headers()
+            shutil.copyfileobj(tmp, self.wfile, 1 << 20)
 
     def _serve_archive(self, rel: str) -> None:
         root = Path(self.app.settings.archive_dir).expanduser().resolve()

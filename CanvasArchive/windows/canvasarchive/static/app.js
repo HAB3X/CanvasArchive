@@ -27,7 +27,8 @@ async function refresh() {
     <h2><a href="/archive/${encodeURI(c.directory)}/course.html" target="_blank">${esc(c.name)}</a></h2>
     <p class="code">${esc(c.code)}</p>
     <p class="muted small">${c.last_synced_at ? "synced " + esc(c.last_synced_at) : "not synced"}</p>
-    <button data-sync="${c.canvas_id}">Sync this course</button></div>`).join("")
+    <button data-sync="${c.canvas_id}">Sync this course</button>
+    <a class="btn" href="/api/course-zip?dir=${encodeURIComponent(c.directory)}" download>Save as zip</a></div>`).join("")
     || '<p class="muted">No courses yet — press “Sync all courses”.</p>';
   document.querySelectorAll("[data-sync]").forEach(b => b.onclick = () => start([+b.dataset.sync]));
   render(s.job);

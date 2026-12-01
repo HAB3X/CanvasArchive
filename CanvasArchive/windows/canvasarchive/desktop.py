@@ -114,6 +114,9 @@ def run() -> int:
             log.warning("the Qt window can't start (%s); opening in the web browser", problem)
             return _run_in_browser()
 
+    # "Save as zip", grades.csv and the like are downloads; pywebview blocks
+    # them unless asked (they then go to the Downloads folder).
+    webview.settings["ALLOW_DOWNLOADS"] = True
     bridge = WindowBridge(webview)
     app = App(windows=bridge)
     server = make_server(app, 0)

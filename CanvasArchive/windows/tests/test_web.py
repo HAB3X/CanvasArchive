@@ -348,3 +348,19 @@ def test_a_browser_sign_in_is_swapped_for_a_120_day_key_and_sign_out_removes_it(
     assert app.logout() == {"ok": True}
     assert revoked == [("1~LONG", 77)]
     assert app.settings.long_sign_in_id is None
+
+
+def test_a_course_downloads_as_one_zip(running):
+    import io
+    import zipfile
+    app, url, fake = running
+    app.start_sync(None, wait=True)
+    directory = app.state()["courses"][0]["directory"]
+    status, body, headers = get(url + "/api/course-zip?dir=" + directory)
+    assert status == 200 and headers["Content-Type"] == "application/zip"
+    assert "attachment" in headers["Content-Disposition"]
+    names = zipfile.ZipFile(io.BytesIO(body)).namelist()
+    assert any(n.endswith("course.html") for n in names) and any(n.endswith("Slides.pdf") for n in names)
+    # Only course folders: nothing else in the archive, and no escaping it.
+    assert get(url + "/api/course-zip?dir=../..")[0] == 404
+    assert get(url + "/api/course-zip?dir=archive.sqlite")[0] == 404
