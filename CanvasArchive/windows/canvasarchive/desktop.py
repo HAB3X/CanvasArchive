@@ -18,6 +18,7 @@ import threading
 import webbrowser
 from typing import Iterable, Optional
 
+from . import tray
 from .config import config_dir
 from .signin import SignInWatcher
 from .web import App, SignInReport, make_server
@@ -125,17 +126,34 @@ def run() -> int:
     log.info("serving %s in the app window", url)
     bridge.main_window = webview.create_window("CanvasArchive", url, width=1120, height=820,
                                                min_size=(760, 560))
+    tray_icon = tray.start(tray.TrayActions(app, show_window=lambda: _bring_back(bridge.main_window),
+                                            quit_app=bridge.main_window.destroy))
+
+    def on_ready() -> None:
+        if isinstance(tray_icon, dict):      # the Qt tray is built once Qt's loop runs
+            tray_icon["emit"]()
     try:
         # Qt WebEngine is what the Linux build bundles; Windows uses WebView2.
-        webview.start(gui="qt" if sys.platform.startswith("linux") else None, private_mode=True)
+        webview.start(on_ready, gui="qt" if sys.platform.startswith("linux") else None, private_mode=True)
     except Exception as e:   # noqa: BLE001  the toolkit can't start here; the browser can
         log.warning("the app window could not open (%s); opening in the web browser", e)
         server.shutdown()
         server.server_close()
         return _run_in_browser()
+    if hasattr(tray_icon, "stop"):
+        tray_icon.stop()
     server.shutdown()
     server.server_close()
     return 0
+
+
+def _bring_back(window) -> None:
+    """Show the app window again from the tray, minimised or hidden."""
+    for step in ("show", "restore"):
+        try:
+            getattr(window, step)()
+        except Exception as e:   # noqa: BLE001  the window may be closing
+            log.info("window %s from the tray failed: %s", step, type(e).__name__)
 
 
 def _run_in_browser() -> int:

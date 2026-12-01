@@ -65,6 +65,7 @@ def main() -> int:
            "--onefile" if windows else "--onedir",
            "--icon", str(icons["ico"] if windows else icons["png"]),
            "--collect-submodules", "keyring.backends",
+           *(["--collect-submodules", "pystray"] if windows else []),
            "--add-data", f"{PKG / 'static'}{sep}canvasarchive/static",
            "--add-data", f"{PKG / 'vendor'}{sep}canvasarchive/vendor",
            "--paths", str(ROOT), str(HERE / "launcher.py")]

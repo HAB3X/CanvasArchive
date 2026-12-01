@@ -12,7 +12,9 @@ dependencies = ["httpx>=0.27", "keyring>=24", "truststore>=0.9", "pypdf>=4"]
 [project.optional-dependencies]
 dev = ["pytest>=8"]
 # The app window (desktop.py): Edge WebView2 on Windows, Qt WebEngine on Linux.
-app = ["pywebview>=6.0; sys_platform == 'win32'", "pywebview[qt]>=6.0; sys_platform == 'linux'"]
+# The tray icon (tray.py): pystray on Windows, Qt's own on Linux.
+app = ["pywebview>=6.0; sys_platform == 'win32'", "pystray>=0.19; sys_platform == 'win32'",
+       "pywebview[qt]>=6.0; sys_platform == 'linux'"]
 
 [project.scripts]
 canvasarchive = "canvasarchive.cli:main"
