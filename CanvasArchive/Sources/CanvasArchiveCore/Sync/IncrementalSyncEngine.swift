@@ -236,6 +236,7 @@ public actor IncrementalSyncEngine {
         guard FileManager.default.fileExists(atPath: layout.root.path, isDirectory: &rootIsDir), rootIsDir.boolValue else {
             throw SyncError.storageUnavailable(path: layout.root.path)
         }
+        try Self.checkFreeSpace(needed: plan.totalDownloadsEstimate, at: layout.root)
 
         let courseIDs = plan.courseCanvasIDs
         let runMedia = options.media ?? media
@@ -912,6 +913,30 @@ extension IncrementalSyncEngine {
         } catch {
             return await guarded(kind, key, .fetchingMetadata, ledger) { throw error }
         }
+    }
+}
+
+// =============================================================================
+// MARK: - Free space
+// =============================================================================
+
+extension IncrementalSyncEngine {
+    /// Room kept free beyond the planned downloads (the store, the index, and
+    /// sizes Canvas reports low).
+    static let freeSpaceMargin: Int64 = 200_000_000
+
+    /// Refuses a run whose planned downloads won't fit, before anything changes.
+    /// Same rule as the Windows/Linux port (5% more than planned, plus 200 MB).
+    static func checkFreeSpace(needed: Int64, at folder: URL,
+                               available: (URL) -> Int64? = IncrementalSyncEngine.availableBytes) throws {
+        guard needed > 0, let free = available(folder) else { return }
+        let required = Int64(Double(needed) * 1.05) + freeSpaceMargin
+        if free < required { throw SyncError.notEnoughSpace(needed: needed, available: free) }
+    }
+
+    static func availableBytes(at folder: URL) -> Int64? {
+        let values = try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        return values?.volumeAvailableCapacityForImportantUsage
     }
 }
 

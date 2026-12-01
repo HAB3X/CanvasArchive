@@ -61,6 +61,8 @@ public enum SyncError: Error, Sendable {
     /// Canvas refused every course because the saved sign-in (token or
     /// browser session) is no longer accepted. Nothing was changed.
     case signInExpired
+    /// The planned downloads won't fit on the archive's disk. Nothing was changed.
+    case notEnoughSpace(needed: Int64, available: Int64)
 }
 
 extension SyncError: CustomStringConvertible {
@@ -76,6 +78,10 @@ extension SyncError: CustomStringConvertible {
             return "SwiftData container error: \(detail)"
         case .signInExpired:
             return "Your Canvas sign-in has expired. Sign in again in Settings; nothing was changed."
+        case let .notEnoughSpace(needed, available):
+            let f = ByteCountFormatter()
+            return "About \(f.string(fromByteCount: needed)) needs downloading but only \(f.string(fromByteCount: available)) "
+                + "is free on the archive's disk. Free some space or move the archive to a bigger disk; nothing was changed."
         }
     }
 }

@@ -71,3 +71,29 @@ struct OutsideLinksTests {
         #expect(page.contains("Gradescope quiz") && page.contains("on Week 1, Essay"))
     }
 }
+
+@Suite("A sync that won't fit on the disk")
+struct FreeSpaceTests {
+    let folder = URL(fileURLWithPath: "/tmp")
+
+    @Test("Refused before anything changes, with both sizes in the message")
+    func refuses() {
+        do {
+            try IncrementalSyncEngine.checkFreeSpace(needed: 5_000_000_000, at: folder, available: { _ in 3_000_000_000 })
+            Issue.record("a sync needing 5 GB with 3 GB free should be refused")
+        } catch SyncError.notEnoughSpace(let needed, let available) {
+            #expect(needed == 5_000_000_000 && available == 3_000_000_000)
+        } catch {
+            Issue.record("unexpected \(error)")
+        }
+        let message = SyncError.notEnoughSpace(needed: 5_000_000_000, available: 3_000_000_000).description
+        #expect(message.contains("5 GB") && message.contains("3 GB"))
+    }
+
+    @Test("Allowed with room to spare, or when the disk can't say")
+    func allows() throws {
+        try IncrementalSyncEngine.checkFreeSpace(needed: 1_000_000_000, at: folder, available: { _ in 2_000_000_000 })
+        try IncrementalSyncEngine.checkFreeSpace(needed: 1_000_000_000, at: folder, available: { _ in nil })
+        try IncrementalSyncEngine.checkFreeSpace(needed: 0, at: folder, available: { _ in 0 })
+    }
+}
