@@ -90,7 +90,20 @@ public enum VideoCompressor {
             return .notWorthIt(fromBytes: before, toBytes: after)
         }
         _ = try FileManager.default.replaceItemAt(url, withItemAt: temp)
+        removeReplaceStaging(of: temp)
         return .compressed(fromBytes: before, toBytes: after)
+    }
+
+    /// On some volumes `replaceItemAt` leaves its staging copy beside the file
+    /// (`<temp>.sb-<random>`; seen on a CI runner, 2026-12-01). It would only be
+    /// swept by the next compression pass, so remove it now.
+    private static func removeReplaceStaging(of temp: URL) {
+        let dir = temp.deletingLastPathComponent()
+        let prefix = temp.lastPathComponent + ".sb-"
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+        for name in names where name.hasPrefix(prefix) {
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent(name))
+        }
     }
 
     /// Compresses every saved lecture video (`media/video/*.mp4` in each
