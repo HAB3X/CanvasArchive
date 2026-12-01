@@ -120,7 +120,8 @@ def cmd_sync(args: argparse.Namespace) -> int:
                 return 0
             summary = svc.engine.run(plan=plan)
             StaticSiteExporter(svc.store, svc.layout, "Canvas Archive", svc.client.base_url,
-                               markdown_copies=svc.settings.markdown_copies).export()
+                               markdown_copies=svc.settings.markdown_copies,
+                               course_groups=svc.settings.course_groups).export()
         except SyncInProgress as e:
             print(f"error: {redact(str(e))}", file=sys.stderr)
             return 3

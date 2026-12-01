@@ -84,9 +84,11 @@ def _document(title: str, depth: int, body: str, stamp: str) -> str:
 class StaticSiteExporter:
     def __init__(self, store: Store, layout: ArchiveLayout, title: str = "Canvas Archive",
                  canvas_base_url: str = "", markdown_copies: bool = False,
-                 now: Optional[datetime] = None) -> None:
+                 now: Optional[datetime] = None, course_groups: Optional[dict] = None) -> None:
         self.store, self.layout = store, layout
         self.now = now   # fixed in tests; otherwise the time of the export
+        # {canvas course id: group name} the student chose; others group by term
+        self.course_groups = {int(k): v for k, v in (course_groups or {}).items() if str(v).strip()}
         self.title, self.base_url = title, canvas_base_url
         self.markdown_copies = markdown_copies
 
@@ -275,6 +277,20 @@ class StaticSiteExporter:
         return out
 
     # ------------------------------------------------------------------ index
+    def _grouped(self, courses: list[dict], cards: list[str]) -> str:
+        """Course cards under headings: the student's own groups first (A-Z),
+        then each term, then courses with neither."""
+        sections: dict[str, list[str]] = {}
+        own, terms = [], []
+        for c, card in zip(courses, cards):
+            name = self.course_groups.get(int(c["canvas_id"]))
+            key = name or c.get("term") or "Other courses"
+            (own if name else terms).append(key)
+            sections.setdefault(key, []).append(card)
+        order = sorted(set(own), key=str.lower) + [k for k in dict.fromkeys(terms) if k not in own]
+        return "\n".join(f'  <h2>{esc(k)}</h2>\n  <section class="grid">\n{chr(10).join(sections[k])}\n  </section>'
+                         for k in order)
+
     def _index(self, courses: list[dict], stamp: str) -> str:
         cards = []
         for c in courses:
@@ -287,7 +303,7 @@ class StaticSiteExporter:
                 f'<a class="card" href="{href}">\n  <h2>{esc(c["name"])}</h2>\n'
                 f'  <p class="code">{esc(c["code"])}</p>\n  {term}\n'
                 f'  <p class="muted small">{n_mod} modules · {n_pg} pages · {n_as} assignments</p>\n</a>')
-        grid = "\n".join(cards) or '<p class="muted">No courses in this archive.</p>'
+        grid = self._grouped(courses, cards) if cards else '<p class="muted">No courses in this archive.</p>'
         extras = []
         if self.store.records(0, "conversation", include_orphans=False):
             extras.append('<a href="inbox.html">Inbox</a>')
@@ -301,7 +317,7 @@ class StaticSiteExporter:
         body = (f'<main class="content home">\n  <header class="page-head">\n'
                 f'    <h1>{esc(self.title)}</h1>\n    <p class="muted">{esc(self.base_url)}</p>\n'
                 f'    <p>{" · ".join(extras)}</p>\n'
-                f'  </header>\n  <section class="grid">\n{grid}\n  </section>\n</main>')
+                f'  </header>\n{grid}\n</main>')
         return _document(self.title, 0, body, stamp)
 
     # ------------------------------------------------------------------ course

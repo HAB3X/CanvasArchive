@@ -62,13 +62,18 @@ $("choose").onclick = async () => {
   $("courseList").innerHTML = '<li class="muted">Asking Canvas…</li>'; box.hidden = false;
   const r = await api("/api/courses");
   if (r.error) { $("courseList").innerHTML = '<li class="muted">' + esc(r.error) + "</li>"; return; }
+  const groups = (state && state.settings.course_groups) || {};
   $("courseList").innerHTML = r.courses.map(c => `<li><label><input type="checkbox" data-cid="${c.id}"
-    ${c.included ? "checked" : ""}> ${esc(c.name)} <span class="muted small">${esc(c.term || "")}</span></label></li>`).join("");
+    ${c.included ? "checked" : ""}> ${esc(c.name)} <span class="muted small">${esc(c.term || "")}</span></label>
+    <input type="text" data-group="${c.id}" value="${esc(groups[c.id] || "")}" placeholder="Group (optional), e.g. Finance"
+      aria-label="Group for ${esc(c.name)}"></li>`).join("");
 };
 $("saveCourses").onclick = async () => {
   const off = [...document.querySelectorAll("[data-cid]")].filter(b => !b.checked).map(b => +b.dataset.cid);
-  await api("/api/settings", {excluded_courses: off});
-  $("courseMsg").textContent = "Saved."; };
+  const groups = {};
+  document.querySelectorAll("[data-group]").forEach(i => { if (i.value.trim()) groups[i.dataset.group] = i.value.trim(); });
+  await api("/api/settings", {excluded_courses: off, course_groups: groups});
+  $("courseMsg").textContent = "Saved. Your groups show on the archive's home page after the next sync or Rebuild site."; };
 $("cancel").onclick = () => api("/api/cancel", {});
 $("export").onclick = async () => { $("status").textContent = "Rebuilding site…";
   const r = await api("/api/export", {}); $("status").textContent = r.message || r.error; };

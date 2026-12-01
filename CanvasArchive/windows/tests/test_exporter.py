@@ -197,3 +197,15 @@ def test_a_timeline_of_every_deadline_across_courses(tmp_path):
     assert "graded 33 / 40" in page                                   # its status
     assert 'href="courses/ECON101-7/' in page                         # opens the assignment
     assert 'href="timeline.html"' in layout.index_html.read_text(encoding="utf-8")
+
+
+def test_courses_filed_under_the_students_own_groups(tmp_path):
+    fake, engine, layout, store, index = build(tmp_path)
+    engine.run(course_ids=[7])
+    StaticSiteExporter(store, layout).export()
+    home = layout.index_html.read_text(encoding="utf-8")
+    term = store.courses()[0]["term"]
+    assert f"<h2>{term}</h2>" in home if term else "<h2>Other courses</h2>" in home
+    StaticSiteExporter(store, layout, course_groups={"7": "Finance & Econ"}).export()
+    home = layout.index_html.read_text(encoding="utf-8")
+    assert "<h2>Finance &amp; Econ</h2>" in home
