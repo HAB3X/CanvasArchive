@@ -19,7 +19,6 @@ struct CanvasArchiveApp: App {
     @State private var env = AppEnvironment()
     @AppStorage("app.appearance") private var appearanceRaw = AppAppearance.system.rawValue
     #if os(macOS)
-    @AppStorage(MenuBarPreference.key) private var showMenuBarIcon = false
     @NSApplicationDelegateAdaptor(AppActivationDelegate.self) private var activationDelegate
     #endif
 
@@ -31,6 +30,9 @@ struct CanvasArchiveApp: App {
                 .environment(env)
                 .task { await env.restoreLastArchive() }
                 .task { await env.checkForUpdate(quiet: true) }
+                #if os(macOS)
+                .task { MenuBarController.shared.attach(env) }
+                #endif
                 .alert(env.updateResult?.message ?? "",
                        isPresented: Binding(get: { env.updateResult != nil }, set: { if !$0 { env.updateResult = nil } })) {
                     if let result = env.updateResult, result.state != .current {
@@ -67,9 +69,6 @@ struct CanvasArchiveApp: App {
         #endif
 
         #if os(macOS)
-        MenuBarExtra("CanvasArchive", systemImage: "books.vertical", isInserted: $showMenuBarIcon) {
-            MenuBarStatus().environment(env)
-        }
 
         Settings {
             SettingsScene()
