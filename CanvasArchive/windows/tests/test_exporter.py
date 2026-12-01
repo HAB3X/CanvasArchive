@@ -1,5 +1,5 @@
 from canvasarchive.exporter import StaticSiteExporter, _byte_size, esc, safe_external_url
-from tests.test_engine import build
+from tests.test_engine import build, link_target
 
 
 def test_export_after_sync(tmp_path):
@@ -86,7 +86,7 @@ def test_new_pages_and_a_clean_link_crawl(tmp_path):
                 if (not v or v.startswith(("http", "mailto:", "#", "javascript:", "//"))
                         or "vendor/katex" in v):
                     continue
-                if not (page.parent / unquote(urlsplit(v).path)).exists():
+                if not link_target(page, unquote(urlsplit(v).path)).exists():
                     broken.append((page.name, v))
     assert not broken, broken
 

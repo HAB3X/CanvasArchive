@@ -15,6 +15,20 @@ from canvasarchive.store import Store
 from tests.fakecanvas import BASE, FakeCanvas
 
 
+def link_target(page, href_path):
+    """Where a relative link on `page` points, with ".." worked out here, as a
+    browser does. Windows won't resolve ".." inside the \\\\?\\ long-path form
+    the archive uses there, so asking it whether page.parent / "../x" exists
+    says no even when the file is there."""
+    parts = list(page.parent.parts)
+    for seg in href_path.split("/"):
+        if seg == "..":
+            parts.pop()
+        elif seg not in ("", "."):
+            parts.append(seg)
+    return type(page)(*parts)
+
+
 def build(tmp_path, fake=None, **kw):
     fake = fake or FakeCanvas()
     client = CanvasClient(BASE, lambda: "TOKEN", transport=httpx.MockTransport(fake.handler),
@@ -279,7 +293,7 @@ def test_links_to_awkward_file_names_resolve(tmp_path):
                         or "vendor/katex" in v:
                     continue
                 u = urlsplit(v)
-                assert (page.parent / unquote(u.path)).exists(), (page.name, v)
+                assert link_target(page, unquote(u.path)).exists(), (page.name, v)
                 checked += 1
     assert checked > 20
 
