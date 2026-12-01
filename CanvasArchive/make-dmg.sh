@@ -1,27 +1,47 @@
 #!/bin/bash
-# Build CanvasArchive for every Mac (Intel and Apple Silicon in one app), check
-# it starts on both, and wrap it in dist/CanvasArchive-<version>-mac.dmg.
+# Build CanvasArchive for Macs and make one disk image per kind of Mac:
+#   dist/CanvasArchive-<version>-mac-apple-silicon.dmg
+#   dist/CanvasArchive-<version>-mac-intel.dmg
+# Each app is checked to start (the Intel one through Rosetta on an Apple
+# Silicon Mac) before it is packed.
 #
 #   ./make-dmg.sh 0.2.0
 set -euo pipefail
 cd "$(dirname "$0")"
 
 VERSION="${1:?usage: make-dmg.sh <version>}"
+BIN="Contents/MacOS/CanvasArchiveApp"
 UNIVERSAL=1 APP_VERSION="$VERSION" ./build-app.sh
 
-ARCHS="$(lipo -archs CanvasArchive.app/Contents/MacOS/CanvasArchiveApp)"
-[ "$ARCHS" = "x86_64 arm64" ] || { echo "✗ expected an Intel + Apple Silicon app, got: $ARCHS"; exit 1; }
-# The Intel half, run through Rosetta where this Mac has it (Apple Silicon).
-if [ "$(uname -m)" = arm64 ] && arch -x86_64 /usr/bin/true 2>/dev/null; then
-  arch -x86_64 CanvasArchive.app/Contents/MacOS/CanvasArchiveApp --self-check
-fi
-
-STAGE="$(mktemp -d)"
-trap 'rm -rf "$STAGE"' EXIT
-cp -R CanvasArchive.app "$STAGE/"
-ln -s /Applications "$STAGE/Applications"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
 mkdir -p dist
-DMG="dist/CanvasArchive-$VERSION-mac.dmg"
-rm -f "$DMG"
-hdiutil create -quiet -volname "CanvasArchive" -srcfolder "$STAGE" -format UDZO "$DMG"
-echo "✓ $DMG ($(du -h "$DMG" | cut -f1))"
+
+make_dmg() {   # <arch> <file label>
+  local arch="$1" label="$2"
+  local stage="$WORK/$label"
+  mkdir -p "$stage"
+  cp -R CanvasArchive.app "$stage/"
+  lipo "$stage/CanvasArchive.app/$BIN" -thin "$arch" -output "$WORK/bin-$arch"
+  mv "$WORK/bin-$arch" "$stage/CanvasArchive.app/$BIN"
+  codesign --force --deep --sign - --preserve-metadata=entitlements "$stage/CanvasArchive.app"
+  codesign --verify --deep --strict "$stage/CanvasArchive.app"
+  [ "$(lipo -archs "$stage/CanvasArchive.app/$BIN")" = "$arch" ] || { echo "✗ $label is not $arch"; exit 1; }
+
+  if [ "$arch" = "$(uname -m)" ]; then
+    "$stage/CanvasArchive.app/$BIN" --self-check
+  elif [ "$arch" = x86_64 ] && arch -x86_64 /usr/bin/true 2>/dev/null; then
+    arch -x86_64 "$stage/CanvasArchive.app/$BIN" --self-check
+  else
+    echo "note: $label was not started here (this Mac can't run $arch); CI starts it on an Intel Mac"
+  fi
+
+  ln -s /Applications "$stage/Applications"
+  local dmg="dist/CanvasArchive-$VERSION-$label.dmg"
+  rm -f "$dmg"
+  hdiutil create -quiet -volname "CanvasArchive" -srcfolder "$stage" -format UDZO "$dmg"
+  echo "✓ $dmg ($(du -h "$dmg" | cut -f1))"
+}
+
+make_dmg arm64 mac-apple-silicon
+make_dmg x86_64 mac-intel

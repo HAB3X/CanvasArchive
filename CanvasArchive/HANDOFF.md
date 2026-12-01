@@ -7,11 +7,12 @@ The Swift package builds clean (Swift 6 language mode, strict concurrency) and
 
 ## Every-system release (2026-12-01)
 
-- **Downloads.** `make-dmg.sh <version>` → universal (arm64 + x86_64) Mac dmg;
-  `windows/packaging/build.py` → Windows one-file exe (+ Inno installer) or a
-  Linux folder that `packaging/linux/make-appimage.sh` turns into an AppImage
-  and .tar.gz. `.github/workflows/canvasarchive.yml` builds and starts every
-  one, runs the Mac app on an Intel runner, and makes a **draft** release for
+- **Downloads (four per version, as the owner asked).** `make-dmg.sh
+  <version>` → `mac-apple-silicon.dmg` and `mac-intel.dmg` (thinned from one
+  universal build); `windows/packaging/build.py` → Windows exe wrapped by the
+  Inno installer (`windows-setup.exe`), or a Linux folder that
+  `packaging/linux/make-appimage.sh` turns into an AppImage. `.github/workflows/canvasarchive.yml` builds and starts every
+  one, runs the Intel Mac download on an Intel runner, and makes a **draft** release for
   a `v*` tag from `release-notes/<tag>.md`. User install steps: repo README.
 - **Guided setup + sign-in window on every system.** Mac: Get Started →
   address, folder, sign in (`SignIn/CanvasWebSignIn.swift`: WKWebView,

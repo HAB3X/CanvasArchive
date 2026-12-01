@@ -1,5 +1,6 @@
-# CanvasArchive: test on every system, build the downloads, check each one
-# starts, and (for a v* tag) put them on a DRAFT release for a person to publish.
+# CanvasArchive: test on every system, build the four downloads (Windows,
+# Linux, Mac Apple Silicon, Mac Intel), check each one starts, and (for a v*
+# tag) put them on a DRAFT release for a person to publish.
 name: canvasarchive
 on:
   workflow_dispatch:
@@ -48,17 +49,12 @@ jobs:
       - name: The app opens its own window
         run: python packaging/smoke_test.py dist/CanvasArchive.exe
       - run: choco install innosetup -y --no-progress
-      - name: Installer and portable copy
-        run: |
-          $v = "${{ env.VERSION }}".TrimStart("v")
-          iscc packaging\windows\CanvasArchive.iss /DAppVersion=$v
-          Copy-Item dist\CanvasArchive.exe "dist\CanvasArchive-$v-windows-portable.exe"
+      - name: Installer
+        run: iscc packaging\windows\CanvasArchive.iss /DAppVersion=$("${{ env.VERSION }}".TrimStart("v"))
       - uses: actions/upload-artifact@v4
         with:
           name: windows
-          path: |
-            CanvasArchive/windows/dist/CanvasArchive-Setup-*.exe
-            CanvasArchive/windows/dist/CanvasArchive-*-windows-portable.exe
+          path: CanvasArchive/windows/dist/CanvasArchive-*-windows-setup.exe
 
   linux:
     needs: python-tests
@@ -90,9 +86,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: linux
-          path: |
-            CanvasArchive/windows/dist/*.AppImage
-            CanvasArchive/windows/dist/*.tar.gz
+          path: CanvasArchive/windows/dist/*.AppImage
 
   mac:
     needs: swift-tests
@@ -111,9 +105,9 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with: { name: mac }
-      - name: The app starts on an Intel Mac
+      - name: The Intel Mac download starts on an Intel Mac
         run: |
-          hdiutil attach -nobrowse -mountpoint /tmp/ca CanvasArchive-*-mac.dmg
+          hdiutil attach -nobrowse -mountpoint /tmp/ca CanvasArchive-*-mac-intel.dmg
           /tmp/ca/CanvasArchive.app/Contents/MacOS/CanvasArchiveApp --self-check
           hdiutil detach /tmp/ca
 

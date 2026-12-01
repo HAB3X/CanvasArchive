@@ -14,25 +14,25 @@ your computer:
 
 | Your computer | Download |
 |---|---|
-| Windows 10 or 11 | `CanvasArchive-Setup-<version>.exe` |
-| Mac (any Mac with macOS 15 Sequoia or later) | `CanvasArchive-<version>-mac.dmg` |
+| Windows 10 or 11 | `CanvasArchive-<version>-windows-setup.exe` |
 | Linux (64-bit PC) | `CanvasArchive-<version>-linux-x86_64.AppImage` |
+| Mac with Apple Silicon (M1, M2, M3, M4…) | `CanvasArchive-<version>-mac-apple-silicon.dmg` |
+| Mac with an Intel processor | `CanvasArchive-<version>-mac-intel.dmg` |
 
-Not sure which Mac you have? It doesn't matter: the Mac download works on
-both Intel and Apple Silicon Macs.
+Not sure which Mac you have? Click the Apple menu → **About This Mac**. If it
+lists a **Chip** starting with "Apple", get the Apple Silicon download. If it
+lists a **Processor** with "Intel", get the Intel one. The Mac app needs macOS 15
+Sequoia or later.
 
 ## Install
 
 ### Windows
 
-1. Open the downloaded `CanvasArchive-Setup` file.
+1. Open the downloaded `windows-setup` file.
 2. Windows may say **"Windows protected your PC"**. This appears because the
    app isn't from a paid-for publisher. Click **More info**, then **Run anyway**.
 3. Click through the installer. It adds CanvasArchive to the Start menu and
    your desktop, then opens it.
-
-Prefer not to install anything? Download `CanvasArchive-<version>-windows-portable.exe`
-instead and open it directly.
 
 ### Mac
 
@@ -54,8 +54,8 @@ You only need to do steps 3 and 4 once.
    **Executable as Program**).
 3. Double-click the file.
 
-If your system can't run AppImages, download the `.tar.gz` file instead,
-extract it, and open `CanvasArchive` inside the extracted folder.
+If nothing happens, your system may need the FUSE package that AppImages use:
+on Ubuntu or Debian, install `libfuse2` (or `libfuse2t64` on Ubuntu 24.04).
 
 ## Set it up
 

@@ -1,7 +1,6 @@
 #!/bin/bash
 # Wrap the PyInstaller folder build (dist/CanvasArchive/) into one
-# double-clickable CanvasArchive-x86_64.AppImage, plus a .tar.gz of the same
-# folder for systems that can't run AppImages.
+# double-clickable dist/CanvasArchive-<version>-linux-<arch>.AppImage.
 #
 #   APPIMAGETOOL=/path/to/appimagetool packaging/linux/make-appimage.sh 0.2.0
 set -euo pipefail
@@ -35,5 +34,4 @@ chmod +x "$APPDIR/AppRun"
 
 OUT="dist/CanvasArchive-$VERSION-linux-$ARCH.AppImage"
 ARCH="$ARCH" "${APPIMAGETOOL:-appimagetool}" "$APPDIR" "$OUT"
-tar -C dist -czf "dist/CanvasArchive-$VERSION-linux-$ARCH.tar.gz" CanvasArchive
-ls -l "$OUT" "dist/CanvasArchive-$VERSION-linux-$ARCH.tar.gz"
+ls -l "$OUT"

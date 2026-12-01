@@ -92,7 +92,7 @@ instead.
 ```bash
 pip install -e ".[app]" pyinstaller pillow
 python packaging/build.py                    # Windows: dist/CanvasArchive.exe   Linux: dist/CanvasArchive/
-packaging/linux/make-appimage.sh 0.2.0       # Linux: wrap it as an AppImage + .tar.gz
+packaging/linux/make-appimage.sh 0.2.0       # Linux: wrap it as an AppImage
 python packaging/smoke_test.py <built app>   # starts it and checks the window opened
 ```
 
