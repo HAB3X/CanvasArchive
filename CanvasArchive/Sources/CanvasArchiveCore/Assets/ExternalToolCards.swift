@@ -25,7 +25,7 @@ import Foundation
 //     `media/shortcuts/<sanitized title>.<ext>`.
 //   * the `MediaRewriteOutcome` the pipeline records.
 //
-// The shortcut payloads match `Ref/Canvas-Downloader-main/shared/shortcuts.py`
+// The shortcut payloads match BrkBuilds/Canvas-Downloader's `shared/shortcuts.py`
 // (`write_shortcut`): CRLF line endings for `.url`, `URL` key for `.webloc`,
 // CR/LF stripped from the link itself.
 // =============================================================================

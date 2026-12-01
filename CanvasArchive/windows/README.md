@@ -145,6 +145,6 @@ time; the build fails without it.
 
 ## Licensing
 
-Written from this project's own Swift sources. `../../Ref/Canvas-Downloader-main`
-is GPLv3; no code from it was used, and none should be copied in unless this
+Written from this project's own Swift sources. BrkBuilds/Canvas-Downloader, read
+for ideas, is GPLv3; no code from it was used, and none should be copied in unless this
 project is also released under GPLv3.
