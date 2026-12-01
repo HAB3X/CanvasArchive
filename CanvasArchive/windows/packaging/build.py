@@ -54,6 +54,9 @@ def main() -> int:
     shutil.copytree(vendor, target, ignore=shutil.ignore_patterns("fetch-vendor.sh"))
     shutil.copy2(ROOT / "docs" / "GUIDE.md", PKG / "static" / "GUIDE.md")
     icons = make_icons()
+    # The release version (CI sets it from the tag) for the app's update check.
+    version = os.environ.get("CANVASARCHIVE_VERSION", "dev")
+    (PKG / "_release.py").write_text(f'VERSION = "{version}"\n', encoding="utf-8")
 
     sep = ";" if os.name == "nt" else ":"
     windows = sys.platform == "win32"

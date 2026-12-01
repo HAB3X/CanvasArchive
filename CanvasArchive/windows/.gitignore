@@ -7,3 +7,4 @@ dist/
 *.spec
 canvasarchive/vendor/
 canvasarchive/static/GUIDE.md
+canvasarchive/_release.py

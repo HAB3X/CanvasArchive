@@ -491,6 +491,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(self.app.job.snapshot())
         if path == "/api/courses":
             return self._send_json(self.app.list_courses())
+        if path == "/api/update":
+            from . import updates
+            return self._send_json(updates.check().__dict__)
         if path == "/api/search":
             q = parse_qs(u.query).get("q", [""])[0]
             return self._send_json(self.app.search(q))

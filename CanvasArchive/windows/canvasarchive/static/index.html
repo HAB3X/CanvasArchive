@@ -91,6 +91,8 @@
 </section>
 
 <section id="main" hidden>
+ <div class="banner" id="update" hidden role="status"><p id="updateText"></p>
+  <a class="btn" id="updateLink" target="_blank" rel="noopener">Get it</a></div>
  <div class="banner" id="signedOut" hidden role="alert">
   <p>Canvas has signed you out. Sign in again to keep your archive up to date.</p>
   <button class="primary" id="signInAgain">Sign in again</button></div>
@@ -121,6 +123,7 @@
  <label class="row"><input type="checkbox" id="sStudio"> Download Canvas Studio videos when allowed</label>
  <label class="row"><input type="checkbox" id="sAudio"> Also save an audio-only copy of each lecture (smaller, for listening on the go)</label>
  <label class="row">Max video height <input id="sHeight" type="text" size="5"></label>
- <p><button id="saveSettings">Save settings</button></p>
+ <p><button id="saveSettings">Save settings</button> <button id="checkUpdate">Check for updates</button>
+  <span id="updateMsg" class="muted small"></span></p>
 </section></main>
 <script src="/_static/app.js"></script></body></html>

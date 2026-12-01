@@ -161,4 +161,13 @@ $("q").oninput = () => { clearTimeout(t); t = setTimeout(async () => {
   $("hits").innerHTML = r.hits.map(h => `<li class="hit"><a href="/archive/${encodeURI(h.path).replace(/#/g, '%23').replace(/\?/g, '%3F')}" target="_blank">${esc(h.title)}</a>
     <span class="chip">${esc(h.kind)}</span><span class="row-sub muted">${h.snippet}</span></li>`).join("")
     || '<li class="muted">No results.</li>'; }, 250); };
-refresh().then(() => { if (busy) poll(); });
+async function checkForUpdate(quiet) {
+  const u = await api("/api/update");
+  if (u.state === "newer") {
+    $("updateText").textContent = u.message; $("updateLink").href = u.url; $("update").hidden = false;
+  }
+  if (!quiet) { $("updateMsg").innerHTML = esc(u.message) + (u.state === "current" ? "" :
+    ' <a href="' + esc(u.url) + '" target="_blank" rel="noopener">Open the releases page</a>'); }
+}
+$("checkUpdate").onclick = () => checkForUpdate(false);
+refresh().then(() => { if (busy) poll(); checkForUpdate(true); });

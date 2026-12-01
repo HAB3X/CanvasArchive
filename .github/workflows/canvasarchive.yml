@@ -46,6 +46,7 @@ jobs:
         with: { python-version: "3.12" }
       - run: python -m pip install -e ".[app]" pyinstaller pillow
       - run: python packaging/build.py
+        env: { CANVASARCHIVE_VERSION: "${{ env.VERSION }}" }
       - name: The app opens its own window
         run: python packaging/smoke_test.py dist/CanvasArchive.exe
       - run: choco install innosetup -y --no-progress
@@ -72,6 +73,7 @@ jobs:
           dbus-x11 file
       - run: python -m pip install -e ".[app]" pyinstaller pillow
       - run: python packaging/build.py
+        env: { CANVASARCHIVE_VERSION: "${{ env.VERSION }}" }
       - name: The app opens its own window
         # No password store here: a CI machine has no login keyring, and asking
         # for one waits on a prompt nobody answers. This checks the window.
