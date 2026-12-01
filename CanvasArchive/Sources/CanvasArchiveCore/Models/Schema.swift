@@ -136,6 +136,8 @@ public struct MediaPreferences: Codable, Sendable, Hashable {
     public var saveLectureAudio: Bool
     /// Course files bigger than this aren't downloaded (0: no limit).
     public var maxFileBytes: Int64
+    /// Also save pages as Markdown (`markdown/` in each course).
+    public var saveMarkdownCopies: Bool
 
     public init(youtube: YouTubeStrategy,
                 externalTools: ExternalToolStrategy,
@@ -147,7 +149,8 @@ public struct MediaPreferences: Codable, Sendable, Hashable {
                 canvasStudio: StudioStrategy = .downloadWhenPermitted,
                 compressVideos: Bool = true,
                 saveLectureAudio: Bool = false,
-                maxFileBytes: Int64 = 0) {
+                maxFileBytes: Int64 = 0,
+                saveMarkdownCopies: Bool = false) {
         self.youtube = youtube
         self.externalTools = externalTools
         self.maxVideoHeight = maxVideoHeight
@@ -159,6 +162,7 @@ public struct MediaPreferences: Codable, Sendable, Hashable {
         self.compressVideos = compressVideos
         self.saveLectureAudio = saveLectureAudio
         self.maxFileBytes = maxFileBytes
+        self.saveMarkdownCopies = saveMarkdownCopies
     }
 
     public static let `default` = MediaPreferences(
@@ -178,7 +182,7 @@ public struct MediaPreferences: Codable, Sendable, Hashable {
     // struct to `.default`, dropping the user's yt-dlp path and toggles).
     private enum CodingKeys: String, CodingKey {
         case youtube, externalTools, maxVideoHeight, downloadCanvasMediaComments
-        case ytdlpHelperPath, keepSupersededRevisions, images, canvasStudio, compressVideos, saveLectureAudio, maxFileBytes
+        case ytdlpHelperPath, keepSupersededRevisions, images, canvasStudio, compressVideos, saveLectureAudio, maxFileBytes, saveMarkdownCopies
     }
 
     public init(from decoder: Decoder) throws {
@@ -195,5 +199,6 @@ public struct MediaPreferences: Codable, Sendable, Hashable {
         compressVideos = try c.decodeIfPresent(Bool.self, forKey: .compressVideos) ?? d.compressVideos
         saveLectureAudio = try c.decodeIfPresent(Bool.self, forKey: .saveLectureAudio) ?? d.saveLectureAudio
         maxFileBytes = try c.decodeIfPresent(Int64.self, forKey: .maxFileBytes) ?? d.maxFileBytes
+        saveMarkdownCopies = try c.decodeIfPresent(Bool.self, forKey: .saveMarkdownCopies) ?? d.saveMarkdownCopies
     }
 }

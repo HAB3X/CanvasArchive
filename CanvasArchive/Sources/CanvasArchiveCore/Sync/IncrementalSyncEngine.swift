@@ -958,6 +958,12 @@ extension IncrementalSyncEngine {
                 ArchiveRecords.unpack(layout.root.appendingPathComponent(asset.relativePath), version: sha)
             }
         }
+        if media.saveMarkdownCopies {
+            for course in (try? context.fetch(FetchDescriptor<Course>())) ?? [] {
+                MarkdownCopy.writeCopies(courseDir: layout.courseDirectory(courseCode: course.courseCode, canvasID: course.canvasID),
+                                         layout: layout)
+            }
+        }
         let files = assets.map { ArchiveRecords.SavedFile(path: $0.relativePath, bytes: $0.sizeBytes,
                                                           sha256: $0.sha256, savedAt: $0.lastDownloadedAt) }
         for (name, text) in [("manifest.csv", ArchiveRecords.manifest(files)),

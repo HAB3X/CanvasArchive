@@ -383,6 +383,8 @@ struct MediaPreferencesControls: View {
             }
         }
         .help("Course files bigger than this aren't downloaded; the sync's not-saved.csv lists them.")
+        Toggle("Also save pages as Markdown text", isOn: $prefs.saveMarkdownCopies)
+            .help("A markdown folder in each course with every page, assignment, announcement and discussion as plain text.")
         Toggle("Also save an audio-only copy of each lecture", isOn: $prefs.saveLectureAudio)
             .help("Canvas Studio's own audio version, saved beside the video: much smaller, for listening on a phone.")
 
