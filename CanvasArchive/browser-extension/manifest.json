@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "CanvasArchive sign-in helper",
+  "version": "1.0",
+  "description": "Saves the Canvas site you're on as a cookies.txt file for the CanvasArchive app to sign in with. Nothing is sent anywhere.",
+  "permissions": ["cookies", "downloads", "activeTab"],
+  "optional_host_permissions": ["https://*/*"],
+  "action": { "default_popup": "popup.html", "default_title": "Sign CanvasArchive in" },
+  "icons": { "16": "icon-16.png", "32": "icon-32.png", "48": "icon-48.png", "128": "icon-128.png" },
+  "browser_specific_settings": { "gecko": { "id": "signin-helper@canvasarchive.app", "strict_min_version": "128.0" } }
+}

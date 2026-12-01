@@ -1,0 +1,16 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+  body { font: 14px system-ui, sans-serif; width: 300px; margin: 12px; color: #1b1f27; }
+  button { font: inherit; padding: 6px 12px; }
+  p { line-height: 1.4; }
+  #msg { min-height: 2.8em; }
+  @media (prefers-color-scheme: dark) { body { background: #1e1f22; color: #e8e8ea; } }
+</style>
+<h3>CanvasArchive sign-in</h3>
+<p>Open your Canvas site and sign in, then press Save. CanvasArchive reads the file it saves.</p>
+<p><button id="save">Save sign-in file</button></p>
+<p id="msg" role="status"></p>
+<p style="font-size:12px;opacity:.75">If this box closes when your browser asks to allow the site, press Save again.</p>
+<script src="cookies.js"></script>
+<script src="popup.js"></script>

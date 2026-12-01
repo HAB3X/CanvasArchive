@@ -68,6 +68,21 @@ jobs:
           CANVASARCHIVE_WHISPER_MODEL: ${{ runner.temp }}/whisper.cpp/models/ggml-tiny.en.bin
           CANVASARCHIVE_SPEECH_VIDEO: ${{ runner.temp }}/lecture.mp4
 
+  browser-extension:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - run: node --test CanvasArchive/browser-extension/cookies.test.js
+      - name: Package the sign-in helper
+        run: |
+          cd CanvasArchive
+          mkdir -p ../helper
+          zip -r "../helper/CanvasArchive-${VERSION#v}-browser-sign-in-helper.zip" browser-extension -x '*.test.js'
+      - uses: actions/upload-artifact@v4
+        with: { name: browser-extension, path: helper/*.zip }
+
   swift-tests:
     runs-on: macos-26
     defaults: { run: { working-directory: CanvasArchive } }
@@ -161,7 +176,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, linux, mac, mac-intel]
+    needs: [windows, linux, mac, mac-intel, browser-extension]
     runs-on: ubuntu-latest
     permissions: { contents: write }
     steps:
