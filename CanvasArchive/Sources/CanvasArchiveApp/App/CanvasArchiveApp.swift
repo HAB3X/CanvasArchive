@@ -29,6 +29,16 @@ struct CanvasArchiveApp: App {
             RootView()
                 .environment(env)
                 .task { await env.restoreLastArchive() }
+                .task { await env.checkForUpdate(quiet: true) }
+                .alert(env.updateResult?.message ?? "",
+                       isPresented: Binding(get: { env.updateResult != nil }, set: { if !$0 { env.updateResult = nil } })) {
+                    if let result = env.updateResult, result.state != .current {
+                        Button(result.state == .newer ? "Download" : "Open Releases Page") {
+                            NSWorkspace.shared.open(result.url)
+                        }
+                    }
+                    Button("OK", role: .cancel) {}
+                }
                 .preferredColorScheme(appearance.colorScheme)
                 #if os(macOS)
                 .frame(minWidth: 900, minHeight: 600)
@@ -38,6 +48,9 @@ struct CanvasArchiveApp: App {
         .defaultSize(width: 1200, height: 820)
         .commands {
             SidebarCommands()
+            CommandGroup(after: .appInfo) {
+                Button("Check for Updates…") { Task { await env.checkForUpdate(quiet: false) } }
+            }
             CommandGroup(after: .newItem) {
                 Button("Sync…") { NotificationCenter.default.post(name: .requestSync, object: nil) }
                     .keyboardShortcut("r", modifiers: [.command])

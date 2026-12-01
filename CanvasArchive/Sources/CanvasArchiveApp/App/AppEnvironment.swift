@@ -160,6 +160,16 @@ final class AppEnvironment {
     /// Surfaced so views can show inline errors without a throwing call site.
     var lastError: String?
 
+    /// The last update check worth telling the person about; drives an alert.
+    var updateResult: UpdateCheck.Result?
+
+    /// Quietly (at launch) only a newer release is shown; asked for, every answer is.
+    func checkForUpdate(quiet: Bool) async {
+        let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
+        let result = await UpdateCheck.check(current: current)
+        if !quiet || result.state == .newer { updateResult = result }
+    }
+
     /// What the guided setup asks for once the new archive's window shows.
     enum AfterSetup: Sendable { case chooseCourses, signInAnotherWay }
     private var afterSetup: AfterSetup?
