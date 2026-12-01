@@ -25,7 +25,7 @@ from typing import Any, Callable, Optional
 from urllib.parse import quote, unquote
 
 from . import html_scan as hs
-from . import syncdiff
+from . import resume, syncdiff
 from .client import CanvasClient, CanvasError, NotFoundError, SignedOutError, UnauthorizedError
 from .content_hasher import hash_html, signature
 from .fsutil import replace_with_retry
@@ -1009,7 +1009,9 @@ class SyncEngine(ExtrasMixin, GroupsMixin, UserLevelMixin):
         ledger = FailureLedger()
         warnings: list[str] = []
         requests_before = self.client.request_count
-        for stale in self.layout.root.rglob("*.part"):      # left by an interrupted download
+        # Partials that can be continued (a version tag beside them) are kept
+        # for resume.download; the rest of an interrupted download is cleared.
+        for stale in resume.unresumable_partials(self.layout.root):
             try:
                 stale.unlink()
             except OSError:

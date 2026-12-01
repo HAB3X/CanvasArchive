@@ -237,16 +237,13 @@ public struct CanvasStudioClient: Sendable {
 
     /// Streams a rendition's signed `download_url` to `dest` without buffering
     /// the whole video in memory. Sends no credential: the URL is self-signed.
+    /// A download that was cut off continues where it stopped.
     public static func download(_ url: URL, to dest: URL) async throws {
-        let (temp, response) = try await URLSession(configuration: .ephemeral).download(from: url)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            try? FileManager.default.removeItem(at: temp)
-            throw StudioError.downloadFailed("HTTP \((response as? HTTPURLResponse)?.statusCode ?? -1)")
+        do {
+            try await ResumableDownload.download(url, to: dest)
+        } catch ResumableDownload.Failure.http(let status) {
+            throw StudioError.downloadFailed("HTTP \(status)")
         }
-        try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(),
-                                                withIntermediateDirectories: true)
-        try? FileManager.default.removeItem(at: dest)
-        try FileManager.default.moveItem(at: temp, to: dest)
     }
 
     // MARK: - Helpers

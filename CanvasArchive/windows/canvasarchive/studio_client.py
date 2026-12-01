@@ -31,6 +31,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 import httpx
 
+from . import resume
 from . import html_scan as hs
 from .studio_sources import StudioMediaSource
 
@@ -161,17 +162,13 @@ class StudioClient:
         return resp.text
 
     def download(self, url: str, dest: Path) -> None:
-        """Stream a signed rendition URL to `dest` (no credential, no buffering)."""
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        part = dest.with_name("." + dest.name + ".part")
-        with self._http.stream("GET", url) as resp:
-            if resp.status_code // 100 != 2:
-                raise StudioError(f"Downloading this Canvas Studio video failed (HTTP {resp.status_code}); "
-                                  "the next sync will retry it.")
-            with part.open("wb") as fh:
-                for chunk in resp.iter_bytes():
-                    fh.write(chunk)
-        part.replace(dest)
+        """Stream a signed rendition URL to `dest` (no credential); a download
+        that was cut off continues where it stopped (resume.py)."""
+        try:
+            resume.download(self._http, url, dest)
+        except httpx.HTTPStatusError as e:
+            raise StudioError(f"Downloading this Canvas Studio video failed (HTTP {e.response.status_code}); "
+                              "the next sync will retry it.") from e
 
     # -- steps 1-4 ---------------------------------------------------------
     def _open_session(self, course_id: int, launch_url: str) -> tuple[str, str, str, str]:
