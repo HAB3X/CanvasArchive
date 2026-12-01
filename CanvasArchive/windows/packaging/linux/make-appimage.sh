@@ -2,7 +2,7 @@
 # Wrap the PyInstaller folder build (dist/CanvasArchive/) into one
 # double-clickable dist/CanvasArchive-<version>-linux-<arch>.AppImage.
 #
-#   APPIMAGETOOL=/path/to/appimagetool packaging/linux/make-appimage.sh 0.2.0
+#   APPIMAGETOOL=/path/to/appimagetool [APPIMAGE_RUNTIME=/path/to/runtime] packaging/linux/make-appimage.sh 0.2.0
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -33,5 +33,7 @@ RUN
 chmod +x "$APPDIR/AppRun"
 
 OUT="dist/CanvasArchive-$VERSION-linux-$ARCH.AppImage"
-ARCH="$ARCH" "${APPIMAGETOOL:-appimagetool}" "$APPDIR" "$OUT"
+# APPIMAGE_RUNTIME: a runtime file fetched beforehand, so appimagetool doesn't
+# have to download it itself (that download failed once in CI).
+ARCH="$ARCH" "${APPIMAGETOOL:-appimagetool}" ${APPIMAGE_RUNTIME:+--runtime-file "$APPIMAGE_RUNTIME"} "$APPDIR" "$OUT"
 ls -l "$OUT"

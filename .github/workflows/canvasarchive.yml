@@ -79,9 +79,11 @@ jobs:
         run: xvfb-run -a dbus-run-session -- python packaging/smoke_test.py dist/CanvasArchive/CanvasArchive
       - name: Make the AppImage
         run: |
-          curl -fsSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          curl -fsSL --retry 5 --retry-all-errors -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          curl -fsSL --retry 5 --retry-all-errors -o runtime-x86_64 https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64
           chmod +x appimagetool
-          APPIMAGE_EXTRACT_AND_RUN=1 APPIMAGETOOL=$PWD/appimagetool packaging/linux/make-appimage.sh "${VERSION#v}"
+          APPIMAGE_EXTRACT_AND_RUN=1 APPIMAGETOOL=$PWD/appimagetool APPIMAGE_RUNTIME=$PWD/runtime-x86_64 \
+            packaging/linux/make-appimage.sh "${VERSION#v}"
       - name: The AppImage opens its own window
         env: { PYTHON_KEYRING_BACKEND: keyring.backends.null.Keyring }
         run: |
