@@ -104,7 +104,8 @@ public actor AssetPipeline: AssetPipelining {
             courseID: baseCourseID,
             courseDir: ctx.courseDir,
             prefixToCourseRoot: prefix,
-            media: media)
+            media: media,
+            uploadedVideos: Self.uploadedVideoIDs(box.refs))
 
         // -- Pass 3: math --------------------------------------------------
         let mathResult = MathAssetInjector().inject(into: afterMedia,
@@ -129,7 +130,8 @@ public actor AssetPipeline: AssetPipelining {
                                  courseID: Int,
                                  courseDir: URL,
                                  prefixToCourseRoot: String,
-                                 media: MediaPreferences) async -> (String, [MediaRewriteOutcome]) {
+                                 media: MediaPreferences,
+                                 uploadedVideos: [String: Int] = [:]) async -> (String, [MediaRewriteOutcome]) {
 
         let detector = YouTubeAndMediaDetector(canvasHost: host)
         let matches = detector.matches(in: html)
@@ -182,6 +184,22 @@ public actor AssetPipeline: AssetPipelining {
                 // omits `custom_arc_display_download` on some saveable videos.
                 // Anything that can't be saved keeps a visible card saying why,
                 // since a live `<iframe>` renders as a blank rectangle offline.
+                if Self.isLocalVideo(m.url) {
+                    // A video uploaded to Canvas: the link pass already pointed the
+                    // frame at its saved file, which the file download fetches.
+                    // Its captions come from the Media Tracks API.
+                    let linked = m.url.hasPrefix(prefixToCourseRoot) ? String(m.url.dropFirst(prefixToCourseRoot.count)) : m.url
+                    let path = linked.split(separator: "?").first.map(String.init) ?? linked
+                    let rel = path.removingPercentEncoding ?? path
+                    if let fileID = uploadedVideos[rel] {
+                        await saveUploadCaptions(fileID: fileID, forVideo: rel, courseDir: courseDir)
+                    }
+                    edits.append((m.range, Captions.videoElement(
+                        video: rel, captions: Captions.saved(forVideo: rel, courseDir: courseDir),
+                        prefix: prefixToCourseRoot)))
+                    outcomes.append(.localizedVideo(relativePath: rel))
+                    continue
+                }
                 let saved: Result<String, StudioError>
                 if media.canvasStudio != .downloadWhenPermitted {
                     saved = .failure(.disabled)
@@ -190,13 +208,6 @@ public actor AssetPipeline: AssetPipelining {
                                                       title: m.title, courseDir: courseDir,
                                                       maxHeight: media.maxVideoHeight,
                                                       saveAudio: media.saveLectureAudio)
-                } else if Self.isLocalVideo(m.url) {
-                    // A video uploaded to Canvas: the link pass already pointed the
-                    // frame at its saved file, which the file download fetches.
-                    edits.append((m.range, "<video controls preload=\"metadata\" src=\"\(HTMLParsing.encodeAttribute(m.url))\"></video>"))
-                    let rel = m.url.hasPrefix(prefixToCourseRoot) ? String(m.url.dropFirst(prefixToCourseRoot.count)) : m.url
-                    outcomes.append(.localizedVideo(relativePath: rel))
-                    continue
                 } else {
                     saved = .failure(.noMediaID)
                 }
@@ -389,6 +400,56 @@ public actor AssetPipeline: AssetPipelining {
                 atPath: courseDir.appendingPathComponent(Captions.checkedMarker(forVideo: video)).path,
                 contents: Data())
         }
+    }
+
+    /// Course-relative path → Canvas file id, for the videos the link pass
+    /// pointed at their saved file.
+    static func uploadedVideoIDs(_ refs: [DiscoveredAssetRef]) -> [String: Int] {
+        var out: [String: Int] = [:]
+        for ref in refs {
+            if let id = ref.canvasFileID, isLocalVideo(ref.plannedRelativePath) { out[ref.plannedRelativePath] = id }
+        }
+        return out
+    }
+
+    /// The caption tracks of a video recorded into a Canvas page, from
+    /// `media_attachments/:id/media_tracks`, written as `<video stem>.<locale>.vtt`.
+    /// Fetched once (the marker); a refusal leaves the video without captions.
+    private func saveUploadCaptions(fileID: Int, forVideo video: String, courseDir: URL) async {
+        let marker = courseDir.appendingPathComponent(Captions.checkedMarker(forVideo: video))
+        guard !FileManager.default.fileExists(atPath: marker.path) else { return }
+        let request = CanvasRequest(path: "media_attachments/\(fileID)/media_tracks",
+                                    query: [URLQueryItem(name: "include[]", value: "content")])
+        let tracks: [MediaTrack]
+        do {
+            let (data, _) = try await api.data(for: request)
+            tracks = try JSONDecoder().decode([MediaTrack].self, from: data)
+        } catch {
+            Self.log.info("no captions for Canvas video \(fileID, privacy: .public): \(String(describing: error), privacy: .public)")
+            return
+        }
+        for (language, text) in Captions.tracksByLanguage(tracks.map { ($0.locale, $0.content) }) {
+            let rel = Captions.path(forVideo: video, language: language)
+            let url = courseDir.appendingPathComponent(rel)
+            do {
+                // The page can be written before the video file's own download.
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+                                                        withIntermediateDirectories: true)
+                try Data(text.utf8).write(to: url, options: .atomic)
+            } catch {
+                Self.log.error("caption \(rel, privacy: .public) not saved: \(String(describing: error), privacy: .public)")
+                return
+            }
+        }
+        try? FileManager.default.createDirectory(at: marker.deletingLastPathComponent(),
+                                                 withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: marker.path, contents: Data())
+    }
+
+    /// One entry of the Media Tracks API.
+    struct MediaTrack: Decodable {
+        var locale: String?
+        var content: String?
     }
 
     private static let log = Logger(subsystem: "app.canvasarchive", category: "assets")

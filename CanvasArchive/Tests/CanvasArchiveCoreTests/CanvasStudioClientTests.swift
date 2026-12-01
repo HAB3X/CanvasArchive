@@ -29,6 +29,14 @@ fileprivate struct FakeCanvasAPI: CanvasAPIProviding {
     }
 }
 
+/// Counts calls from a `@Sendable` closure.
+fileprivate final class CallCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var n = 0
+    func add() { lock.withLock { n += 1 } }
+    var count: Int { lock.withLock { n } }
+}
+
 /// Records every Studio-side request so the test can check headers.
 fileprivate actor RequestLog {
     var requests: [URLRequest] = []
@@ -207,6 +215,38 @@ struct CanvasStudioClientTests {
             #expect(result.html.contains(#"<video controls preload="metadata" src="../media/video/dQw4w9WgXcQ.mp4">"#))
         }
         #expect(await localizer.calls == 1)
+    }
+
+    @Test("A video recorded in the Canvas editor gets its captions, fetched once")
+    func editorVideoCaptions() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("tracks-\(UUID().uuidString)")
+        let pages = root.appendingPathComponent("courses/X-1/pages")
+        try FileManager.default.createDirectory(at: pages, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let calls = CallCounter()
+        let api = FakeCanvasAPI { request in
+            guard request.path == "media_attachments/77/media_tracks" else { return (404, "{}") }
+            calls.add()
+            return (200, #"""
+            [{"locale":"en","content":"1\r\n00:00:01,000 --> 00:00:02,000\r\nHello there\r\n"},
+             {"locale":"en","content":"WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nA second English track"},
+             {"locale":"fr","content":"  "}, {"content":"WEBVTT"}]
+            """#)
+        }
+        let pipeline = AssetPipeline(api: api, layout: ArchiveLayout(root: root))
+        let page = #"<iframe src="/media_attachments_iframe/77?type=video&embedded=true"></iframe>"#
+        let index = [77: FileNameHint(displayName: "Recording.mp4")]
+        for _ in 0..<2 {
+            let result = try await pipeline.localize(html: page, baseCourseID: 1, destinationHTMLDir: pages,
+                                                     media: .default, fileIndex: index)
+            #expect(result.html.contains(#"src="../files/Recording.mp4""#))
+            #expect(result.html.contains(#"<track kind="captions" src="../files/Recording.en.vtt" srclang="en""#))
+            #expect(result.html.contains("Hello there"))
+            #expect(!result.html.contains("Recording.fr.vtt"))
+        }
+        #expect(calls.count == 1)
+        let vtt = try String(contentsOf: root.appendingPathComponent("courses/X-1/files/Recording.en.vtt"), encoding: .utf8)
+        #expect(vtt.hasPrefix("WEBVTT") && vtt.contains("00:00:01.000 --> 00:00:02.000"))
     }
 
     @Test("A saved video plays with its caption tracks, and its transcript sits beneath it")

@@ -126,9 +126,11 @@ public struct YouTubeAndMediaDetector: Sendable {
             }
             return nil
         }
-        if let mid = tag.attr("data-media-id") {
+        // A frame the link pass pointed at a saved video (a Canvas upload),
+        // with or without Canvas' media id.
+        if let mid = tag.attr("data-media-id") ?? (AssetPipeline.isLocalVideo(src) ? "" : nil) {
             let range = HTMLParsing.elementRange(in: html, openTag: tag)
-            return Match(classification: .canvasMedia(mediaID: mid),
+            return Match(classification: .canvasMedia(mediaID: mid.isEmpty ? nil : mid),
                          url: src,
                          range: range,
                          tagName: tag.name,

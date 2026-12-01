@@ -98,6 +98,21 @@ extension Captions {
             .appendingPathComponent(".\(name).captions")
     }
 
+    /// Media Tracks API entries as (language, WebVTT) pairs: the first track
+    /// per language, empty or unlabelled ones skipped.
+    static func tracksByLanguage(_ tracks: [(locale: String?, content: String?)]) -> [(String, String)] {
+        var seen = Set<String>()
+        var out: [(String, String)] = []
+        for case let (locale?, content?) in tracks {
+            let language = PathSanitizer.component(locale, maxLength: 16)
+            guard !language.isEmpty, !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  seen.insert(language).inserted else { continue }
+            let body = content.replacingOccurrences(of: "\u{FEFF}", with: "")
+            out.append((language, webVTT(from: body, format: body.hasPrefix("WEBVTT") ? "vtt" : "srt")))
+        }
+        return out
+    }
+
     /// The caption tracks saved beside `video`, in language order.
     public static func saved(forVideo video: String, courseDir: URL) -> [SavedCaption] {
         let dir = (video as NSString).deletingLastPathComponent
