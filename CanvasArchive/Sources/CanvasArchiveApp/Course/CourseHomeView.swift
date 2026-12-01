@@ -83,6 +83,11 @@ struct CourseHomeView: View {
     @Environment(\.horizontalSizeClass) private var hSize
     #endif
     @State private var selection: CourseSection? = .home
+    @State private var zipError: String?
+
+    private func courseFolder(_ course: Course) -> URL? {
+        env.layout?.courseDirectory(courseCode: course.courseCode, canvasID: course.canvasID)
+    }
 
     private var course: Course? {
         modelContext.model(for: courseID) as? Course
@@ -93,6 +98,21 @@ struct CourseHomeView: View {
             if let course {
                 layout(for: course)
                     .navigationTitle(course.name)
+                    #if os(macOS)
+                    .toolbar {
+                        Button {
+                            guard let dir = courseFolder(course) else { return }
+                            Task { zipError = await CourseZip.exportWithSavePanel(courseDir: dir, suggestedName: course.name) }
+                        } label: {
+                            Label("Export as Zip…", systemImage: "archivebox")
+                        }
+                        .help("Save this course's folder as one zip file.")
+                    }
+                    .alert("Couldn't export the course", isPresented: Binding(get: { zipError != nil },
+                                                                             set: { if !$0 { zipError = nil } })) {
+                        Button("OK", role: .cancel) {}
+                    } message: { Text(zipError ?? "") }
+                    #endif
                     #if os(iOS)
                     .navigationBarTitleDisplayMode(.inline)
                     #endif
