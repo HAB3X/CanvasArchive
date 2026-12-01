@@ -184,7 +184,7 @@ struct CanvasSignInSheet: View {
     var body: some View {
         NavigationStack {
             CanvasSignInPanel(baseURL: baseURL, keep: { header in
-                try env.signIn(rawCookieHeader: header, csrfToken: nil, baseURL: baseURL, requireBiometrics: false)
+                try await env.signInFromBrowser(cookieHeader: header, baseURL: baseURL)
                 dismiss()
             }, otherWays: otherWays.map { action in { dismiss(); action() } })
             .navigationTitle("Sign in to Canvas")

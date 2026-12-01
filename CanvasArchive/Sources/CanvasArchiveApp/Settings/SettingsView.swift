@@ -151,6 +151,10 @@ private struct SettingsForm: View {
                         .foregroundStyle(.secondary).font(.callout)
                 }
             }
+            if env.isAuthenticated, let until = env.longSignInExpiry?.prefix(10) {
+                LabeledContent("Signed in until", value: String(until))
+                    .help("CanvasArchive made itself a Canvas access token when you signed in. It's listed in Canvas under Account > Settings > Approved Integrations, and Sign Out removes it.")
+            }
             Toggle("Require Touch ID / password to use it", isOn: $requireBiometrics)
                 .help("Applied the next time you sign in.")
             if env.isAuthenticated {

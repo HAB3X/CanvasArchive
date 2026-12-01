@@ -179,7 +179,7 @@ private struct SetupSheet: View {
                 // The archive now exists and this sheet is going away, so a
                 // Keychain failure is handed to the sign-in settings to retry.
                 do {
-                    try env.signIn(rawCookieHeader: header, csrfToken: nil, baseURL: baseURL, requireBiometrics: false)
+                    try await env.signInFromBrowser(cookieHeader: header, baseURL: baseURL)
                     env.requestAfterSetup(.chooseCourses)
                 } catch {
                     env.lastError = "Signed in, but the sign-in couldn't be saved: \(error.localizedDescription)"

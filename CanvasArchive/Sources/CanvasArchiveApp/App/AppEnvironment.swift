@@ -322,8 +322,41 @@ final class AppEnvironment {
         rebuildSyncStack()
     }
 
+    /// After a sign-in through the Canvas window: a 120-day token when Canvas
+    /// allows it (a browser session lasts about a day), else the session.
+    /// Returns when the sign-in runs out, when a token was made.
+    @discardableResult
+    func signInFromBrowser(cookieHeader: String, baseURL: URL) async throws -> String? {
+        guard let account = currentAccountKey() else { throw AppEnvironmentError.noArchiveOpen }
+        if let long = await LongSignIn.request(baseURL: baseURL, cookieHeader: cookieHeader) {
+            try signIn(token: long.token, baseURL: baseURL, requireBiometrics: false)
+            UserDefaults.standard.set(long.tokenID, forKey: longSignInIDKey(for: account))
+            UserDefaults.standard.set(long.expiresAt, forKey: longSignInExpiryKey(for: account))
+            return long.expiresAt
+        }
+        try signIn(rawCookieHeader: cookieHeader, csrfToken: nil, baseURL: baseURL, requireBiometrics: false)
+        UserDefaults.standard.removeObject(forKey: longSignInIDKey(for: account))
+        UserDefaults.standard.removeObject(forKey: longSignInExpiryKey(for: account))
+        return nil
+    }
+
+    /// When the 120-day sign-in runs out, if the app made one.
+    var longSignInExpiry: String? {
+        currentAccountKey().flatMap { UserDefaults.standard.string(forKey: longSignInExpiryKey(for: $0)) }
+    }
+
+    private func longSignInIDKey(for account: String) -> String { "app.canvasarchive.longSignInID.\(account)" }
+    private func longSignInExpiryKey(for account: String) -> String { "app.canvasarchive.longSignInExpiry.\(account)" }
+
     func signOut() {
         if let account = currentAccountKey() {
+            // The app's own 120-day token: remove it from the Canvas account too.
+            if let id = UserDefaults.standard.object(forKey: longSignInIDKey(for: account)) as? Int,
+               let token = try? keychain.readToken(account: account), let base = canvasBaseURL {
+                Task { await LongSignIn.revoke(baseURL: base, token: token, tokenID: id) }
+            }
+            UserDefaults.standard.removeObject(forKey: longSignInIDKey(for: account))
+            UserDefaults.standard.removeObject(forKey: longSignInExpiryKey(for: account))
             try? keychain.deleteToken(account: account)
             try? cookieStore.delete(account: account)
             UserDefaults.standard.removeObject(forKey: authModeKey(for: account))
