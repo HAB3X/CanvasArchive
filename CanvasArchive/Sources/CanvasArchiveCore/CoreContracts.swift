@@ -279,7 +279,8 @@ public protocol AssetPipelining: Sendable {
     /// returns its course-relative path, or why it couldn't be saved.
     /// `saveAudio`: also keep Studio's audio-only copy beside it.
     func localizeStudioVideo(courseID: Int, launchURL: URL, mediaID: String, title: String?,
-                             courseDir: URL, maxHeight: Int, saveAudio: Bool) async -> Result<String, StudioError>
+                             courseDir: URL, maxHeight: Int, saveAudio: Bool,
+                             transcribe: Bool) async -> Result<String, StudioError>
 }
 
 // MARK: - Search contract

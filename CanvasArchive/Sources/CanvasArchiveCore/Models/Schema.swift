@@ -138,6 +138,8 @@ public struct MediaPreferences: Codable, Sendable, Hashable {
     public var maxFileBytes: Int64
     /// Also save pages as Markdown (`markdown/` in each course).
     public var saveMarkdownCopies: Bool
+    /// Make captions on this Mac for saved lectures that have none (macOS 26+).
+    public var transcribeLectures: Bool
 
     public init(youtube: YouTubeStrategy,
                 externalTools: ExternalToolStrategy,
@@ -150,7 +152,8 @@ public struct MediaPreferences: Codable, Sendable, Hashable {
                 compressVideos: Bool = true,
                 saveLectureAudio: Bool = false,
                 maxFileBytes: Int64 = 0,
-                saveMarkdownCopies: Bool = false) {
+                saveMarkdownCopies: Bool = false,
+                transcribeLectures: Bool = false) {
         self.youtube = youtube
         self.externalTools = externalTools
         self.maxVideoHeight = maxVideoHeight
@@ -163,6 +166,7 @@ public struct MediaPreferences: Codable, Sendable, Hashable {
         self.saveLectureAudio = saveLectureAudio
         self.maxFileBytes = maxFileBytes
         self.saveMarkdownCopies = saveMarkdownCopies
+        self.transcribeLectures = transcribeLectures
     }
 
     public static let `default` = MediaPreferences(
@@ -183,6 +187,7 @@ public struct MediaPreferences: Codable, Sendable, Hashable {
     private enum CodingKeys: String, CodingKey {
         case youtube, externalTools, maxVideoHeight, downloadCanvasMediaComments
         case ytdlpHelperPath, keepSupersededRevisions, images, canvasStudio, compressVideos, saveLectureAudio, maxFileBytes, saveMarkdownCopies
+        case transcribeLectures
     }
 
     public init(from decoder: Decoder) throws {
@@ -200,5 +205,6 @@ public struct MediaPreferences: Codable, Sendable, Hashable {
         saveLectureAudio = try c.decodeIfPresent(Bool.self, forKey: .saveLectureAudio) ?? d.saveLectureAudio
         maxFileBytes = try c.decodeIfPresent(Int64.self, forKey: .maxFileBytes) ?? d.maxFileBytes
         saveMarkdownCopies = try c.decodeIfPresent(Bool.self, forKey: .saveMarkdownCopies) ?? d.saveMarkdownCopies
+        transcribeLectures = try c.decodeIfPresent(Bool.self, forKey: .transcribeLectures) ?? d.transcribeLectures
     }
 }

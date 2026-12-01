@@ -207,7 +207,8 @@ public actor AssetPipeline: AssetPipelining {
                     saved = await localizeStudioVideo(courseID: courseID, launchURL: launch, mediaID: mediaID,
                                                       title: m.title, courseDir: courseDir,
                                                       maxHeight: media.maxVideoHeight,
-                                                      saveAudio: media.saveLectureAudio)
+                                                      saveAudio: media.saveLectureAudio,
+                                                      transcribe: media.transcribeLectures)
                 } else {
                     saved = .failure(.noMediaID)
                 }
@@ -316,7 +317,8 @@ public actor AssetPipeline: AssetPipelining {
                                     title: String?,
                                     courseDir: URL,
                                     maxHeight: Int,
-                                    saveAudio: Bool) async -> Result<String, StudioError> {
+                                    saveAudio: Bool,
+                                    transcribe: Bool = false) async -> Result<String, StudioError> {
         // The same video under another title (a page embed and a module item
         // name it differently) is the same file: reuse it.
         if let existing = Self.savedStudioVideo(mediaID: mediaID, courseDir: courseDir) {
@@ -334,6 +336,7 @@ public actor AssetPipeline: AssetPipelining {
                     Self.log.error("captions for \(existing, privacy: .public) not fetched: \(String(describing: error), privacy: .public)")
                 }
             }
+            if transcribe { await transcribeIfUncaptioned(existing, courseDir: courseDir) }
             return .success(existing)
         }
         let rel = Self.studioVideoPath(mediaID: mediaID, title: title)
@@ -346,12 +349,33 @@ public actor AssetPipeline: AssetPipelining {
             try await CanvasStudioClient.download(chosen.url, to: dest)
             await saveCaptions(video.captions, forVideo: rel, courseDir: courseDir)
             if saveAudio { try await saveAudioCopy(of: video, forVideo: rel, courseDir: courseDir) }
+            if transcribe { await transcribeIfUncaptioned(rel, courseDir: courseDir) }
             return .success(rel)
         } catch let error as StudioError {
             return .failure(error)
         } catch {
             return .failure(.downloadFailed("\(error)"))
         }
+    }
+
+    /// A lecture with no captions gets some made on this Mac, once: the
+    /// marker stops a lecture with no speech (or a failed try) being redone
+    /// every sync.
+    func transcribeIfUncaptioned(_ video: String, courseDir: URL) async {
+        let videoURL = courseDir.appendingPathComponent(video)
+        let marker = courseDir.appendingPathComponent(LectureTranscriber.triedMarker(forVideo: video))
+        guard Captions.files(besideVideo: videoURL).isEmpty,
+              !FileManager.default.fileExists(atPath: marker.path),
+              FileManager.default.fileExists(atPath: videoURL.path) else { return }
+        do {
+            if let made = try await LectureTranscriber.webVTT(of: videoURL) {
+                try Data(made.vtt.utf8).write(to: courseDir.appendingPathComponent(
+                    Captions.path(forVideo: video, language: made.language)), options: .atomic)
+            }
+        } catch {
+            Self.log.error("transcript for \(video, privacy: .public) not made: \(String(describing: error), privacy: .public)")
+        }
+        FileManager.default.createFile(atPath: marker.path, contents: Data())
     }
 
     /// Studio's audio-only rendition saved as `<video stem>.m4a`, when Studio has one.

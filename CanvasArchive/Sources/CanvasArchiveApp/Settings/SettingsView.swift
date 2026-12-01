@@ -432,6 +432,8 @@ struct MediaPreferencesControls: View {
             .help("A markdown folder in each course with every page, assignment, announcement and discussion as plain text.")
         Toggle("Also save an audio-only copy of each lecture", isOn: $prefs.saveLectureAudio)
             .help("Canvas Studio's own audio version, saved beside the video: much smaller, for listening on a phone.")
+        Toggle("Make captions for lectures that have none", isOn: $prefs.transcribeLectures)
+            .help("Made on this Mac by Apple's speech model (macOS 26 or later); nothing is uploaded. The words become searchable. Slower syncs while it runs.")
 
         Toggle("Download Canvas media comments", isOn: $prefs.downloadCanvasMediaComments)
 

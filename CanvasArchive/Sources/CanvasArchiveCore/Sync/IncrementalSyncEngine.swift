@@ -2068,7 +2068,8 @@ extension IncrementalSyncEngine {
                     group.addTask {
                         let saved = await self.pipeline.localizeStudioVideo(
                             courseID: courseID, launchURL: l.url, mediaID: l.mediaID, title: l.title,
-                            courseDir: courseDir, maxHeight: media.maxVideoHeight, saveAudio: media.saveLectureAudio)
+                            courseDir: courseDir, maxHeight: media.maxVideoHeight, saveAudio: media.saveLectureAudio,
+                            transcribe: media.transcribeLectures)
                         let outcomes: [MediaRewriteOutcome] = (try? saved.get()).map { [.localizedVideo(relativePath: $0)] } ?? []
                         await self.itemDone(progress, courseID: courseID, outcomes: outcomes,
                                             detail: "Lecture video: \(l.title ?? "untitled")")
@@ -2346,7 +2347,7 @@ extension IncrementalSyncEngine {
                     if case .success(let rel) = await pipeline.localizeStudioVideo(
                         courseID: courseID, launchURL: studio.url, mediaID: studio.mediaID,
                         title: it.title, courseDir: courseDir, maxHeight: media.maxVideoHeight,
-                        saveAudio: media.saveLectureAudio) {
+                        saveAudio: media.saveLectureAudio, transcribe: media.transcribeLectures) {
                         localVideo = rel
                         await progress.countVideo(rel)
                     }
