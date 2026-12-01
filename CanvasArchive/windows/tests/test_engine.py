@@ -696,3 +696,26 @@ def test_a_file_you_edited_is_kept_when_canvas_has_a_new_version(tmp_path):
     engine.run(course_ids=[7])
     assert mine.read_bytes() == b"%PDF-slides + my notes"
     assert (course / "files/Readings/Slides (my edits 2).pdf").read_bytes() == b"%PDF-v2 + more notes"
+
+
+def test_search_finds_words_inside_downloaded_documents(tmp_path, monkeypatch):
+    import io
+    import zipfile
+    from canvasarchive import doctext
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("ppt/slides/slide1.xml", "<p:sld><a:t>Marginal propensity to consume</a:t></p:sld>")
+    fake, engine, layout, store, index = build(tmp_path)
+    fake.files[0].update(display_name="Slides.pptx", filename="Slides.pptx", size=len(buf.getvalue()))
+    fake.file_bytes["70"] = buf.getvalue()
+    reads = []
+    real = doctext.extract
+    monkeypatch.setattr(doctext, "extract", lambda path: reads.append(path.name) or real(path))
+
+    engine.run(course_ids=[7])
+    hits = index.search("propensity")
+    assert [h.kind for h in hits] == ["file"] and hits[0].path.endswith("Slides.pptx")
+
+    engine.run(course_ids=[7])                       # unchanged files: not read again
+    assert reads.count("Slides.pptx") == 1 and len(reads) == len(set(reads)), reads
+    assert index.search("propensity")

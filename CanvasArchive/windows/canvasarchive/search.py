@@ -51,6 +51,9 @@ class SearchIndex:
             self._db.execute(
                 "CREATE TABLE IF NOT EXISTS doc_keys(course_id INTEGER, kind TEXT, key TEXT, "
                 "docid INTEGER, digest TEXT, PRIMARY KEY(course_id, kind, key))")
+            # Text read out of downloaded documents, by file SHA-256, so a sync
+            # reads only new or changed files (doctext.py).
+            self._db.execute("CREATE TABLE IF NOT EXISTS doc_text(sha256 TEXT PRIMARY KEY, text TEXT)")
             self._commit()
 
     def close(self) -> None:
@@ -79,6 +82,16 @@ class SearchIndex:
                 finally:
                     idx._lock.release()
         return _B()
+
+    def cached_text(self, sha256: str) -> str | None:
+        with self._lock:
+            row = self._db.execute("SELECT text FROM doc_text WHERE sha256=?", (sha256,)).fetchone()
+        return row[0] if row else None
+
+    def keep_text(self, sha256: str, text: str) -> None:
+        with self._lock:
+            self._db.execute("INSERT OR REPLACE INTO doc_text(sha256, text) VALUES (?,?)", (sha256, text))
+            self._commit()
 
     def upsert(self, course_id: int, kind: str, key: str, title: str, body: str, path: str) -> None:
         digest = hashlib.sha1(f"{title}\x00{path}\x00{body}".encode("utf-8")).hexdigest()

@@ -25,7 +25,7 @@ from typing import Any, Callable, Optional
 from urllib.parse import quote, unquote
 
 from . import html_scan as hs
-from . import resume, syncdiff
+from . import doctext, resume, syncdiff
 from .client import CanvasClient, CanvasError, NotFoundError, SignedOutError, UnauthorizedError
 from .content_hasher import hash_html, signature
 from .fsutil import file_sha256, replace_with_retry
@@ -1585,6 +1585,21 @@ class SyncEngine(ExtrasMixin, GroupsMixin, UserLevelMixin):
         done = self.store.asset(self.layout.relative_path(course_dir / planned))
         return bool(done and done.get("state") == "complete" and (course_dir / planned).is_file())
 
+    def _document_text(self, index: SearchIndex, rel: str) -> str:
+        """The words in a downloaded PDF, Word or PowerPoint file, read once per
+        version of the file (cached by its SHA-256)."""
+        if not doctext.can_read(Path(rel)):
+            return ""
+        rec, path = self.store.asset(rel), self.layout.root / rel
+        sha = (rec or {}).get("sha256")
+        if not sha or not path.is_file():
+            return ""
+        text = index.cached_text(sha)
+        if text is None:
+            text = doctext.extract(path)
+            index.keep_text(sha, text)
+        return text
+
     def _edited_by_student(self, rel: str) -> bool:
         """The saved file no longer has the bytes this app downloaded: the
         student annotated or changed it, so a new version must not replace it."""
@@ -1856,11 +1871,21 @@ class SyncEngine(ExtrasMixin, GroupsMixin, UserLevelMixin):
                     if w.get("wrote") or w.get("action") in (syncdiff.UNCHANGED, syncdiff.RELOCK):
                         index.upsert(cid, kind, key, w.get("title") or key, w.get("plain", ""),
                                      w["local_path"])
+        # Downloads first: indexing a file reads its text by the download's SHA-256.
+        for a in r["assets"]:
+            store.upsert_asset(
+                a["relative_path"], course_id=cid, source_url=strip_secrets(a.get("source_url")),
+                canvas_file_id=a.get("canvas_file_id"), role=a.get("role"), sha256=a.get("sha256"),
+                etag=a.get("etag"), bytes=a.get("bytes", 0), state=a["state"],
+                last_error=a.get("last_error"), supersedes=a.get("supersedes"),
+                last_downloaded_at=now if a["state"] == "complete" else None)
         for key, w in r.get("files", []):
             write_record(r.get("file_kind", "file"), key, w)
             if index and w.get("title"):
-                index.upsert(cid, "file", key, w["title"], w["extra"].get("full_path", ""),
-                             w.get("local_path") or "")
+                body = w["extra"].get("full_path", "")
+                if w.get("local_path"):
+                    body += "\n" + self._document_text(index, w["local_path"])
+                index.upsert(cid, "file", key, w["title"], body, w.get("local_path") or "")
         if r.get("settings"):
             store.upsert_record(cid, "courseSettings", "course", state="fresh", extra=r["settings"])
         for f in r.get("folders", []):
@@ -1880,13 +1905,6 @@ class SyncEngine(ExtrasMixin, GroupsMixin, UserLevelMixin):
             store.upsert_record(cid, "placeholder", key, state="fresh", **w)
         for topic_id, ents in r.get("entries", {}).items():
             store.replace_entries(cid, topic_id, ents)
-        for a in r["assets"]:
-            store.upsert_asset(
-                a["relative_path"], course_id=cid, source_url=strip_secrets(a.get("source_url")),
-                canvas_file_id=a.get("canvas_file_id"), role=a.get("role"), sha256=a.get("sha256"),
-                etag=a.get("etag"), bytes=a.get("bytes", 0), state=a["state"],
-                last_error=a.get("last_error"), supersedes=a.get("supersedes"),
-                last_downloaded_at=now if a["state"] == "complete" else None)
         skip_orphans = set(r.get("no_orphan") or ())
         for kind, seen_keys in r["seen"].items():
             if kind not in skip_orphans:
