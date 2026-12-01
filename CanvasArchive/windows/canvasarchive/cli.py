@@ -75,7 +75,7 @@ def cmd_studio_probe(args: argparse.Namespace) -> int:
     from .studio_client import StudioClient, StudioError
     with _client() as c, c.plain_http() as http:
         try:
-            video = StudioClient(c.get_json, http).video(args.course, args.launch_url)
+            video = StudioClient(c.get_json, http, c.get_page).video(args.course, args.launch_url)
         except StudioError as e:
             print(f"ERR  {e}")
             return 1

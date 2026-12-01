@@ -72,20 +72,31 @@ STUDIO_EMBED = (f'<iframe class="lti-embed" title="Lecture 1" src="https://studi
 SRT = "1\r\n00:00:01,000 --> 00:00:02,500\r\nHello class\r\n"
 
 
-def studio_handler(calls):
+STUDIO_FORM = ('<form action="https://studio.instructuremedia.com/lti/launch" method="POST">'
+               '<input type="hidden" name="oauth_signature" value="a+b/c=">'
+               f'<input type="hidden" name="custom_arc_media_id" value="{MID}"></form>')
+
+
+def studio_handler(calls, sessionless_refused=False):
     """Canvas + Studio + CDN, answering the way griffith-prod.instructuremedia.com
-    did live (2026-10-28/29)."""
+    did live (2026-10-28/29). `sessionless_refused`: Canvas refuses the one-time
+    launch to a cookie sign-in, as BrkBuilds/Canvas-Downloader measured at its
+    school, and only the tool page a browser opens carries the launch form."""
     def handler(req):
         calls.append(req)
         u = req.url
+        if u.path == "/api/v1/courses/1/external_tools/sessionless_launch" and sessionless_refused:
+            return httpx.Response(401, json={"status": "unauthorized",
+                                             "errors": [{"message": "user not authorized to perform that action"}]})
+        if u.path == "/courses/1/external_tools/retrieve":
+            assert u.params["url"].startswith("https://studio.instructuremedia.com/lti/launch?custom_arc_media_id=")
+            return httpx.Response(200, html=f"<html><body>{STUDIO_FORM}<iframe name='tool_content'></iframe></body></html>")
         if u.path == "/api/v1/courses/1/external_tools/sessionless_launch":
             assert u.params["url"].startswith("https://studio.instructuremedia.com/lti/launch?custom_arc_media_id=")
             return httpx.Response(200, json={"url": f"{BASE}/courses/1/external_tools/sessionless_launch?verifier=v"})
         if u.host == "lms.example.edu" and u.path == "/courses/1/external_tools/sessionless_launch":
             assert "authorization" not in req.headers
-            return httpx.Response(200, text='<form action="https://studio.instructuremedia.com/lti/launch" method="POST">'
-                                            '<input type="hidden" name="oauth_signature" value="a+b/c=">'
-                                            f'<input type="hidden" name="custom_arc_media_id" value="{MID}"></form>')
+            return httpx.Response(200, text=STUDIO_FORM)
         if req.method == "POST" and u.path == "/lti/launch":
             assert req.content == f"oauth_signature=a%2Bb%2Fc%3D&custom_arc_media_id={MID}".encode()
             return httpx.Response(302, headers={"Location": f"https://studio.instructuremedia.com/lti-app/bare-embed/{MID}?lti_params=P1"})
@@ -214,3 +225,13 @@ def test_keep_embed_is_lazy_once():
     out = keep_embed('<iframe src="x"></iframe>', "https://y", "Watch")
     assert out.count('loading="lazy"') == 1
     assert keep_embed(out.split("\n")[0], "https://y", "Watch").count('loading="lazy"') == 1
+
+
+def test_studio_opens_through_the_tool_page_when_the_one_time_launch_is_refused(tmp_path):
+    calls = []
+    pipe, layout = make(tmp_path, studio_handler(calls, sessionless_refused=True))
+    course = layout.course_dir("X", 1)
+    r = pipe.localize(STUDIO_EMBED, 1, course / "pages")
+    videos = sorted((course / "media/video").glob("Lecture 1-*.mp4"))
+    assert len(videos) == 1 and videos[0].read_bytes() == b"VIDEO", r.media_outcomes
+    assert any(c.url.path == "/courses/1/external_tools/retrieve" for c in calls)

@@ -362,6 +362,11 @@ class CanvasClient:
         resp = self._send(self._api_url(path), params=params)
         return resp.json()  # type: ignore[union-attr]
 
+    def get_page(self, path: str, params: Mapping[str, Any] | None = None) -> str:
+        """A signed-in Canvas web page (not the API), e.g. a tool's launch page."""
+        resp = self._send(f"{self.base_url}/{path.lstrip('/')}", params=params)
+        return resp.text  # type: ignore[union-attr]
+
     def paginate(self, path: str, params: Mapping[str, Any] | None = None) -> Iterator[Any]:
         """Yield every item of a list endpoint, following `rel="next"`."""
         merged = {"per_page": self.per_page, **(params or {})}

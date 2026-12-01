@@ -125,10 +125,13 @@ def webvtt(text: str, fmt: str) -> str:
 
 class StudioClient:
     """Opens Studio through Canvas for one embed. `canvas_get_json` is the
-    Canvas API call (step 1); `http` carries no Canvas credential."""
+    Canvas API call (step 1); `canvas_get_page` fetches a signed-in Canvas web
+    page (the backup route); `http` carries no Canvas credential."""
 
-    def __init__(self, canvas_get_json: Callable[..., object], http: httpx.Client) -> None:
+    def __init__(self, canvas_get_json: Callable[..., object], http: httpx.Client,
+                 canvas_get_page: Optional[Callable[[str, dict], str]] = None) -> None:
         self._canvas = canvas_get_json
+        self._canvas_page = canvas_get_page
         self._http = http
 
     def video(self, course_id: int, launch_url: str) -> StudioVideo:
@@ -173,21 +176,14 @@ class StudioClient:
     # -- steps 1-4 ---------------------------------------------------------
     def _open_session(self, course_id: int, launch_url: str) -> tuple[str, str, str, str]:
         try:
-            launch = self._canvas(f"courses/{course_id}/external_tools/sessionless_launch",
-                                  {"url": launch_url})
-        except Exception as e:   # the Canvas client's own typed errors
-            raise StudioError(f"Canvas wouldn't open Canvas Studio for this course ({e}), "
-                              "so the video couldn't be saved.") from e
-        one_time = launch.get("url") if isinstance(launch, dict) else None
-        if not one_time:
-            raise StudioError("Canvas Studio answered in an unexpected way (sessionless launch), "
-                              "so the video couldn't be saved.")
-        page = self._http.get(one_time)
-        form = lti_form(page.text) if page.status_code // 100 == 2 else None
-        if form is None:
-            raise StudioError(f"Canvas Studio answered in an unexpected way (launch form, HTTP "
-                              f"{page.status_code}), so the video couldn't be saved.")
-        action, fields = form
+            action, fields = self._one_time_launch_form(course_id, launch_url)
+        except StudioError as refused:
+            # Some schools refuse the one-time launch to a browser sign-in
+            # (Canvas checks for an access token). The tool page a browser
+            # opens when the student clicks the video carries the same form.
+            if self._canvas_page is None:
+                raise
+            action, fields = self._tool_page_form(course_id, launch_url, refused)
         landed = self._http.post(action, content=form_encode(fields),
                                  headers={"Content-Type": "application/x-www-form-urlencoded"})
         params = parse_qs(landed.url.query.decode()).get("lti_params", [None])[0]
@@ -202,6 +198,36 @@ class StudioClient:
             raise StudioError("Canvas Studio answered in an unexpected way (launch params session), "
                               "so the video couldn't be saved.")
         return origin, params, f'Bearer user_id="{user}", token="{token}"', landed.url.path
+
+    def _one_time_launch_form(self, course_id: int, launch_url: str) -> tuple[str, list[tuple[str, str]]]:
+        try:
+            launch = self._canvas(f"courses/{course_id}/external_tools/sessionless_launch",
+                                  {"url": launch_url})
+        except Exception as e:   # the Canvas client's own typed errors
+            raise StudioError(f"Canvas wouldn't open Canvas Studio for this course ({e}), "
+                              "so the video couldn't be saved.") from e
+        one_time = launch.get("url") if isinstance(launch, dict) else None
+        if not one_time:
+            raise StudioError("Canvas Studio answered in an unexpected way (sessionless launch), "
+                              "so the video couldn't be saved.")
+        page = self._http.get(one_time)
+        form = lti_form(page.text) if page.status_code // 100 == 2 else None
+        if form is None:
+            raise StudioError(f"Canvas Studio answered in an unexpected way (launch form, HTTP "
+                              f"{page.status_code}), so the video couldn't be saved.")
+        return form
+
+    def _tool_page_form(self, course_id: int, launch_url: str,
+                        refused: StudioError) -> tuple[str, list[tuple[str, str]]]:
+        try:
+            html = self._canvas_page(f"courses/{course_id}/external_tools/retrieve",
+                                     {"url": launch_url, "display": "borderless"})
+        except Exception as e:   # the Canvas client's own typed errors
+            raise StudioError(f"{refused} Opening the video's page in Canvas didn't work either ({e}).") from e
+        form = lti_form(html)
+        if form is None:
+            raise StudioError(f"{refused} The video's page in Canvas had no Studio launch on it either.")
+        return form
 
     def _get(self, origin: str, path: str, step: str, params: str, auth: Optional[str],
              query: Optional[dict] = None) -> dict:

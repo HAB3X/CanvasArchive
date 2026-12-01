@@ -140,7 +140,7 @@ class AssetPipeline:
                  max_concurrent_downloads: int = 6,
                  studio: Optional[StudioClient] = None) -> None:
         self.client = client
-        self.studio = studio or StudioClient(client.get_json, client.plain_http())
+        self.studio = studio or StudioClient(client.get_json, client.plain_http(), client.get_page)
         self.layout = layout
         self.video = video_localizer or DisabledVideoLocalizer()
         self.max_concurrent = max(1, max_concurrent_downloads)

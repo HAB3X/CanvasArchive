@@ -188,22 +188,14 @@ public struct CanvasStudioClient: Sendable {
 
     /// Steps 1–4: launch Studio through Canvas and open a Studio API session.
     private func openSession(courseID: Int, launchURL: URL) async throws -> StudioSession {
-        // 1. One-time launch URL from Canvas.
-        let (launchJSON, launchResp) = try await api.data(for: CanvasRequest(
-            path: "courses/\(courseID)/external_tools/sessionless_launch",
-            query: [URLQueryItem(name: "url", value: launchURL.absoluteString)]))
-        guard (200..<300).contains(launchResp.statusCode) else { throw StudioError.launchRefused(launchResp.statusCode) }
-        guard let oneTime = (Self.object(launchJSON)?["url"] as? String).flatMap(URL.init(string:)) else {
-            throw StudioError.unexpectedResponse(step: "sessionless launch")
-        }
-
-        // 2. The signed LTI form.
-        let (formData, formResp) = try await http(URLRequest(url: oneTime))
-        guard (200..<300).contains(formResp.statusCode) else {
-            throw StudioError.studioRefused(step: "launch page", status: formResp.statusCode)
-        }
-        guard let form = Self.ltiForm(in: String(decoding: formData, as: UTF8.self)) else {
-            throw StudioError.unexpectedResponse(step: "launch form")
+        // 1–2. The signed LTI form. Some schools refuse the one-time launch to a
+        // browser sign-in (Canvas wants an access token for it); the tool page
+        // a browser opens when the student clicks the video carries the same form.
+        let form: LTIForm
+        do {
+            form = try await oneTimeLaunchForm(courseID: courseID, launchURL: launchURL)
+        } catch let refused as StudioError {
+            form = try await toolPageForm(courseID: courseID, launchURL: launchURL, after: refused)
         }
 
         // 3. Post it to Studio; the redirect target carries `lti_params`.
@@ -244,6 +236,43 @@ public struct CanvasStudioClient: Sendable {
         } catch ResumableDownload.Failure.http(let status) {
             throw StudioError.downloadFailed("HTTP \(status)")
         }
+    }
+
+    private func oneTimeLaunchForm(courseID: Int, launchURL: URL) async throws -> LTIForm {
+        let launchJSON: Data, launchResp: HTTPURLResponse
+        do {
+            (launchJSON, launchResp) = try await api.data(for: CanvasRequest(
+                path: "courses/\(courseID)/external_tools/sessionless_launch",
+                query: [URLQueryItem(name: "url", value: launchURL.absoluteString)]))
+        } catch CanvasAPIError.http(let status, _, _) {
+            throw StudioError.launchRefused(status)
+        }
+        guard (200..<300).contains(launchResp.statusCode) else { throw StudioError.launchRefused(launchResp.statusCode) }
+        guard let oneTime = (Self.object(launchJSON)?["url"] as? String).flatMap(URL.init(string:)) else {
+            throw StudioError.unexpectedResponse(step: "sessionless launch")
+        }
+        let (formData, formResp) = try await http(URLRequest(url: oneTime))
+        guard (200..<300).contains(formResp.statusCode) else {
+            throw StudioError.studioRefused(step: "launch page", status: formResp.statusCode)
+        }
+        guard let form = Self.ltiForm(in: String(decoding: formData, as: UTF8.self)) else {
+            throw StudioError.unexpectedResponse(step: "launch form")
+        }
+        return form
+    }
+
+    /// The backup route: the Canvas page that hosts the tool, fetched with
+    /// the student's sign-in. A refusal here reports the first refusal too.
+    private func toolPageForm(courseID: Int, launchURL: URL, after refused: StudioError) async throws -> LTIForm {
+        var page = URLComponents(url: api.environment.baseURL, resolvingAgainstBaseURL: false)
+        page?.path = "/courses/\(courseID)/external_tools/retrieve"
+        page?.queryItems = [URLQueryItem(name: "url", value: launchURL.absoluteString),
+                            URLQueryItem(name: "display", value: "borderless")]
+        guard let pageURL = page?.url else { throw refused }
+        let (html, response) = try await api.data(for: CanvasRequest(absoluteURL: pageURL))
+        guard (200..<300).contains(response.statusCode),
+              let form = Self.ltiForm(in: String(decoding: html, as: UTF8.self)) else { throw refused }
+        return form
     }
 
     // MARK: - Helpers

@@ -40,8 +40,23 @@ struct CanvasStudioClientTests {
 
     static let launch = URL(string: "https://studio.example.com/lti/launch?custom_arc_media_id=m-1&custom_arc_display_download=true")!
 
-    fileprivate static func canvas(launchStatus: Int = 200) -> FakeCanvasAPI {
+    static let launchForm = """
+    <form action="https://studio.example.com/lti/launch" method="POST">
+    <input type="hidden" name="oauth_signature" value="a+b/c=">
+    <input type="hidden" name="custom_arc_media_id" value="m-1">
+    </form>
+    """
+
+    /// `toolPage`: what the Canvas page hosting the tool answers (the backup
+    /// route when the one-time launch is refused); nil = 404.
+    fileprivate static func canvas(launchStatus: Int = 200, toolPage: String? = nil) -> FakeCanvasAPI {
         FakeCanvasAPI { req in
+            if let page = req.absoluteURL {
+                #expect(page.path() == "/courses/42/external_tools/retrieve")
+                #expect(URLComponents(url: page, resolvingAgainstBaseURL: false)?.queryItems?
+                    .first(where: { $0.name == "url" })?.value == launch.absoluteString)
+                return toolPage.map { (200, "<html><body>\($0)<iframe name=\"tool_content\"></iframe></body></html>") } ?? (404, "")
+            }
             #expect(req.path == "courses/42/external_tools/sessionless_launch")
             #expect(req.query.first(where: { $0.name == "url" })?.value == launch.absoluteString)
             return (launchStatus, #"{"id":1,"name":"Studio","url":"https://lms.example.edu/courses/42/external_tools/sessionless_launch?verifier=v"}"#)
@@ -57,12 +72,7 @@ struct CanvasStudioClientTests {
             }
             switch (request.httpMethod ?? "GET", url.host ?? "", url.path) {
             case ("GET", "lms.example.edu", _):
-                return reply(200, """
-                <form action="https://studio.example.com/lti/launch" method="POST">
-                <input type="hidden" name="oauth_signature" value="a+b/c=">
-                <input type="hidden" name="custom_arc_media_id" value="m-1">
-                </form>
-                """)
+                return reply(200, launchForm)
             case ("POST", "studio.example.com", "/lti/launch"):
                 return reply(200, "<html></html>",
                              at: URL(string: "https://studio.example.com/lti-app/bare-embed/m-1?lti_params=P1")!)
@@ -116,6 +126,16 @@ struct CanvasStudioClientTests {
         let perspective = try #require(requests.first { $0.url?.path == "/api/media_management/perspectives/p-9" })
         #expect(perspective.value(forHTTPHeaderField: "Authorization") == #"Bearer user_id="7", token="T""#)
         #expect(perspective.value(forHTTPHeaderField: "X-Lti-Params") == "P1")
+    }
+
+    @Test("When Canvas refuses the one-time launch, the tool page a browser opens gets the video")
+    func backupRoute() async throws {
+        let log = RequestLog()
+        let video = try await CanvasStudioClient(api: Self.canvas(launchStatus: 401, toolPage: Self.launchForm),
+                                                 http: Self.studio(log: log, sources: Self.fourSources))
+            .video(courseID: 42, launchURL: Self.launch)
+        #expect(video.title == "Week 1")
+        #expect(!video.sources.isEmpty)
     }
 
     @Test("A refused launch and a source-less video fail with a reason, not silently")
