@@ -144,10 +144,12 @@ $("openSignIn").onclick = async () => {
 };
 $("saveManual").onclick = async () => {
   $("manualMsg").textContent = "Checking with Canvas…";
+  const file = $("cookiesFile").files[0];
   const r = await api("/api/login", {url: $("url").value || state.base_url, token: $("token").value,
-    canvas_session: $("cSession").value, csrf_token: $("cCsrf").value});
+    canvas_session: $("cSession").value, csrf_token: $("cCsrf").value,
+    cookies_txt: file ? await file.text() : ""});
   if (r.error) { $("manualMsg").textContent = r.error; return; }
-  ["token", "cSession", "cCsrf"].forEach(id => $(id).value = "");
+  ["token", "cSession", "cCsrf", "cookiesFile"].forEach(id => $(id).value = "");
   $("manualMsg").textContent = ""; signedIn(); };
 $("backToSignIn").onclick = () => showStep(2);
 $("pickFolder").onclick = async () => {

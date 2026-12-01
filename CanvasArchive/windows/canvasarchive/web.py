@@ -26,7 +26,8 @@ from typing import Any, Callable, Optional, Protocol
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import canvas_url, credentials, schedule
-from .client import CanvasClient, SignedOutError, UnauthorizedError, cookie_secret
+from .client import CanvasClient, SignedOutError, UnauthorizedError, cookie_secret, cookie_secret_from
+from .cookies_txt import cookies_for
 from .config import Services, Settings, build_services, load_settings, open_archive, save_settings
 from .engine import Cancellation
 from .pace import PaceMeter
@@ -163,13 +164,22 @@ class App:
                 '<main class="content"><p><a href="/">← Back</a></p>' + body + "</main></body></html>")
 
     # --------------------------------------------------------------- actions
-    def login(self, url: str, token: str = "", canvas_session: str = "", csrf_token: str = "") -> dict:
-        """Sign in by hand: an access token, or two cookies copied from a browser."""
+    def login(self, url: str, token: str = "", canvas_session: str = "", csrf_token: str = "",
+              cookies_txt: str = "") -> dict:
+        """Sign in by hand: an access token, two cookies copied from a browser,
+        or a browser's cookies.txt export."""
         try:
             base = canvas_url.parse(url)
         except canvas_url.CanvasURLProblem as e:
             return {"error": str(e)}
-        if canvas_session.strip() or csrf_token.strip():
+        if cookies_txt.strip():
+            host = urlsplit(base).hostname or ""
+            found = cookies_for(cookies_txt, host)
+            if "canvas_session" not in found:
+                return {"error": f"That file has no canvas_session cookie for {host}. Sign in to Canvas "
+                                 "in your browser, then export the cookies again."}
+            secret = cookie_secret_from(found)
+        elif canvas_session.strip() or csrf_token.strip():
             if not (canvas_session.strip() and csrf_token.strip()):
                 return {"error": "Copy both cookies: canvas_session and _csrf_token."}
             secret = cookie_secret(canvas_session.strip(), csrf_token.strip())
@@ -674,7 +684,7 @@ class Handler(BaseHTTPRequestHandler):
         a = self.app
         if path == "/api/login":
             return self._send_json(a.login(*(str(data.get(k, "")) for k in
-                                             ("url", "token", "canvas_session", "csrf_token"))))
+                                             ("url", "token", "canvas_session", "csrf_token", "cookies_txt"))))
         if path == "/api/signin":
             return self._send_json(a.start_sign_in(str(data.get("url", ""))))
         if path == "/api/choose-folder":

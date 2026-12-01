@@ -483,6 +483,7 @@ private struct AuthSheet: View {
     @State private var error: String?
     @State private var testState: ConnectionTestState = .idle
     @State private var showCredentialHelp = false
+    @State private var showCookiesFileImporter = false
 
     private var baseURL: URL? { try? CanvasInstanceURL.parse(baseURLString).get() }
 
@@ -602,6 +603,12 @@ private struct AuthSheet: View {
         Section {
             LabeledCookieField(label: "canvas_session", placeholder: "Session ID", text: $canvasSession)
             LabeledCookieField(label: "_csrf_token", placeholder: "CSRF token (optional)", text: $csrfToken)
+            Button("Import cookies.txt…") { showCookiesFileImporter = true }
+                .disabled(baseURL == nil)
+                .fileImporter(isPresented: $showCookiesFileImporter,
+                              allowedContentTypes: [.plainText, .text, .data]) { result in
+                    if case .success(let url) = result { importCookiesFile(url) }
+                }
         } header: {
             Text("Cookies")
         } footer: {
@@ -655,6 +662,28 @@ private struct AuthSheet: View {
             csrfToken = session.csrfToken ?? cookies.removeValue(forKey: "_csrf_token") ?? ""
             extraCookies = cookies.map { CookieField(name: $0.key, value: $0.value) }
         }
+    }
+
+    /// Fill the cookie fields from a browser's cookies.txt export.
+    private func importCookiesFile(_ url: URL) {
+        guard let host = baseURL?.host else { return }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else {
+            error = "That file couldn't be read."
+            return
+        }
+        var cookies = CookiesFile.cookies(in: text, for: host)
+        guard let session = cookies.first(where: { $0.name == "canvas_session" }) else {
+            error = "That file has no canvas_session cookie for \(host). Sign in to Canvas in your browser, then export again."
+            return
+        }
+        cookies.removeAll { $0.name == "canvas_session" }
+        canvasSession = session.value
+        csrfToken = cookies.first { $0.name == "_csrf_token" }?.value ?? ""
+        cookies.removeAll { $0.name == "_csrf_token" }
+        extraCookies = cookies.map { CookieField(name: $0.name, value: $0.value) }
+        error = nil
     }
 
     private func save() {
