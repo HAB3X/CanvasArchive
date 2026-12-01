@@ -5,6 +5,25 @@ Last updated 2026-12-01.
 The Swift package builds clean (Swift 6 language mode, strict concurrency) and
 `swift test` passes: **147 tests in 37 suites**. The Python port passes 305.
 
+## Public repo and big steps (2026-12-01, after v0.3.0)
+
+- **The GitHub repo is public.** Before that, history was rewritten
+  (filter-branch): every author and committer uses the GitHub noreply
+  address, AI credit lines were removed, and `Ref/` (two other projects' code,
+  one GPLv3, committed by mistake in the first commit) was taken out of all
+  history; the local copy stays, ignored by git. Backups:
+  `~/Documents/Canva Copy history backup 2026-12-01*.bundle`. Tags v0.2.0 and
+  v0.3.0 were re-made on the rewritten commits; both releases kept their four
+  downloads. Public repos have no Actions spending limit, so CI runs again.
+- **Big steps done:** listed in `ROADMAP.md` under "Done after v0.3.0, big
+  steps". Mac daily sync: `App/DailySync.swift` (launchd job
+  `app.canvasarchive.daily-sync` runs the app with `--daily-sync`, no
+  window). Windows/Linux: `schedule.py` from Settings, `sync --notify`,
+  `notify.py`. Transcripts: `LectureTranscriber.swift`; its real-speech test
+  runs with `CANVASARCHIVE_SPEECH_TEST=1`.
+- **Not verified on screen:** the menu-bar icon, the badges and the daily
+  sync's real overnight run (built and unit-tested only).
+
 ## Every-system release (2026-12-01)
 
 - **Downloads (four per version, as the owner asked).** `make-dmg.sh

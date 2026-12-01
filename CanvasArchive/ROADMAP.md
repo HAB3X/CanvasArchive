@@ -30,10 +30,34 @@ link cards for skipped videos (#15), sync history (#30). Not verified on
 GitHub's Windows/Linux builds: Actions stopped running (account spending
 limit) after the size-limit commit.
 
-Left: the big steps below (daily sync, notifications, badges, tray icon,
-review screen, presets, pause/resume, adaptive speed, transcripts, Echo360,
-Mac editor-video captions, browser sign-in extension), plus #36 (New Quizzes,
-needs a live probe) and #55 (reorder modules) and #45 (slides/Word to PDF).
+## Done after v0.3.0, big steps (2026-12-01; not yet released)
+
+- Mac captions for videos recorded in the Canvas editor (#14). Also fixed:
+  such a video showed a "can't save" card when Studio downloads were off.
+- Daily sync while the app is closed, both apps (#25): a launchd job on the
+  Mac, Task Scheduler / systemd / cron on Windows/Linux, switched on in
+  Settings; a system notification says what's new or why it stopped (#48).
+- "N new" badges on course cards, both apps (#49): records a sync added or
+  changed since the course was last opened.
+- Live speed and time left while syncing, both apps (#51).
+- Review before a sync on Windows/Linux (#23; the Mac had one): per-course
+  new/updated/gone counts and size, then Start or Cancel.
+- Mac menu-bar icon, optional (#50).
+- Sign in from a browser's cookies.txt export, both apps (#3).
+- Mac transcripts for lectures without captions, optional (#11): Apple's
+  on-device speech model, macOS 26+.
+- Adaptive request speed (#19) was already there: both rate limiters slow
+  down as Canvas's allowance runs low and back off when refused.
+- Today view (#26): the Mac's Upcoming strip (due in 7 days) plus the badges.
+
+Left:
+- Echo360 (#8): 21 embeds in 1029LHS; needs a live probe with the owner signed in.
+- New Quizzes (#36): needs a live probe at Griffith.
+- Windows/Linux tray icon (#50) and transcripts (#11): would add pystray /
+  a bundled speech model; not done.
+- Pause/resume per download (#17), saved setups (#28), browser extension
+  (#2; cookies.txt covers the need), reorder modules (#55), slides/Word to
+  PDF (#45).
 
 ## Phase 1: top picks (done 2026-12-01, for v0.3.0)
 
