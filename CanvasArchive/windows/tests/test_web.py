@@ -371,3 +371,37 @@ def test_the_sync_says_how_much_it_will_download(running):
     app, url, fake = running
     app.start_sync(None, wait=True)
     assert any("to download" in line for line in app.job.snapshot()["log"])
+
+
+def _wait_for(predicate, seconds=20.0):
+    import time
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if predicate():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_a_reviewed_sync_waits_for_start(running):
+    app, url, fake = running
+    app.start_sync(None, review=True)
+    assert _wait_for(lambda: app.job.snapshot()["review"] is not None)
+    review = app.job.snapshot()["review"]
+    assert review["courses"] and review["new"] > 0 and "Start" in app.job.snapshot()["message"]
+    assert app.job.snapshot()["running"]
+    assert app.confirm() == {"ok": True}
+    assert _wait_for(lambda: not app.job.snapshot()["running"])
+    assert app.job.snapshot()["message"].startswith("Finished")
+    assert app.confirm() == {"error": "No sync is waiting to start."}
+
+
+def test_cancelling_the_review_saves_nothing(running):
+    app, url, fake = running
+    app.start_sync(None, review=True)
+    assert _wait_for(lambda: app.job.snapshot()["review"] is not None)
+    app.cancel()
+    assert _wait_for(lambda: not app.job.snapshot()["running"])
+    assert app.job.snapshot()["message"] == "Cancelled before anything was saved."
+    assert app.job.snapshot()["review"] is None
+    assert app.state()["courses"] == [] or all(not c.get("last_synced_at") for c in app.state()["courses"])

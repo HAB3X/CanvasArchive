@@ -46,10 +46,18 @@ function render(job) {
   $("prog").hidden = !busy && !job.message;
   $("prog").max = Math.max(1, job.total); $("prog").value = job.done;
   $("status").textContent = (job.message || "") + (job.left ? " · " + job.left : "");
+  const rv = job.review;
+  $("review").hidden = !rv;
+  if (rv) {
+    const mb = b => b ? (b / 1e6).toFixed(b < 1e7 ? 1 : 0) + " MB" : "—";
+    $("reviewSummary").textContent = `${rv.new} new, ${rv.updated} updated, about ${mb(rv.bytes)} to download.`;
+    $("reviewRows").innerHTML = rv.courses.map(c => `<tr><td>${esc(c.name)}</td><td>${c.new}</td><td>${c.updated}</td>
+      <td>${c.gone}</td><td>${mb(c.bytes)}</td></tr>`).join("");
+  }
   $("log").hidden = !job.log.length; $("log").textContent = job.log.join("\n");
 }
 async function start(ids) {
-  const r = await api("/api/sync", {course_ids: ids});
+  const r = await api("/api/sync", {course_ids: ids, review: true});
   if (r.error) $("status").textContent = r.error;
   poll();
 }
@@ -61,6 +69,8 @@ async function poll() {
   }
 }
 $("syncAll").onclick = () => start(null);
+$("confirmSync").onclick = async () => { await api("/api/confirm", {}); poll(); };
+$("cancelReview").onclick = async () => { await api("/api/cancel", {}); poll(); };
 $("choose").onclick = async () => {
   const box = $("chooser");
   if (!box.hidden) { box.hidden = true; return; }

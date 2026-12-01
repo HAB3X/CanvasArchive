@@ -39,6 +39,17 @@ _STATIC = Path(__file__).resolve().parent / "static"
 _APP_ASSETS = {"style.css": "text/css; charset=utf-8", "app.js": "text/javascript; charset=utf-8"}
 
 
+def review_of(plan) -> dict:
+    """What a sync would do, per course, for the review step."""
+    from . import syncdiff
+    courses = [{"name": p.name, "new": p.count(syncdiff.CREATE),
+                "updated": p.count(syncdiff.UPDATE_REVISION) + p.count(syncdiff.RETRY_FAILED),
+                "gone": p.count(syncdiff.ORPHAN), "bytes": p.download_estimate}
+               for p in plan.plans]
+    return {"courses": courses, "new": sum(c["new"] for c in courses),
+            "updated": sum(c["updated"] for c in courses), "bytes": plan.download_estimate}
+
+
 class JobState:
     def __init__(self) -> None:
         self.lock = threading.Lock()
@@ -49,12 +60,16 @@ class JobState:
         self.log: list[str] = []
         self.cancel: Optional[Cancellation] = None
         self.pace = PaceMeter()
+        # The plan waiting for the student's go-ahead (a review), and the go-ahead.
+        self.review: Optional[dict] = None
+        self.go = threading.Event()
 
     def snapshot(self) -> dict:
         with self.lock:
             return {"running": self.running, "done": self.done, "total": self.total,
                     "message": self.message, "log": self.log[-60:],
-                    "left": self.pace.label() if self.running else ""}
+                    "left": self.pace.label() if self.running and not self.review else "",
+                    "review": self.review}
 
 
 # report(state, message, secret): state is "waiting", "done" or "failed";
@@ -353,7 +368,9 @@ class App:
         save_settings(self.settings)
         return {"ok": True}
 
-    def start_sync(self, course_ids: Optional[list[int]], wait: bool = False) -> dict:
+    def start_sync(self, course_ids: Optional[list[int]], wait: bool = False, review: bool = False) -> dict:
+        """With `review`, the sync stops after planning and shows what it would
+        save until the student presses Start (`confirm`) or Cancel."""
         with self.job.lock:
             if self.job.running:
                 return {"error": "A sync is already running."}
@@ -363,6 +380,10 @@ class App:
             self.job.message = "Starting…"
             self.job.log = []
             self.job.cancel = Cancellation()
+            self.job.review = None
+            self.job.go = threading.Event()
+            if not review:
+                self.job.go.set()
         t = threading.Thread(target=self._sync_thread, args=(course_ids,), daemon=True)
         t.start()
         if wait:
@@ -395,6 +416,10 @@ class App:
             plan = svc.engine.plan(ids)
             size = plan.download_estimate
             self._log(f"about {_megabytes(size)} to download" if size else "nothing new to download")
+            if not self._approved(plan):
+                with self.job.lock:
+                    self.job.message = "Cancelled before anything was saved."
+                return
             with self.job.lock:
                 self.job.total = max(1, plan.total_items)
                 if size:
@@ -427,6 +452,28 @@ class App:
                 svc.close()
             with self.job.lock:
                 self.job.running = False
+
+    def _approved(self, plan) -> bool:
+        """Show the plan and wait for Start, unless no review was asked for."""
+        if self.job.go.is_set():
+            return True
+        with self.job.lock:
+            self.job.review = review_of(plan)
+            self.job.message = "Check what will be saved, then press Start."
+        try:
+            while not self.job.go.wait(0.5):
+                if self.job.cancel and self.job.cancel.is_cancelled:
+                    return False
+            return not (self.job.cancel and self.job.cancel.is_cancelled)
+        finally:
+            with self.job.lock:
+                self.job.review = None
+
+    def confirm(self) -> dict:
+        if not self.job.review:
+            return {"error": "No sync is waiting to start."}
+        self.job.go.set()
+        return {"ok": True}
 
     def cancel(self) -> dict:
         if self.job.cancel:
@@ -644,7 +691,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(a.update_settings(data))
         if path == "/api/sync":
             ids = data.get("course_ids")
-            return self._send_json(a.start_sync([int(i) for i in ids] if ids else None))
+            return self._send_json(a.start_sync([int(i) for i in ids] if ids else None,
+                                                review=bool(data.get("review"))))
+        if path == "/api/confirm":
+            return self._send_json(a.confirm())
         if path == "/api/cancel":
             return self._send_json(a.cancel())
         if path == "/api/export":
