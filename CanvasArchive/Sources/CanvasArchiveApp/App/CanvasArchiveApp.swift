@@ -14,7 +14,6 @@ import CanvasArchiveCore
 import AppKit
 #endif
 
-@main
 struct CanvasArchiveApp: App {
 
     @State private var env = AppEnvironment()

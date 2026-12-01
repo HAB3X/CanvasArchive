@@ -39,7 +39,18 @@ import CryptoKit
 /// `CanvasArchiveApp` can pass it to `installVendorAssets(from:)` without
 /// needing its own copy of the vendor payload.
 public enum CanvasArchiveCoreResources {
-    public static var bundle: Bundle { Bundle.module }
+    /// Inside the .app the bundle sits in Contents/Resources, the one place
+    /// code signing allows it. SwiftPM's `Bundle.module` only looks beside the
+    /// .app and in this Mac's build folder, so a copied app would crash
+    /// (`fatalError`) on any other Mac; it is the fallback for `swift run`
+    /// and tests.
+    public static let bundle: Bundle = {
+        if let url = Bundle.main.url(forResource: "CanvasArchive_CanvasArchiveCore", withExtension: "bundle"),
+           let packaged = Bundle(url: url) {
+            return packaged
+        }
+        return Bundle.module
+    }()
 }
 
 // MARK: - Errors
