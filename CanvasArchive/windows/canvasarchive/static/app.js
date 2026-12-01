@@ -36,9 +36,11 @@ async function refresh() {
     <p class="code">${esc(c.code)}</p>
     <p class="muted small">${c.last_synced_at ? "synced " + esc(c.last_synced_at) : "not synced"}</p>
     <button data-sync="${c.canvas_id}">Sync this course</button>
-    <a class="btn" href="/api/course-zip?dir=${encodeURIComponent(c.directory)}" download>Save as zip</a></div>`).join("")
+    <a class="btn" href="/api/course-zip?dir=${encodeURIComponent(c.directory)}" download>Save as zip</a>
+    <button data-arrange="${c.canvas_id}" data-name="${esc(c.name)}">Arrange modules</button></div>`).join("")
     || '<p class="muted">No courses yet — press “Sync all courses”.</p>';
   document.querySelectorAll("[data-sync]").forEach(b => b.onclick = () => start([+b.dataset.sync]));
+  document.querySelectorAll("[data-arrange]").forEach(b => b.onclick = () => openArranger(+b.dataset.arrange, b.dataset.name));
   document.querySelectorAll("[data-viewed]").forEach(a => a.addEventListener("click", async () => {
     await api("/api/viewed", {course_id: +a.dataset.viewed}); refresh(); }));
   render(s.job);
@@ -98,6 +100,33 @@ $("saveCourses").onclick = async () => {
   $("courseMsg").textContent = "Saved. Your groups show on the archive's home page after the next sync or Rebuild site."; };
 $("cancel").onclick = () => api("/api/cancel", {});
 $("pause").onclick = () => api("/api/pause", {});
+let arranging = null;   // {course, modules: [{key, title, name}]}
+function drawModules() {
+  $("moduleRows").innerHTML = arranging.modules.map((m, i) => `<li>
+    <button data-up="${i}" aria-label="Move ${esc(m.title)} up" ${i ? "" : "disabled"}>↑</button>
+    <button data-down="${i}" aria-label="Move ${esc(m.title)} down" ${i < arranging.modules.length - 1 ? "" : "disabled"}>↓</button>
+    <input data-rename="${i}" value="${esc(m.name)}" placeholder="${esc(m.title)}" aria-label="Name for ${esc(m.title)}"></li>`).join("")
+    || '<li class="muted">No modules saved for this course yet.</li>';
+  const swap = (a, b) => { const l = arranging.modules; [l[a], l[b]] = [l[b], l[a]]; drawModules(); };
+  document.querySelectorAll("[data-up]").forEach(b => b.onclick = () => swap(+b.dataset.up, +b.dataset.up - 1));
+  document.querySelectorAll("[data-down]").forEach(b => b.onclick = () => swap(+b.dataset.down, +b.dataset.down + 1));
+  document.querySelectorAll("[data-rename]").forEach(f => f.oninput = () => { arranging.modules[+f.dataset.rename].name = f.value; });
+}
+async function openArranger(course, name) {
+  const r = await api("/api/modules?course=" + course);
+  arranging = {course, modules: r.modules};
+  $("arrangeTitle").textContent = "Arrange modules: " + name; $("arrangeMsg").textContent = "";
+  $("arranger").hidden = false; drawModules(); $("arranger").scrollIntoView();
+}
+$("saveModules").onclick = async () => {
+  const names = Object.fromEntries(arranging.modules.filter(m => m.name.trim()).map(m => [m.key, m.name]));
+  const r = await api("/api/modules", {course_id: arranging.course, order: arranging.modules.map(m => m.key), names});
+  $("arrangeMsg").textContent = r.error || "Saved. The course page now uses this order."; };
+$("canvasOrder").onclick = async () => {
+  const r = await api("/api/modules", {course_id: arranging.course, order: [], names: {}});
+  $("arrangeMsg").textContent = r.error || "Back to Canvas's order and names.";
+  openArranger(arranging.course, $("arrangeTitle").textContent.replace("Arrange modules: ", "")); };
+$("closeArranger").onclick = () => { $("arranger").hidden = true; };
 const setupAction = async (action, name) => {
   const r = await api("/api/setups", {action, name});
   $("updateMsg").textContent = r.error || (action === "use" ? `Using "${name}".` : "Saved setups updated.");

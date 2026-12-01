@@ -448,7 +448,8 @@ class App:
                 self._make_office_pdfs(svc.layout)
             StaticSiteExporter(svc.store, svc.layout, "Canvas Archive", svc.client.base_url,
                                markdown_copies=svc.settings.markdown_copies,
-                               course_groups=svc.settings.course_groups).export()
+                               course_groups=svc.settings.course_groups,
+                               module_arrangements=svc.settings.module_arrangements).export()
             with self.job.lock:
                 self.job.message = ("Cancelled." if summary.cancelled else
                                     f"Finished — {summary.items_updated} updated, "
@@ -559,6 +560,37 @@ class App:
             save_settings(self.settings)
         return started
 
+    def modules(self, course_id) -> dict:
+        """A course's modules in the student's order, with Canvas's name and theirs."""
+        if not self._archive_exists():
+            return {"modules": []}
+        from .exporter import arrange_modules
+        mine = self.settings.module_arrangements.get(str(course_id)) or {}
+        layout, store, index = open_archive(self.settings)
+        try:
+            mods = store.records(int(course_id), "module", include_orphans=False)
+        finally:
+            index.close()
+            store.close()
+        names = mine.get("names") or {}
+        return {"modules": [{"key": m["key"], "title": m["title"], "name": names.get(m["key"], "")}
+                            for m in arrange_modules(mods, mine.get("order") or [])]}
+
+    def arrange_modules(self, data: dict) -> dict:
+        """Keep the student's module order and names, then rewrite the pages."""
+        try:
+            cid = str(int(data.get("course_id")))
+        except (TypeError, ValueError):
+            return {"error": "No such course."}
+        order = [str(k) for k in data.get("order") or []]
+        names = {str(k): str(v).strip()[:120] for k, v in (data.get("names") or {}).items() if str(v).strip()}
+        if order or names:
+            self.settings.module_arrangements[cid] = {"order": order, "names": names}
+        else:
+            self.settings.module_arrangements.pop(cid, None)
+        save_settings(self.settings)
+        return self.export()
+
     def export(self) -> dict:
         if not self._archive_exists():
             return {"error": "Nothing to export yet — run a sync first."}
@@ -570,7 +602,8 @@ class App:
                 base = ""
             n = len(StaticSiteExporter(store, layout, "Canvas Archive", base,
                                        markdown_copies=self.settings.markdown_copies,
-                                       course_groups=self.settings.course_groups).export())
+                                       course_groups=self.settings.course_groups,
+                                       module_arrangements=self.settings.module_arrangements).export())
             return {"message": f"Wrote {n} pages."}
         finally:
             index.close()
@@ -676,6 +709,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(self.app.job.snapshot())
         if path == "/api/courses":
             return self._send_json(self.app.list_courses())
+        if path == "/api/modules":
+            return self._send_json(self.app.modules(parse_qs(u.query).get("course", ["0"])[0]))
         if path == "/api/course-zip":
             return self._send_course_zip(parse_qs(u.query).get("dir", [""])[0])
         if path == "/api/update":
@@ -772,6 +807,8 @@ class Handler(BaseHTTPRequestHandler):
             ids = data.get("course_ids")
             return self._send_json(a.start_sync([int(i) for i in ids] if ids else None,
                                                 review=bool(data.get("review"))))
+        if path == "/api/modules":
+            return self._send_json(a.arrange_modules(data))
         if path == "/api/setups":
             return self._send_json(a.setups(data))
         if path == "/api/pause":

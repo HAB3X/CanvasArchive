@@ -81,16 +81,27 @@ def _document(title: str, depth: int, body: str, stamp: str) -> str:
     )
 
 
+def arrange_modules(mods: list[dict], order: list) -> list[dict]:
+    """The student's order first; modules Canvas added later follow by position,
+    and ones it removed drop out. The Mac app's ModuleArrangement does the same."""
+    by_key = {m["key"]: m for m in mods}
+    mine = [by_key[k] for k in order if k in by_key]
+    rest = sorted((m for m in mods if m["key"] not in set(order)), key=lambda r: (r.get("position") or 0))
+    return mine + rest
+
+
 class StaticSiteExporter:
     def __init__(self, store: Store, layout: ArchiveLayout, title: str = "Canvas Archive",
                  canvas_base_url: str = "", markdown_copies: bool = False,
-                 now: Optional[datetime] = None, course_groups: Optional[dict] = None) -> None:
+                 now: Optional[datetime] = None, course_groups: Optional[dict] = None,
+                 module_arrangements: Optional[dict] = None) -> None:
         self.store, self.layout = store, layout
         self.now = now   # fixed in tests; otherwise the time of the export
         # {canvas course id: group name} the student chose; others group by term
         self.course_groups = {int(k): v for k, v in (course_groups or {}).items() if str(v).strip()}
         self.title, self.base_url = title, canvas_base_url
         self.markdown_copies = markdown_copies
+        self.module_arrangements = {str(k): v for k, v in (module_arrangements or {}).items()}
 
     # ------------------------------------------------------------------ entry
     def export(self) -> list[Path]:
@@ -447,7 +458,9 @@ class StaticSiteExporter:
         items_all = self.store.records(cid, "moduleItem", include_orphans=False)
         now = datetime.now(timezone.utc)
         blocks = []
-        for m in sorted(mods, key=lambda r: (r.get("position") or 0)):
+        mine = self.module_arrangements.get(str(cid)) or {}
+        names = mine.get("names") or {}
+        for m in arrange_modules(mods, mine.get("order") or []):
             e = m["extra"]
             state = e.get("state")
             badge = {"completed": '<span class="chip done">Completed</span>',
@@ -464,7 +477,7 @@ class StaticSiteExporter:
                 or '<li class="muted">No items.</li>'
             blocks.append(
                 f'<details class="module" open>\n  <summary>\n'
-                f'    <span class="module-name">{esc(m["title"])}</span>\n    {badge}{lock}{draft}\n'
+                f'    <span class="module-name">{esc(names.get(m["key"]) or m["title"])}</span>\n    {badge}{lock}{draft}\n'
                 f'  </summary>\n  <ul class="module-items">\n{li}\n  </ul>\n</details>')
         return "\n".join(blocks)
 

@@ -142,7 +142,8 @@ def _sync(args: argparse.Namespace, report) -> int:
                     print("warning: PDF copies need LibreOffice, which isn't installed", file=sys.stderr)
             StaticSiteExporter(svc.store, svc.layout, "Canvas Archive", svc.client.base_url,
                                markdown_copies=svc.settings.markdown_copies,
-                               course_groups=svc.settings.course_groups).export()
+                               course_groups=svc.settings.course_groups,
+                               module_arrangements=svc.settings.module_arrangements).export()
         except SyncInProgress as e:
             return report(3, redact(str(e)))
         except InsufficientSpace as e:

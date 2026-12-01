@@ -436,3 +436,29 @@ def test_saved_setups_switch_courses_and_settings(tmp_path, monkeypatch):
     assert app.setups({"action": "save", "name": "light"})["setups"] == ["Everything", "light"]   # replaces, any case
     assert "error" in app.setups({"action": "use", "name": "Nope"})
     assert app.setups({"action": "delete", "name": "Everything"})["setups"] == ["light"]
+
+
+def test_your_own_module_names_shape_the_course_page(running, monkeypatch):
+    app, url, fake = running
+    monkeypatch.setattr("canvasarchive.web.save_settings", lambda s: None)
+    app.start_sync(None, wait=True)
+    course = app.state()["courses"][0]
+    mod = app.modules(course["canvas_id"])["modules"][0]
+    r = app.arrange_modules({"course_id": course["canvas_id"], "order": [mod["key"]],
+                             "names": {mod["key"]: "Start here"}})
+    assert "Wrote" in r["message"]
+    assert app.modules(course["canvas_id"])["modules"][0]["name"] == "Start here"
+    from pathlib import Path
+    pages = list(Path(app.settings.archive_dir).expanduser().glob("courses/*/course.html"))
+    assert any("Start here" in p.read_text(encoding="utf-8") for p in pages)
+    app.arrange_modules({"course_id": course["canvas_id"], "order": [], "names": {}})
+    assert str(course["canvas_id"]) not in app.settings.module_arrangements
+    assert "error" in app.arrange_modules({"course_id": "x"})
+
+
+def test_your_module_order_comes_first_then_new_modules_by_position():
+    from canvasarchive.exporter import arrange_modules
+    mods = [{"key": "10", "position": 1}, {"key": "20", "position": 2},
+            {"key": "30", "position": 3}, {"key": "40", "position": 0}]
+    assert [m["key"] for m in arrange_modules(mods, ["30", "10", "99"])] == ["30", "10", "40", "20"]
+    assert [m["key"] for m in arrange_modules(mods, [])] == ["40", "10", "20", "30"]

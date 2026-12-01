@@ -49,6 +49,9 @@ class Settings:
     course_groups: dict = field(default_factory=dict)   # {course id: group name} the student chose
     ytdlp_path: str = ""
     excluded_courses: list = field(default_factory=list)   # Canvas course ids left out of "sync all"
+    # {course id: {"order": [module keys], "names": {module key: name}}}: the
+    # student's own module order and names; a sync never changes them.
+    module_arrangements: dict = field(default_factory=dict)
     sync_setups: dict = field(default_factory=dict)     # {name: SETUP_FIELDS values}, see web.App.setups
     paused_courses: list = field(default_factory=list)  # course ids a Pause stopped, for Resume
     course_viewed: dict = field(default_factory=dict)  # {course id: ISO time the student last opened it}

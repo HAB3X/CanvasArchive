@@ -112,6 +112,12 @@
   <button id="forget">Sign out</button>
   <button id="quit" hidden>Quit CanvasArchive</button>
  </div>
+ <section id="arranger" hidden><h2 id="arrangeTitle">Arrange modules</h2>
+  <p class="muted small">Put modules in your own order and give them your own names. Syncing never changes this;
+   modules Canvas adds later go at the end.</p>
+  <ul class="rows" id="moduleRows"></ul>
+  <p><button class="primary" id="saveModules">Save</button> <button id="canvasOrder">Use Canvas's order and names</button>
+   <button id="closeArranger">Close</button> <span id="arrangeMsg" class="muted"></span></p></section>
  <section id="chooser" hidden><h2>Courses included in "Sync all"</h2>
   <p class="muted small">Untick anything you don't want archived (old units, tools courses…). Give courses a group
    name to file them under it instead of their term.</p>

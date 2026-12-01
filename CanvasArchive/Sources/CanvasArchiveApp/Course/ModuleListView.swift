@@ -34,8 +34,17 @@ struct ModuleListView: View {
 
     private var completedIDs: Set<String> { ModuleProgressStore.decode(progressJSON) }
 
+    /// Bumped when the student re-arranges, so the list re-reads the arrangement.
+    @State private var arrangementVersion = 0
+    @State private var arranging = false
+
+    private var arrangement: ModuleArrangement {
+        _ = arrangementVersion
+        return ModuleArrangement.load(courseCanvasID: courseCanvasID)
+    }
+
     private var modules: [Module] {
-        allModules.filter { $0.course?.canvasID == courseCanvasID }
+        arrangement.arranged(allModules.filter { $0.course?.canvasID == courseCanvasID })
     }
     private var course: Course? {
         allCourses.first { $0.canvasID == courseCanvasID }
@@ -53,13 +62,12 @@ struct ModuleListView: View {
     /// "Continue" jump-back needs the identical flat list to hand the pager).
     static func flatItems(from modules: [Module]) -> [ModuleItem] {
         modules
-            .sorted { $0.position < $1.position }
             .flatMap { $0.items.sorted { $0.position < $1.position } }
             .filter { $0.kind != .subHeader }
     }
 
     static func flatItems(for course: Course) -> [ModuleItem] {
-        flatItems(from: course.modules)
+        flatItems(from: ModuleArrangement.load(courseCanvasID: course.canvasID).arranged(course.modules))
     }
 
     var body: some View {
@@ -79,11 +87,22 @@ struct ModuleListView: View {
                                           isDone: completed.contains(ModuleProgressStore.identifier(for: item)))
                         }
                     } header: {
-                        ModuleHeader(module: module, courseCanvasID: courseCanvasID, completedIDs: completed)
+                        ModuleHeader(module: module, name: arrangement.name(of: module),
+                                     courseCanvasID: courseCanvasID, completedIDs: completed)
                     }
                 }
             }
             .navigationTitle("Modules")
+            .toolbar {
+                Button { arranging = true } label: { Label("Arrange Modules", systemImage: "arrow.up.arrow.down") }
+                    .help("Put modules in your own order and rename them. Syncing never changes this.")
+            }
+            .sheet(isPresented: $arranging) {
+                ArrangeModulesSheet(courseCanvasID: courseCanvasID,
+                                    modules: allModules.filter { $0.course?.canvasID == courseCanvasID }) {
+                    arrangementVersion += 1
+                }
+            }
         }
     }
 }
@@ -92,6 +111,7 @@ struct ModuleListView: View {
 
 private struct ModuleHeader: View {
     let module: Module
+    let name: String
     let courseCanvasID: Int
     let completedIDs: Set<String>
 
@@ -102,7 +122,7 @@ private struct ModuleHeader: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.xs) {
             HStack(spacing: Spacing.s) {
-                Text(module.name).font(.sectionHeader)
+                Text(name).font(.sectionHeader)
                 if !module.publishedState {
                     Badge(text: "Unpublished", tint: Palette.neutral)
                 }
