@@ -126,9 +126,9 @@ class StaticSiteExporter:
             return []
         names = {c["canvas_id"]: c["name"] for c in self.store.courses()}
         docs, used = [], 0
-        # as_uri() percent-encodes the path: a raw Windows path or a "#"/"?" in
-        # a folder name is not a valid SQLite URI.
-        con = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)
+        # A plain path, like the search index itself uses. A "file:" URI breaks on
+        # Windows (backslashes, the \\?\ long-path prefix) and on "#" in a name.
+        con = sqlite3.connect(str(db_path))
         try:
             rows = con.execute("SELECT title, body, course_id, kind, path FROM docs").fetchall()
         except sqlite3.DatabaseError:
