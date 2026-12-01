@@ -21,6 +21,9 @@ struct DashboardView: View {
     @AppStorage("dashboard.sort") private var sortRaw = SortMode.name.rawValue
     @AppStorage(GradeCountryPreference.key) private var gradeCountryRaw = GradeCountry.australia.rawValue
     @State private var termFilter: String?
+    @State private var groupFilter: String?
+    @State private var groupingCourse: Course?
+    @State private var groupName = ""
 
     private enum SortMode: String, CaseIterable {
         case name, gradeHighToLow, gradeLowToHigh, term
@@ -53,6 +56,14 @@ struct DashboardView: View {
             globalSyncBar
             upcomingStrip
             dashboardBody
+        }
+        .alert("Group for \(groupingCourse?.name ?? "course")",
+               isPresented: Binding(get: { groupingCourse != nil }, set: { if !$0 { groupingCourse = nil } })) {
+            TextField("Group name, e.g. Finance", text: $groupName)
+            Button("Save") { if let course = groupingCourse { setGroup(course, groupName) } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("File this course under a name of your own. Filter by it in View Options.")
         }
     }
 
@@ -239,6 +250,7 @@ struct DashboardView: View {
                                       isSelected: selectedCourseIDs.contains(course.persistentModelID),
                                       onToggleSelect: { toggleSelection(course) },
                                       gradeCountry: gradeCountry)
+                        .contextMenu { groupMenu(course) }
                     }
                     if !isSelecting { addMoreCoursesCard }
                 }
@@ -258,10 +270,27 @@ struct DashboardView: View {
                                   isSelected: selectedCourseIDs.contains(course.persistentModelID),
                                   onToggleSelect: { toggleSelection(course) },
                                   gradeCountry: gradeCountry)
+                    .contextMenu { groupMenu(course) }
                 }
                 if !isSelecting { addMoreCoursesRow }
             }
         }
+    }
+
+    // MARK: Course groups
+
+    @ViewBuilder private func groupMenu(_ course: Course) -> some View {
+        Button("Set Group…") { groupName = course.customGroup ?? ""; groupingCourse = course }
+        if course.customGroup != nil {
+            Button("Remove from Group \"\(course.customGroup ?? "")\"") { setGroup(course, "") }
+        }
+    }
+
+    private func setGroup(_ course: Course, _ name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        course.customGroup = trimmed.isEmpty ? nil : String(trimmed.prefix(60))
+        try? course.modelContext?.save()
+        if groupFilter != nil, !groups.contains(groupFilter ?? "") { groupFilter = nil }
     }
 
     // MARK: Bulk selection
@@ -334,6 +363,15 @@ struct DashboardView: View {
                     }
                 }
 
+                if !groups.isEmpty {
+                    Divider()
+                    Picker("Group", selection: $groupFilter) {
+                        Text("All Groups").tag(String?.none)
+                        ForEach(groups, id: \.self) { group in
+                            Text(group).tag(String?.some(group))
+                        }
+                    }
+                }
                 if !terms.isEmpty {
                     Divider()
                     Picker("Term", selection: $termFilter) {
@@ -355,8 +393,14 @@ struct DashboardView: View {
         Set(courses.compactMap(\.term)).sorted()
     }
 
+    /// The student's own course groups, A-Z.
+    private var groups: [String] {
+        Set(courses.compactMap(\.customGroup)).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
+
     private var filteredCourses: [Course] {
-        let base = termFilter.map { term in courses.filter { $0.term == term } } ?? courses
+        let byTerm = termFilter.map { term in courses.filter { $0.term == term } } ?? courses
+        let base = groupFilter.map { group in byTerm.filter { $0.customGroup == group } } ?? byTerm
         switch sortMode {
         case .name:
             // Favorites first, then alphabetical.

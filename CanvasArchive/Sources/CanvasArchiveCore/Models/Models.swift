@@ -77,6 +77,8 @@ public final class Course {
     public var startAt: Date?
     public var endAt: Date?
     public var isFavorite: Bool
+    /// A group the student filed this course under ("Finance"), instead of its term.
+    public var customGroup: String?
     public var selectedForSync: Bool
     public var syncMetaData: Data
 
