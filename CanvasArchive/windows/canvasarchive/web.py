@@ -493,6 +493,33 @@ class App:
             self.job.cancel.cancel()
         return {"ok": True}
 
+    # Saved sync setups: the courses left out of "Sync all" plus the video and
+    # file settings, under a name to switch between. The Mac app has the same.
+    SETUP_FIELDS = ("excluded_courses", "download_youtube", "studio", "images", "max_video_height",
+                    "lecture_audio", "max_file_mb", "markdown_copies")
+
+    def setups(self, data: dict) -> dict:
+        action, name = data.get("action"), str(data.get("name") or "").strip()[:60]
+        saved = self.settings.sync_setups
+        if action == "save":
+            if not name:
+                return {"error": "Give the setup a name."}
+            for old in [k for k in saved if k.lower() == name.lower()]:
+                del saved[old]
+            saved[name] = {k: getattr(self.settings, k) for k in self.SETUP_FIELDS}
+        elif action == "use":
+            if name not in saved:
+                return {"error": "No setup has that name."}
+            for k, v in saved[name].items():
+                if k in self.SETUP_FIELDS:
+                    setattr(self.settings, k, v)
+        elif action == "delete":
+            saved.pop(name, None)
+        else:
+            return {"error": "Unknown action."}
+        save_settings(self.settings)
+        return {"ok": True, "setups": sorted(saved, key=str.lower)}
+
     def pause(self) -> dict:
         """Stop after the current request and remember the courses, for Resume.
         Nothing saved is lost: a sync only redoes what's new, and a half-saved
@@ -730,6 +757,8 @@ class Handler(BaseHTTPRequestHandler):
             ids = data.get("course_ids")
             return self._send_json(a.start_sync([int(i) for i in ids] if ids else None,
                                                 review=bool(data.get("review"))))
+        if path == "/api/setups":
+            return self._send_json(a.setups(data))
         if path == "/api/pause":
             return self._send_json(a.pause())
         if path == "/api/resume":

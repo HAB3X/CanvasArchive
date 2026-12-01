@@ -78,6 +78,7 @@ private struct SettingsForm: View {
             archiveSection
             syncSection
             mediaSection
+            SyncSetupsSection(archive: archive)
         }
         .formStyle(.grouped)
         .sheet(isPresented: $showAuthSheet) {

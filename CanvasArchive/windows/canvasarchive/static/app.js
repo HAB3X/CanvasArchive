@@ -22,6 +22,9 @@ async function refresh() {
   $("sStudio").checked = s.settings.studio === "downloadWhenPermitted";
   $("sAudio").checked = s.settings.lecture_audio;
   $("sMarkdown").checked = s.settings.markdown_copies;
+  const names = Object.keys(s.settings.sync_setups || {}).sort((a, b) => a.localeCompare(b));
+  $("setupList").innerHTML = names.map(n => `<option>${esc(n)}</option>`).join("") || "<option value=''>None saved yet</option>";
+  $("useSetup").disabled = $("deleteSetup").disabled = !names.length;
   $("sDaily").checked = !!s.settings.daily_sync_at;
   if (s.settings.daily_sync_at) $("sDailyAt").value = s.settings.daily_sync_at;
   if (document.activeElement !== $("sMaxMB")) $("sMaxMB").value = s.settings.max_file_mb;
@@ -94,6 +97,13 @@ $("saveCourses").onclick = async () => {
   $("courseMsg").textContent = "Saved. Your groups show on the archive's home page after the next sync or Rebuild site."; };
 $("cancel").onclick = () => api("/api/cancel", {});
 $("pause").onclick = () => api("/api/pause", {});
+const setupAction = async (action, name) => {
+  const r = await api("/api/setups", {action, name});
+  $("updateMsg").textContent = r.error || (action === "use" ? `Using "${name}".` : "Saved setups updated.");
+  refresh(); };
+$("useSetup").onclick = () => setupAction("use", $("setupList").value);
+$("deleteSetup").onclick = () => setupAction("delete", $("setupList").value);
+$("saveSetup").onclick = () => { const n = prompt("Name this setup (e.g. This term, no videos)"); if (n) setupAction("save", n); };
 $("resume").onclick = async () => {
   const r = await api("/api/resume", {});
   if (r.error) $("status").textContent = r.error; else poll(); };

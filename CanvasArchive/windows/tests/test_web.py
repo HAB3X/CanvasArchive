@@ -422,3 +422,17 @@ def test_pause_remembers_the_courses_and_resume_finishes_them(running, monkeypat
     assert _wait_for(lambda: not app.job.snapshot()["running"])
     assert app.job.snapshot()["message"].startswith("Finished")
     assert app.resume() == {"error": "Nothing is paused."}
+
+
+def test_saved_setups_switch_courses_and_settings(tmp_path, monkeypatch):
+    monkeypatch.setattr("canvasarchive.web.save_settings", lambda s: None)
+    app = App.__new__(App)
+    app.settings = Settings(archive_dir=str(tmp_path), excluded_courses=[5], download_youtube=True)
+    assert app.setups({"action": "save", "name": "Everything"})["setups"] == ["Everything"]
+    app.settings.excluded_courses, app.settings.download_youtube = [5, 6, 7], False
+    assert app.setups({"action": "save", "name": "Light"})["setups"] == ["Everything", "Light"]
+    assert app.setups({"action": "use", "name": "Everything"}) == {"ok": True, "setups": ["Everything", "Light"]}
+    assert app.settings.excluded_courses == [5] and app.settings.download_youtube is True
+    assert app.setups({"action": "save", "name": "light"})["setups"] == ["Everything", "light"]   # replaces, any case
+    assert "error" in app.setups({"action": "use", "name": "Nope"})
+    assert app.setups({"action": "delete", "name": "Everything"})["setups"] == ["light"]

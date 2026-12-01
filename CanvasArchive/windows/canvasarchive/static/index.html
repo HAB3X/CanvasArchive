@@ -139,6 +139,10 @@
  <label class="row">Skip files larger than <input id="sMaxMB" type="text" size="6"> MB (0 = no limit)</label>
  <label class="row"><input type="checkbox" id="sDaily"> Sync every day at <input id="sDailyAt" type="time" value="07:30">
   (also while the app is closed; a notification says what's new)</label>
+ <h3>Saved setups</h3>
+ <p class="small muted">A setup is the courses included in "Sync all" plus the settings above, kept under a name.</p>
+ <p><select id="setupList" aria-label="Saved setups"></select> <button id="useSetup">Use</button>
+  <button id="deleteSetup">Delete</button> <button id="saveSetup">Save current as…</button></p>
  <p><button id="saveSettings">Save settings</button> <button id="checkUpdate">Check for updates</button>
   <span id="updateMsg" class="muted small"></span></p>
 </section></main>

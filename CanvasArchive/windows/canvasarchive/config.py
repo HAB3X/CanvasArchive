@@ -48,6 +48,7 @@ class Settings:
     course_groups: dict = field(default_factory=dict)   # {course id: group name} the student chose
     ytdlp_path: str = ""
     excluded_courses: list = field(default_factory=list)   # Canvas course ids left out of "sync all"
+    sync_setups: dict = field(default_factory=dict)     # {name: SETUP_FIELDS values}, see web.App.setups
     paused_courses: list = field(default_factory=list)  # course ids a Pause stopped, for Resume
     course_viewed: dict = field(default_factory=dict)  # {course id: ISO time the student last opened it}
     daily_sync_at: str = ""    # "HH:MM" when the system syncs every day (schedule.py); "" for never
