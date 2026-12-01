@@ -242,7 +242,8 @@ class StaticSiteExporter:
 
     # ------------------------------------------------------------------ root pages
     def _root_pages(self, stamp: str) -> list[Path]:
-        out: list[Path] = [self._write(self.layout.root / "whats-new.html", self._report_page(stamp))]
+        out: list[Path] = [self._write(self.layout.root / "whats-new.html", self._report_page(stamp)),
+                           self._write(self.layout.root / "not-saved.csv", self._not_saved())]
         convs = self.store.records(0, "conversation", include_orphans=False)
         convs.sort(key=lambda r: r.get("posted_at") or "", reverse=True)
         if convs:
@@ -579,6 +580,19 @@ class StaticSiteExporter:
                     text = markdown.from_html(html.read_text(encoding="utf-8", errors="replace"), r["title"] or "")
                     out.append(self._write(course_root / "markdown" / rel, text))
         return out
+
+    def _not_saved(self) -> str:
+        """What the last sync couldn't save, and why, as a spreadsheet (same
+        columns as the Mac app's)."""
+        import csv
+        import io
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        w.writerow(["Outcome", "Kind", "Canvas id", "Reason"])
+        runs = self.store.runs(1)
+        for f in (runs[0]["failures"] if runs else []):
+            w.writerow(["Failed", f.get("kind", ""), f.get("key", ""), f.get("message", "")])
+        return "\ufeff" + buf.getvalue()
 
     def _manifest(self) -> str:
         """Every saved file with its size and SHA-256, to check the archive later

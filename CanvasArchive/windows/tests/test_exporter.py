@@ -171,3 +171,17 @@ def test_pages_saved_as_markdown_when_asked(tmp_path):
     StaticSiteExporter(store, layout, markdown_copies=True).export()
     md = next((course / "markdown").rglob("week-1*.md")).read_text(encoding="utf-8")
     assert md.startswith("# Week 1") and "Reading list for week one." in md
+
+
+
+def test_what_the_last_sync_could_not_save_as_a_spreadsheet(tmp_path):
+    import csv
+    fake, engine, layout, store, index = build(tmp_path)
+    engine.run(course_ids=[7])
+    store.add_run(started_at="2026-12-01T00:00:00Z", finished_at="2026-12-01T00:01:00Z", courses=[7],
+                  items_discovered=0, items_updated=0, bytes=0, requests=1, cancelled=False,
+                  failures=[{"kind": "file", "key": "70", "phase": "downloadingAssets", "message": "HTTP 500, try later"}],
+                  changes=[])
+    StaticSiteExporter(store, layout).export()
+    rows = list(csv.DictReader((layout.root / "not-saved.csv").open(encoding="utf-8-sig", newline="")))
+    assert rows == [{"Outcome": "Failed", "Kind": "file", "Canvas id": "70", "Reason": "HTTP 500, try later"}]
