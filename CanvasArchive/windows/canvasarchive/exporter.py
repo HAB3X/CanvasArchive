@@ -126,7 +126,9 @@ class StaticSiteExporter:
             return []
         names = {c["canvas_id"]: c["name"] for c in self.store.courses()}
         docs, used = [], 0
-        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        # as_uri() percent-encodes the path: a raw Windows path or a "#"/"?" in
+        # a folder name is not a valid SQLite URI.
+        con = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)
         try:
             rows = con.execute("SELECT title, body, course_id, kind, path FROM docs").fetchall()
         except sqlite3.DatabaseError:

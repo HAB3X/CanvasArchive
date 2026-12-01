@@ -57,3 +57,12 @@ console.log(s.search(docs, "curves")[0].snippet);
     assert json.loads(out[0]) == [["Demand", 10], ["Week 1 reading", 1]]       # title hit outranks body
     assert json.loads(out[1]) == ["Week 1 reading"]                             # all terms must match
     assert json.loads(out[2]) == [] and "curves" in out[3]
+
+
+def test_offline_search_works_in_a_folder_whose_name_has_url_characters(tmp_path):
+    """The search index was opened as `file:<path>?mode=ro`: a Windows path or a
+    folder named like "Uni #1" broke that address and the whole export failed."""
+    fake, engine, layout, store, index = build(tmp_path / "Uni #1 ?50%")
+    engine.run(course_ids=[7])
+    StaticSiteExporter(store, layout).export()
+    assert "Midterm quiz" in (layout.shared_assets_dir / "search-data.js").read_text(encoding="utf-8")
