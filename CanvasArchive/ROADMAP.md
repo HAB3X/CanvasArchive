@@ -33,6 +33,17 @@ before the next starts. Numbers refer to the 56-item feature list.
 
 ## Phase 2: lectures and media
 
+Done so far (2026-12-01): audio-only lecture copies (#10, both apps); videos
+recorded in the Canvas editor are now saved by the Windows/Linux app with
+their captions (#14; it showed a link card before).
+
+Next: **Mac captions for editor videos** (#14). The Mac app saves these
+videos through the file pipeline, so when the page is written the file id is
+already a local path; pass the attachment id through (the `isLocalVideo`
+branch in `AssetPipeline.localize`) and fetch
+`GET /api/v1/media_attachments/:id/media_tracks?include[]=content` there,
+writing `<video stem>.<locale>.vtt` and `<track>`s via `Captions.videoElement`.
+
 - On-device transcripts for lectures without captions, searchable (#11).
 - Captions and best copy for videos recorded in the Canvas editor (#14).
 - Audio-only copies of lectures (#10).
