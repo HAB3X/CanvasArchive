@@ -196,8 +196,9 @@ public struct YTDLPVideoLocalizer: VideoLocalizing {
         holder.process.standardOutput = holder.pipe
         holder.process.standardError = holder.pipe
 
-        holder.pipe.fileHandleForReading.readabilityHandler = { fh in
-            let chunk = fh.availableData
+        // Splits what the helper printed into lines: progress goes to
+        // `onProgress`, the rest is kept (the last few) to explain a failure.
+        @Sendable func take(_ chunk: Data) {
             guard !chunk.isEmpty else { return }
             holder.lock.lock()
             holder.buffer.append(chunk)
@@ -213,12 +214,19 @@ public struct YTDLPVideoLocalizer: VideoLocalizing {
             }
             holder.lock.unlock()
         }
+        holder.pipe.fileHandleForReading.readabilityHandler = { fh in take(fh.availableData) }
 
         let status = try await withThrowingTaskGroup(of: Int32.self) { group in
             group.addTask {
                 try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Int32, Error>) in
                     holder.process.terminationHandler = { proc in
                         holder.pipe.fileHandleForReading.readabilityHandler = nil
+                        // The helper can exit before its last lines were read
+                        // (often the error that says why it failed): read the
+                        // rest now. Our copy of the write end is closed first
+                        // so the read ends at EOF.
+                        try? holder.pipe.fileHandleForWriting.close()
+                        take(holder.pipe.fileHandleForReading.readDataToEndOfFile())
                         cont.resume(returning: proc.terminationStatus)
                     }
                     do { try holder.process.run() }
