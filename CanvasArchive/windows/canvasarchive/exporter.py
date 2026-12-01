@@ -100,6 +100,9 @@ class StaticSiteExporter:
         written.append(self._write(self.layout.index_html, self._index(courses, stamp)))
         cal = ics.calendar_for_store(self.store, datetime.now(timezone.utc))
         written.append(self._write(self.layout.root / "calendar.ics", cal))
+        deadlines = ics.calendar_for_items(ics.due_items_from_store(self.store), False,
+                                           datetime.now(timezone.utc))
+        written.append(self._write(self.layout.root / "deadlines.ics", deadlines))
         written += self._root_pages(stamp)
         written += self._search_site(stamp)
         for c in courses:
@@ -284,6 +287,7 @@ class StaticSiteExporter:
         extras.append('<a href="search.html">Search</a>')
         extras.append('<a href="whats-new.html">Sync report</a>')
         extras.append('<a href="calendar.ics">Calendar (.ics)</a>')
+        extras.append('<a href="deadlines.ics">Deadlines only (.ics)</a>')
         body = (f'<main class="content home">\n  <header class="page-head">\n'
                 f'    <h1>{esc(self.title)}</h1>\n    <p class="muted">{esc(self.base_url)}</p>\n'
                 f'    <p>{" · ".join(extras)}</p>\n'
@@ -355,6 +359,7 @@ class StaticSiteExporter:
         page("quizzes", "Quizzes", self._list(rows, depth, "No quizzes."), "quizzes.html")
 
         page("grades", "Grades", self._grades(cid), "grades.html")
+        out.append(self._write(course_dir / "grades.csv", self._grades_csv(cid)))
 
         evs = self.store.records(cid, "event", include_orphans=False)
         evs.sort(key=lambda r: r.get("posted_at") or "")
@@ -511,6 +516,29 @@ class StaticSiteExporter:
         return "\n".join(out)
 
     # ------------------------------------------------------------------ grades
+    def _grades_csv(self, cid: int) -> str:
+        """Every assignment's mark, as a spreadsheet (UTF-8 with a BOM, so Excel
+        reads the accents right)."""
+        import csv
+        import io
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        w.writerow(["Assignment", "Group", "Score", "Out of", "Percent", "Status",
+                    "Class mean", "Class low", "Class high", "Due"])
+        for name, _, rows in grades.course_groups(self.store, cid):
+            for a in rows:
+                e = a["extra"]
+                sub, st = e.get("submission") or {}, e.get("score_statistics") or {}
+                score, pts = sub.get("score"), e.get("points")
+                pct = f"{100 * score / pts:.1f}" if score is not None and pts else ""
+                status = ("excused" if sub.get("excused") else "missing" if sub.get("missing")
+                          else "late" if sub.get("late") else "")
+                w.writerow([a["title"], name, _trim(score) if score is not None else "",
+                            _trim(pts) if pts is not None else "", pct, status,
+                            *(_trim(round(st[k], 1)) if k in st else "" for k in ("mean", "min", "max")),
+                            e.get("due_at") or ""])
+        return "\ufeff" + buf.getvalue()
+
     def _grades(self, cid: int) -> str:
         official = self.store.record(cid, "courseGrade", "enrollment")
         outcomes = self.store.records(cid, "outcome", include_orphans=False)
@@ -538,6 +566,8 @@ class StaticSiteExporter:
             if bits:
                 out.append('<p><strong>Canvas reports:</strong> ' + " · ".join(bits) + "</p>")
         out.append(head)
+        if groups:
+            out.append('<p><a href="grades.csv">Download as a spreadsheet (.csv)</a></p>')
         for name, group, rows in groups:
             p = group.percent
             weight = f" · {_trim(group.weight_percent)}% of grade" if group.weight_percent else ""
@@ -550,8 +580,11 @@ class StaticSiteExporter:
                 mark = (f"{_trim(score)} / {_trim(pts)}" if score is not None and pts is not None
                         else "not graded" if pts is not None else "")
                 state = " · missing" if sub.get("missing") else " · late" if sub.get("late") else ""
+                st = a["extra"].get("score_statistics") or {}
+                stats = " · ".join(f"{label} {_trim(round(st[k], 1))}" for k, label in
+                                   (("mean", "class mean"), ("min", "low"), ("max", "high")) if k in st)
                 lis.append(f'<li>{esc(a["title"])}<span class="row-sub muted">{esc(mark)}'
-                           f'{esc(state)}</span></li>')
+                           f'{esc(state)}{esc(" · " + stats if stats else "")}</span></li>')
             out.append(f'<h3>{esc(name)}<span class="muted small">{esc(weight + pct)}</span></h3>'
                        f'<ul class="rows">{"".join(lis)}</ul>')
         if outcomes:

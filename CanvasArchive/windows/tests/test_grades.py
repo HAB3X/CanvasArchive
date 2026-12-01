@@ -74,3 +74,33 @@ def test_exporter_writes_a_grades_page(tmp_path):
     StaticSiteExporter(store, layout).export()
     page = (layout.course_dir("ECON101", 7) / "grades.html").read_text(encoding="utf-8")
     assert "82.5%" in page and "33" in page and "Essays" in page and "HD" in page
+
+
+def test_class_statistics_and_a_grades_spreadsheet(tmp_path):
+    import csv
+    fake, engine, layout, store, index = build(tmp_path)
+    fake.assignments[0]["score_statistics"] = {"min": 12, "max": 39, "mean": 28.4}
+    engine.run(course_ids=[7])
+    # The request asked Canvas for the statistics:
+    asked = [r for r in fake.requests if r.url.path.endswith("/courses/7/assignments")]
+    assert "score_statistics" in str(asked[-1].url)
+    StaticSiteExporter(store, layout).export()
+    course = layout.course_dir("ECON101", 7)
+    page = (course / "grades.html").read_text(encoding="utf-8")
+    assert "class mean 28.4" in page and "low 12" in page and "high 39" in page
+    assert 'href="grades.csv"' in page
+    rows = list(csv.DictReader((course / "grades.csv").open(encoding="utf-8-sig", newline="")))
+    essay = next(r for r in rows if r["Assignment"] == "Assignment 1: Essay")
+    assert essay["Score"] == "33" and essay["Out of"] == "40" and essay["Percent"] == "82.5"
+    assert essay["Class mean"] == "28.4" and essay["Due"].startswith("2026-09-01")
+
+
+def test_a_deadlines_only_calendar(tmp_path):
+    fake, engine, layout, store, index = build(tmp_path)
+    engine.run(course_ids=[7])
+    StaticSiteExporter(store, layout).export()
+    deadlines = (layout.root / "deadlines.ics").read_text(encoding="utf-8")
+    everything = (layout.root / "calendar.ics").read_text(encoding="utf-8")
+    assert "Assignment 1: Essay" in deadlines
+    assert "Midterm review session" in everything and "Midterm review session" not in deadlines
+    assert 'href="deadlines.ics"' in layout.index_html.read_text(encoding="utf-8")

@@ -219,6 +219,16 @@ def edited_copy_path(live: Path) -> Path:
         n += 1
 
 
+def _score_statistics(raw: Any) -> Optional[dict]:
+    """The class's mean/min/max for an assignment, when the teacher shows them
+    (`include[]=score_statistics`); numbers only."""
+    if not isinstance(raw, dict):
+        return None
+    stats = {k: raw[k] for k in ("mean", "min", "max", "median", "lower_q", "upper_q")
+             if isinstance(raw.get(k), (int, float)) and not isinstance(raw.get(k), bool)}
+    return stats or None
+
+
 def _dicts(value: Any) -> list[dict]:
     """The dict entries of a list Canvas sent; anything else (null, junk) is dropped."""
     return [x for x in value if isinstance(x, dict)] if isinstance(value, list) else []
@@ -721,7 +731,7 @@ class SyncEngine(ExtrasMixin, GroupsMixin, UserLevelMixin):
             alist = self._guard("assignment", key, "fetchingMetadata", ledger, lambda: self._list(
                 f"courses/{course_id}/assignments",
                 {"include[]": ["submission", "submission_history", "all_dates",
-                                   "rubric_assessment", "submission_comments"]}))
+                                   "rubric_assessment", "submission_comments", "score_statistics"]}))
             for a in _dicts(alist):
                 if cancel.is_cancelled:
                     break
@@ -750,6 +760,7 @@ class SyncEngine(ExtrasMixin, GroupsMixin, UserLevelMixin):
                     "submission": _submission_dict(sub), "rubric": rubric,
                     "group_id": _int(a.get("assignment_group_id")),
                     "omit": bool(a.get("omit_from_final_grade")),
+                    "stats": _score_statistics(a.get("score_statistics")),
                 })
 
         with self._section(ledger, "assignmentGroup", key):
@@ -1288,7 +1299,7 @@ class SyncEngine(ExtrasMixin, GroupsMixin, UserLevelMixin):
                            "submission_types": a["submission_types"], "html_url": a["html_url"],
                            "submission": a["submission"], "rubric": a["rubric"],
                            "group_id": a["group_id"], "lock_explanation": a["lock_explanation"],
-                           "omit_from_final_grade": a["omit"]},
+                           "omit_from_final_grade": a["omit"], "score_statistics": a["stats"]},
                     canvas_id=a["id"])
 
         for q in g.quizzes:
