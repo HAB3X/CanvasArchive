@@ -1,10 +1,40 @@
 # CanvasArchive — status & handoff
 
-Last updated 2026-10-28.
+Last updated 2026-12-01.
 
 The Swift package builds clean (Swift 6 language mode, strict concurrency) and
-`swift test` passes: **119 tests in 27 suites** across `CanvasArchiveCoreTests`
-and `CanvasArchiveAppTests`.
+`swift test` passes: **147 tests in 37 suites**. The Python port passes 305.
+
+## Every-system release (2026-12-01)
+
+- **Downloads.** `make-dmg.sh <version>` → universal (arm64 + x86_64) Mac dmg;
+  `windows/packaging/build.py` → Windows one-file exe (+ Inno installer) or a
+  Linux folder that `packaging/linux/make-appimage.sh` turns into an AppImage
+  and .tar.gz. `.github/workflows/canvasarchive.yml` builds and starts every
+  one, runs the Mac app on an Intel runner, and makes a **draft** release for
+  a `v*` tag from `release-notes/<tag>.md`. User install steps: repo README.
+- **Guided setup + sign-in window on every system.** Mac: Get Started →
+  address, folder, sign in (`SignIn/CanvasWebSignIn.swift`: WKWebView,
+  throwaway data store, Safari user agent; cookies checked with
+  `users/self`, kept via `signIn(rawCookieHeader:)`), then the sync sheet.
+  Windows/Linux: pywebview window (`desktop.py`), four-step page
+  (`static/index.html`, `app.js`), `signin.py` watcher. Manual cookie/token
+  entry stays as "Sign in another way".
+- **Fixed: the Mac app forgot its archive after an update.** The last-archive
+  bookmark was security-scoped; those resolve only for the code signature that
+  made them and every ad-hoc build has a new one (error 259). Now a plain
+  bookmark (`ArchiveFolderLink`); failures show on the welcome screen.
+- **Fixed: a copied Mac app would crash on another Mac.** `Bundle.module`
+  fell back to an absolute `.build` path; the bundle now ships in
+  `Contents/Resources` and `CanvasArchiveCoreResources` looks there first.
+  `CanvasArchiveApp --self-check` (no window) proves it; build-app.sh runs it.
+- **Verified here:** both test suites; the universal app's self-check natively
+  and under Rosetta, from the mounted dmg; the Mac setup sheet on screen up to
+  Griffith's Microsoft sign-in page (not signed in); the Windows/Linux setup
+  page against the fake Canvas in a browser.
+- **Not verified yet:** a real sign-in through either window (needs the
+  owner's login); Windows and Linux builds until CI runs; Google-SSO schools
+  (some block embedded browsers).
 
 ```bash
 cd CanvasArchive
@@ -197,8 +227,8 @@ and prints statuses and field names only, never tokens or signatures.
 
 `windows/` is a complete Python re-implementation of the engine, CLI and a local
 web UI (see `windows/README.md`). 151 tests pass on macOS against a fake Canvas;
-it has **not** been run on Windows/Linux or against a real Canvas. CI for all
-three OSes is `../.github/workflows/python-port.yml` (not yet run).
+it has not been run against a real Canvas. CI for all three OSes is
+`../.github/workflows/canvasarchive.yml`.
 
 Porting it surfaced bugs in the Swift engine that were fixed here too:
 `$CANVAS_COURSE_REFERENCE$` links, `media_objects_iframe/<id>` ids, the
