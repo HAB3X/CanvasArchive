@@ -132,6 +132,8 @@ public actor IncrementalSyncEngine {
     // MARK: Dependencies (all Sendable, immutable)
 
     private let api: any CanvasAPIProviding
+    /// The same connection as `api`; says whether Canvas has signed us out.
+    private let signInWatch: SignInWatchingAPI
     private let pipeline: any AssetPipelining
     private let layout: any ArchiveLayoutProviding
     private let index: any FullTextIndexing
@@ -154,7 +156,8 @@ public actor IncrementalSyncEngine {
                 container: ModelContainer,
                 progress: (any SyncProgressReporting)? = nil,
                 media: MediaPreferences) {
-        self.api = api
+        signInWatch = SignInWatchingAPI(api)
+        self.api = signInWatch
         self.pipeline = pipeline
         self.layout = layout
         self.index = index
@@ -202,6 +205,8 @@ public actor IncrementalSyncEngine {
             try Task.checkCancellation()
             let prior = readPriorState(courseCanvasID: courseID, in: scratch)
             let plan = try await buildCoursePlan(courseID: courseID, prior: prior)
+            // A plan built from refusals would list the whole course as removed.
+            if signInWatch.signedOut { throw SyncError.signInExpired }
             coursePlans.append(plan)
         }
 
@@ -279,6 +284,11 @@ public actor IncrementalSyncEngine {
                 }
                 while let result = try await group.next() {
                     inFlight -= 1
+
+                    // Once Canvas has signed us out, this course and any still
+                    // running were fetched from refusals: save none of them.
+                    // Courses saved before the sign-out stay.
+                    if signInWatch.signedOut { throw SyncError.signInExpired }
 
                     // Apply + commit this course now — unless Canvas didn't return it.
                     coursesApplied += 1
@@ -375,6 +385,9 @@ public actor IncrementalSyncEngine {
             throw SyncError.partialFailure(entries: failures, summaryJSON: summaryJSON)
         }
         if !courseIDs.isEmpty, coursesRefusedSignIn == courseIDs.count { throw SyncError.signInExpired }
+        // Signed out after the courses were saved (during the Inbox): they stay,
+        // but the person must still hear that the sync didn't finish.
+        if signInWatch.signedOut { throw SyncError.signInExpired }
         return summary
     }
 
@@ -2401,6 +2414,9 @@ extension IncrementalSyncEngine {
             }) else { continue }
             conversations.append(c)
         }
+        // Lists refused as signed out come back empty; writing them would
+        // replace the saved inbox with an empty one.
+        if signInWatch.signedOut { return }
 
         let inbox = layout.root.appendingPathComponent("inbox", isDirectory: true)
         try? FileManager.default.createDirectory(at: inbox.appendingPathComponent("attachments"),

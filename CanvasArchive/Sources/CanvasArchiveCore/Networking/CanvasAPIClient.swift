@@ -284,6 +284,12 @@ public final class CanvasAPIClient: CanvasAPIProviding, Sendable {
             case 200...299:
                 return (data, http)
 
+            case 401 where !CanvasAPIError.saysSignedOut(data):
+                // Canvas also answers 401 for an area hidden from this user
+                // ("unauthorized"); only "unauthenticated" / a bad token means
+                // the sign-in itself is no good.
+                throw CanvasAPIError.http(status: 401, url: url, body: String(decoding: data.prefix(2000), as: UTF8.self))
+
             case 401:
                 await authenticator.invalidateCachedCredential()
                 throw CanvasAPIError.notAuthenticated

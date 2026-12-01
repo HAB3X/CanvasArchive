@@ -52,6 +52,16 @@ public enum CanvasAPIError: Error, Sendable {
     case transport(underlying: String)
     case cancelled
 }
+extension CanvasAPIError {
+    /// Whether a 401 body says the sign-in is no good (an expired session,
+    /// a bad or expired token) rather than "this area is hidden from you".
+    /// Canvas uses 401 for both; see MidSyncSignOutTests.
+    public static func saysSignedOut(_ body: Data) -> Bool {
+        let text = String(decoding: body.prefix(4000), as: UTF8.self).lowercased()
+        return text.contains("unauthenticated") || text.contains("access token")
+    }
+}
+
 
 /// A GET request description resolved against the Canvas API root.
 public struct CanvasRequest: Sendable {
