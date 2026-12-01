@@ -44,6 +44,7 @@ class Settings:
     max_video_height: int = 720
     lecture_audio: bool = False   # also save each Studio lecture's audio-only copy
     max_file_mb: int = 0          # skip course files bigger than this (0: no limit)
+    markdown_copies: bool = False # also save pages as Markdown (markdown/ in each course)
     ytdlp_path: str = ""
     excluded_courses: list = field(default_factory=list)   # Canvas course ids left out of "sync all"
     setup_done: bool = False   # the guided setup was finished (address, sign-in, folder)

@@ -160,3 +160,14 @@ def test_the_archive_lists_every_saved_file_with_its_fingerprint(tmp_path):
     import hashlib
     assert slides["SHA-256"] == hashlib.sha256((layout.root / slides["Path"]).read_bytes()).hexdigest()
     assert slides["Bytes"] == str(len(b"%PDF-slides"))
+
+
+def test_pages_saved_as_markdown_when_asked(tmp_path):
+    fake, engine, layout, store, index = build(tmp_path)
+    engine.run(course_ids=[7])
+    StaticSiteExporter(store, layout).export()
+    course = layout.course_dir("ECON101", 7)
+    assert not (course / "markdown").exists()                     # off by default
+    StaticSiteExporter(store, layout, markdown_copies=True).export()
+    md = next((course / "markdown").rglob("week-1*.md")).read_text(encoding="utf-8")
+    assert md.startswith("# Week 1") and "Reading list for week one." in md

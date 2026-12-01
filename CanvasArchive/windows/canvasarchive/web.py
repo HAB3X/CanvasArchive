@@ -294,6 +294,8 @@ class App:
             self.settings.download_youtube = bool(data["download_youtube"])
         if "lecture_audio" in data:
             self.settings.lecture_audio = bool(data["lecture_audio"])
+        if "markdown_copies" in data:
+            self.settings.markdown_copies = bool(data["markdown_copies"])
         if "max_file_mb" in data:
             try:
                 self.settings.max_file_mb = max(0, min(100_000, int(data["max_file_mb"] or 0)))
@@ -362,7 +364,8 @@ class App:
                       f"{len(summary.failures)} failure(s)")
             for f in summary.failures[:25]:
                 self._log(f"failed {f['kind']} {f['key']}: {f['message']}")
-            StaticSiteExporter(svc.store, svc.layout, "Canvas Archive", svc.client.base_url).export()
+            StaticSiteExporter(svc.store, svc.layout, "Canvas Archive", svc.client.base_url,
+                               markdown_copies=svc.settings.markdown_copies).export()
             with self.job.lock:
                 self.job.message = ("Cancelled." if summary.cancelled else
                                     f"Finished — {summary.items_updated} updated, "
@@ -398,7 +401,8 @@ class App:
                 base, _ = credentials.load()
             except credentials.CredentialsUnavailable:
                 base = ""
-            n = len(StaticSiteExporter(store, layout, "Canvas Archive", base).export())
+            n = len(StaticSiteExporter(store, layout, "Canvas Archive", base,
+                                       markdown_copies=self.settings.markdown_copies).export())
             return {"message": f"Wrote {n} pages."}
         finally:
             index.close()

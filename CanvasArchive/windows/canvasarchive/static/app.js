@@ -21,6 +21,7 @@ async function refresh() {
   $("sYoutube").checked = s.settings.download_youtube;
   $("sStudio").checked = s.settings.studio === "downloadWhenPermitted";
   $("sAudio").checked = s.settings.lecture_audio;
+  $("sMarkdown").checked = s.settings.markdown_copies;
   if (document.activeElement !== $("sMaxMB")) $("sMaxMB").value = s.settings.max_file_mb;
   if (document.activeElement !== $("sHeight")) $("sHeight").value = s.settings.max_video_height;
   $("courses").innerHTML = s.courses.map(c => `<div class="card">
@@ -153,7 +154,7 @@ $("finish").onclick = async () => {
   wizard = null; await refresh(); start(null); };
 $("signInAgain").onclick = () => showStep(2, true);
 $("saveSettings").onclick = async () => {
-  await api("/api/settings", {download_youtube: $("sYoutube").checked, lecture_audio: $("sAudio").checked, max_file_mb: parseInt($("sMaxMB").value) || 0,
+  await api("/api/settings", {download_youtube: $("sYoutube").checked, lecture_audio: $("sAudio").checked, markdown_copies: $("sMarkdown").checked, max_file_mb: parseInt($("sMaxMB").value) || 0,
     studio: $("sStudio").checked ? "downloadWhenPermitted" : "embedOnly",
     max_video_height: parseInt($("sHeight").value) || 720}); refresh(); };
 let t;

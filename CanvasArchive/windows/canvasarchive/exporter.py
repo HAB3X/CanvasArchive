@@ -83,9 +83,10 @@ def _document(title: str, depth: int, body: str, stamp: str) -> str:
 
 class StaticSiteExporter:
     def __init__(self, store: Store, layout: ArchiveLayout, title: str = "Canvas Archive",
-                 canvas_base_url: str = "") -> None:
+                 canvas_base_url: str = "", markdown_copies: bool = False) -> None:
         self.store, self.layout = store, layout
         self.title, self.base_url = title, canvas_base_url
+        self.markdown_copies = markdown_copies
 
     # ------------------------------------------------------------------ entry
     def export(self) -> list[Path]:
@@ -106,6 +107,8 @@ class StaticSiteExporter:
         written += self._root_pages(stamp)
         written += self._search_site(stamp)
         written.append(self._write(self.layout.root / "manifest.csv", self._manifest()))
+        if self.markdown_copies:
+            written += self._markdown_copies()
         for c in courses:
             written += self._export_course(c, stamp)
         return written
@@ -559,6 +562,23 @@ class StaticSiteExporter:
             for url, (label, where) in sorted(found.items(), key=lambda kv: (kv[1][0] or kv[0]).lower()))
         return (f'<p class="muted">{len(found)} link(s) to other websites. They need the internet '
                 f'and may have changed since.</p><ul class="rows">{lis}</ul>')
+
+    def _markdown_copies(self) -> list[Path]:
+        """Each saved page, assignment, announcement, discussion and syllabus as
+        Markdown too: `courses/<course>/markdown/<section>/<name>.md`."""
+        from . import markdown
+        out = []
+        for c in self.store.courses():
+            course_root = self.layout.root / c["directory"]
+            for kind in self._LINK_KINDS:
+                for r in self.store.records(c["canvas_id"], kind, include_orphans=False):
+                    html = self.layout.root / r["local_path"] if r.get("local_path") else None
+                    if not html or not html.is_file() or course_root not in html.parents:
+                        continue
+                    rel = html.relative_to(course_root).with_suffix(".md")
+                    text = markdown.from_html(html.read_text(encoding="utf-8", errors="replace"), r["title"] or "")
+                    out.append(self._write(course_root / "markdown" / rel, text))
+        return out
 
     def _manifest(self) -> str:
         """Every saved file with its size and SHA-256, to check the archive later
