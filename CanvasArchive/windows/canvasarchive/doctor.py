@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from . import credentials
-from .client import COOKIE_PREFIX, CanvasClient, CanvasError, NotFoundError, UnauthorizedError
+from .client import COOKIE_PREFIX, CanvasClient, CanvasError, NotFoundError, SignedOutError, UnauthorizedError
 from .config import Settings
 from .engine import find_vendor_dir
 from .video import find_ytdlp
@@ -71,7 +71,7 @@ def run_checks(settings: Settings,
                 me = c.get_json("users/self")
             name = me.get("name") if isinstance(me, dict) else None
             out.append(Check("Canvas accepts your token", "ok", f"signed in as {name or 'you'}"))
-        except UnauthorizedError:
+        except (SignedOutError, UnauthorizedError):
             if token.startswith(COOKIE_PREFIX):
                 out.append(Check("Canvas accepts your token", "fail",
                                  "Canvas rejected your browser sign-in (it has expired).",

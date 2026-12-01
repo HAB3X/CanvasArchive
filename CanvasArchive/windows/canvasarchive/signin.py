@@ -13,7 +13,7 @@ from __future__ import annotations
 from typing import Callable, Iterable, Optional
 from urllib.parse import urlsplit
 
-from .client import CanvasClient, UnauthorizedError, cookie_secret_from
+from .client import CanvasClient, SignedOutError, UnauthorizedError, cookie_secret_from
 
 SESSION_COOKIE = "canvas_session"
 
@@ -48,7 +48,7 @@ def verify_with_canvas(base_url: str, secret: str) -> bool:
     with CanvasClient(base_url, lambda: secret, max_retries=1) as client:
         try:
             client.get_json("users/self")
-        except UnauthorizedError:
+        except (SignedOutError, UnauthorizedError):
             return False
     return True
 

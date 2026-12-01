@@ -2,7 +2,8 @@ import httpx
 import pytest
 
 from canvasarchive.client import (
-    CanvasClient, NotFoundError, UnauthorizedError, is_canvas_origin, is_known_storage_host,
+    CanvasClient, NotFoundError, SignedOutError, UnauthorizedError, is_canvas_origin,
+    is_known_storage_host,
 )
 from canvasarchive.ratelimit import RateLimiter
 
@@ -153,3 +154,42 @@ def test_redact_hides_session_cookies():
     from canvasarchive.textutil import redact
     out = redact("Cookie: canvas_session=abc123; _csrf_token=def456")
     assert "abc123" not in out and "def456" not in out
+
+
+UNAUTHENTICATED = {"status": "unauthenticated", "errors": [{"message": "user authorization required"}]}
+NOT_AUTHORIZED = {"status": "unauthorized", "errors": [{"message": "user not authorized to perform that action"}]}
+
+
+def test_an_expired_sign_in_is_told_apart_from_a_hidden_area():
+    # Canvas answers 401 for both; only the reply says which.
+    with client(lambda r: httpx.Response(401, json=NOT_AUTHORIZED)) as c:
+        with pytest.raises(UnauthorizedError):
+            c.get_json("x")
+        assert c.signed_out is False
+    for body in (UNAUTHENTICATED, {"errors": [{"message": "Invalid access token."}]},
+                 {"errors": [{"message": "Expired access token."}]}):
+        with client(lambda r, b=body: httpx.Response(401, json=b)) as c:
+            with pytest.raises(SignedOutError):
+                c.get_json("x")
+            assert c.signed_out is True
+
+
+def test_once_signed_out_no_further_request_is_sent():
+    sent = []
+
+    def h(req):
+        sent.append(req.url.path)
+        return httpx.Response(401, json=UNAUTHENTICATED)
+
+    with client(h) as c:
+        with pytest.raises(SignedOutError):
+            c.get_json("courses")
+        with pytest.raises(SignedOutError):
+            c.get_json("courses/7")
+    assert sent == ["/api/v1/courses"]
+
+
+def test_a_login_page_where_json_was_expected_means_signed_out():
+    with client(lambda r: httpx.Response(200, html="<html><form id='login_form'>")) as c:
+        with pytest.raises(SignedOutError):
+            c.get_json("courses")

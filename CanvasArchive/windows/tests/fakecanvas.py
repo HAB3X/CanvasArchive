@@ -17,6 +17,8 @@ class FakeCanvas:
         self.host = urlsplit(base).hostname
         self.requests: list[httpx.Request] = []
         self.signed_out = False   # Canvas refuses the sign-in (an expired session)
+        self.sign_out_after: int | None = None   # ...from this many API requests on
+        self.api_requests = 0
         self.pages = {
             "intro": {"url": "intro", "page_id": 1, "title": "Intro", "updated_at": "2026-08-01T00:00:00Z",
                       "body": ('<p>Welcome. See <a href="/courses/7/assignments/50">A1</a>, '
@@ -106,8 +108,14 @@ class FakeCanvas:
         path = u.path
         if u.hostname != self.host:
             return httpx.Response(404)
+        if path.startswith("/api/"):
+            self.api_requests += 1
+            if self.sign_out_after is not None and self.api_requests > self.sign_out_after:
+                self.signed_out = True
         if self.signed_out and path.startswith("/api/"):
-            return httpx.Response(401, json={"errors": [{"message": "Invalid access token."}]})
+            # What Canvas answers once a browser session has expired.
+            return httpx.Response(401, json={"status": "unauthenticated",
+                                             "errors": [{"message": "user authorization required"}]})
         if path in self.media:
             return httpx.Response(200, content=self.media[path])
         if path.startswith("/files/") and path.endswith("/download"):

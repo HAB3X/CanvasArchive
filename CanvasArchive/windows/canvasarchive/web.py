@@ -25,7 +25,7 @@ from typing import Any, Callable, Optional, Protocol
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import canvas_url, credentials
-from .client import CanvasClient, UnauthorizedError, cookie_secret
+from .client import CanvasClient, SignedOutError, UnauthorizedError, cookie_secret
 from .config import Services, Settings, build_services, load_settings, open_archive, save_settings
 from .engine import Cancellation
 from .exporter import StaticSiteExporter
@@ -332,7 +332,7 @@ class App:
                 self.job.message = ("Cancelled." if summary.cancelled else
                                     f"Finished — {summary.items_updated} updated, "
                                     f"{len(summary.failures)} failure(s).")
-        except UnauthorizedError:
+        except (SignedOutError, UnauthorizedError):
             self._log("error: Canvas refused the stored sign-in")
             with self._signin_lock:
                 self._signed_out = True

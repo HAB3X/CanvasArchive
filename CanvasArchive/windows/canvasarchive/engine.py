@@ -26,7 +26,7 @@ from urllib.parse import quote, unquote
 
 from . import html_scan as hs
 from . import syncdiff
-from .client import CanvasClient, CanvasError, NotFoundError, UnauthorizedError
+from .client import CanvasClient, CanvasError, NotFoundError, SignedOutError, UnauthorizedError
 from .content_hasher import hash_html, signature
 from .fsutil import replace_with_retry
 from .extras import ExtrasMixin, GroupsMixin, UserLevelMixin, conversation_html
@@ -543,6 +543,15 @@ class SyncEngine(ExtrasMixin, GroupsMixin, UserLevelMixin):
             except Exception:    # a UI callback must never break a sync
                 pass
 
+    def _stop_if_signed_out(self, cancel: Cancellation) -> None:
+        """Called before anything fetched is saved. Once Canvas has signed us out,
+        every later answer was refused, and the many places that read a refusal
+        as "hidden" or "nothing there" would save a course with most of it gone.
+        Courses saved before the sign-out stay; nothing after it is saved."""
+        if self.client.signed_out:
+            cancel.cancel()
+            raise SignedOutError()
+
     def _guard(self, kind: str, key: str, phase: str, ledger: FailureLedger, fn: Callable[[], Any]):
         try:
             return fn()
@@ -908,6 +917,8 @@ class SyncEngine(ExtrasMixin, GroupsMixin, UserLevelMixin):
         for cid in course_ids:
             self._report("fetchingMetadata", cid, detail=f"Planning course {cid}")
             g = self.fetch_course_graph(cid, False, ledger, cancel)
+            if self.client.signed_out:   # a plan of refusals would show everything as removed
+                raise SignedOutError()
             priors = self._priors(cid)
             items: list[PlannedItem] = []
             seen: dict[str, set[str]] = {}
@@ -1025,6 +1036,7 @@ class SyncEngine(ExtrasMixin, GroupsMixin, UserLevelMixin):
                 except Exception as e:   # noqa: BLE001
                     ledger.record("course", str(cid), "fetchingMetadata", e)
                     continue
+                self._stop_if_signed_out(cancel)
                 with self.store.batch(), (self.index.batch() if self.index else _NullBatch()):
                     d, u = self._apply(result)
                 discovered += d
@@ -1038,11 +1050,14 @@ class SyncEngine(ExtrasMixin, GroupsMixin, UserLevelMixin):
             try:
                 self._report("fetchingMetadata", detail="Inbox, notes and personal files")
                 ur = self._sync_user_level(ledger, cancel)
+                self._stop_if_signed_out(cancel)
                 with self.store.batch(), (self.index.batch() if self.index else _NullBatch()):
                     d, u = self._apply(ur)
                 discovered += d
                 updated += u
                 nbytes += ur["bytes"]
+            except SignedOutError:
+                raise
             except Exception as e:   # noqa: BLE001 - the courses are already saved
                 ledger.record("userLevel", "all", "fetchingMetadata", e)
 

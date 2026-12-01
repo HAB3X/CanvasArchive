@@ -7,7 +7,7 @@ import getpass
 import sys
 
 from . import canvas_url, credentials
-from .client import CanvasClient, CanvasError, cookie_secret
+from .client import CanvasClient, CanvasError, SignedOutError, cookie_secret
 from .config import build_services, load_settings, open_archive
 from .engine import InsufficientSpace
 from .exporter import StaticSiteExporter
@@ -126,6 +126,11 @@ def cmd_sync(args: argparse.Namespace) -> int:
         except InsufficientSpace as e:
             print(f"error: {e}", file=sys.stderr)
             return 4
+        except SignedOutError:
+            print("error: Canvas has signed you out, so the sync stopped before saving anything "
+                  "it fetched afterwards. Sign in again (canvasarchive login) and sync again.",
+                  file=sys.stderr)
+            return 5
         except CanvasError as e:
             print(f"error: {redact(str(e))}", file=sys.stderr)
             return 1

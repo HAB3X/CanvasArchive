@@ -63,6 +63,25 @@ class NotFoundError(CanvasError):
     pass
 
 
+class SignedOutError(CanvasError):
+    """Canvas no longer accepts the stored sign-in (an expired session, a revoked
+    token). Not an UnauthorizedError: callers that read "unauthorized" as "this
+    area is hidden from students" must never see it, or an expired session looks
+    like a course where everything was removed."""
+
+    def __init__(self, url: str = "") -> None:
+        super().__init__("Canvas has signed you out" + (f" ({url})" if url else ""))
+
+
+def says_signed_out(status: int, body: bytes) -> bool:
+    """Canvas answers 401 both when the sign-in is no good and when an area is
+    hidden from this user; only the body tells them apart."""
+    if status != 401:
+        return False
+    text = body[:4000].decode("utf-8", "replace").lower()
+    return "unauthenticated" in text or "access token" in text
+
+
 class HTTPStatusError(CanvasError):
     def __init__(self, status: int, url: str) -> None:
         super().__init__(f"HTTP {status} for {url}")
@@ -149,6 +168,9 @@ class CanvasClient:
         self.max_retries = max_retries
         self._sleep = sleeper
         self.request_count = 0
+        # Set by the first answer that says the sign-in is no good; every later
+        # request then fails at once instead of asking Canvas again.
+        self.signed_out = False
         self._count_lock = threading.Lock()
         self._transport = transport
         kwargs: dict = {} if transport is not None else {"verify": _tls_verify()}
@@ -192,6 +214,8 @@ class CanvasClient:
         """GET with manual redirects (so credentials can be stripped) + retries."""
         attempt = 0
         while True:
+            if self.signed_out:
+                raise SignedOutError(url)
             attempt += 1
             self.limiter.will_send()
             try:
@@ -217,6 +241,9 @@ class CanvasClient:
                     attempt, parse_retry_after(ra) if ra else None
                 )
                 continue
+            if says_signed_out(status, body or b""):
+                self.signed_out = True
+                raise SignedOutError(url)
             if status == 401 or status == 403:
                 raise UnauthorizedError(f"HTTP {status} for {url}")
             if status == 404:
@@ -225,6 +252,11 @@ class CanvasClient:
                 return result["download"]
             if not 200 <= status < 300:
                 raise HTTPStatusError(status, url)
+            if (stream_to is None and urlsplit(url).path.startswith("/api/")
+                    and "text/html" in resp_headers.get("content-type", "")):
+                # A login page where JSON was asked for: the session has expired.
+                self.signed_out = True
+                raise SignedOutError(url)
             return result["download"] if stream_to is not None else result["response"]
 
     def _follow(self, url, params, headers, stream_to) -> dict:

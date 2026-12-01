@@ -646,3 +646,23 @@ def test_not_enough_disk_space_stops_before_downloading(tmp_path, monkeypatch):
         engine.run(plan=plan)
     assert "free" in str(e.value)
     assert not (layout.course_dir("ECON101", 7) / "files/Readings/Slides.pdf").exists()
+
+
+def test_a_sign_in_that_expires_mid_sync_stops_it_and_marks_nothing_removed(tmp_path):
+    """Optional sections (quizzes, groups...) used to read an expired sign-in as
+    'this course doesn't offer it' and flag every saved record as removed."""
+    from canvasarchive.client import SignedOutError
+    fake, engine, layout, store, index = build(tmp_path)
+    engine.run(course_ids=[7])
+    kinds = {r[0] for r in store.execute("SELECT DISTINCT kind FROM records WHERE course_id=7")}
+    before = {k: [r["state"] for r in store.records(7, k)] for k in kinds}
+    assert "orphaned" not in [s for v in before.values() for s in v]
+
+    for cut in (5, 15, 30, 45):   # sign out at several points of the next sync (~53 requests)
+        fake.signed_out, fake.api_requests, fake.sign_out_after = False, 0, cut
+        engine.client.signed_out = False
+        with pytest.raises(SignedOutError):
+            engine.run(course_ids=[7])
+        assert fake.signed_out, f"the fake never signed out at {cut}"
+        after = {k: [r["state"] for r in store.records(7, k)] for k in kinds}
+        assert after == before, f"records changed when Canvas signed out after {cut} requests"

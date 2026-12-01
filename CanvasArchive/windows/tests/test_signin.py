@@ -64,8 +64,11 @@ def test_watcher_waits_for_the_session_cookie_and_asks_once_per_refused_set():
 
 def test_verify_with_canvas_distinguishes_refused_from_accepted(monkeypatch):
     def handler(request: httpx.Request) -> httpx.Response:
-        ok = "canvas_session=good" in request.headers.get("Cookie", "")
-        return httpx.Response(200 if ok else 401, json={"id": 1})
+        if "canvas_session=good" in request.headers.get("Cookie", ""):
+            return httpx.Response(200, json={"id": 1})
+        # What Canvas really answers for a session it no longer accepts.
+        return httpx.Response(401, json={"status": "unauthenticated",
+                                         "errors": [{"message": "user authorization required"}]})
 
     real_client = signin.CanvasClient
     monkeypatch.setattr(signin, "CanvasClient",
