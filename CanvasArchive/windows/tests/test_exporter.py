@@ -134,3 +134,29 @@ def test_report_command(tmp_path, monkeypatch, capsys):
     assert cli.main(["report", "--archive", str(layout.root)]) == 0
     out = capsys.readouterr().out
     assert "last sync:" in out and "Assignment 1: Essay" in out
+
+
+def test_a_course_lists_its_outside_links(tmp_path):
+    fake, engine, layout, store, index = build(tmp_path)
+    fake.pages["week-1"]["body"] = ('<p>Read <a href="https://www.rba.gov.au/statistics/">the RBA data</a> '
+                                    'and <a href="/courses/7/pages/intro">the intro</a>.</p>')
+    engine.run(course_ids=[7])
+    StaticSiteExporter(store, layout).export()
+    course = layout.course_dir("ECON101", 7)
+    links = (course / "links.html").read_text(encoding="utf-8")
+    assert "https://www.gradescope.com/courses/1" in links and "Gradescope quiz" in links   # module item
+    assert "https://www.rba.gov.au/statistics/" in links and "Week 1" in links             # in a page, with where
+    assert "/courses/7/pages/intro" not in links                                          # Canvas's own links aren't "outside"
+    assert 'href="links.html"' in (course / "course.html").read_text(encoding="utf-8")
+
+
+def test_the_archive_lists_every_saved_file_with_its_fingerprint(tmp_path):
+    import csv
+    fake, engine, layout, store, index = build(tmp_path)
+    engine.run(course_ids=[7])
+    StaticSiteExporter(store, layout).export()
+    rows = list(csv.DictReader((layout.root / "manifest.csv").open(encoding="utf-8-sig", newline="")))
+    slides = next(r for r in rows if r["Path"].endswith("files/Readings/Slides.pdf"))
+    import hashlib
+    assert slides["SHA-256"] == hashlib.sha256((layout.root / slides["Path"]).read_bytes()).hexdigest()
+    assert slides["Bytes"] == str(len(b"%PDF-slides"))

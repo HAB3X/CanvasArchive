@@ -25,7 +25,7 @@ from typing import Any, Callable, Optional
 from urllib.parse import quote, unquote
 
 from . import html_scan as hs
-from . import doctext, resume, syncdiff
+from . import doctext, resume, syncdiff, unzip
 from .client import CanvasClient, CanvasError, NotFoundError, SignedOutError, UnauthorizedError
 from .content_hasher import hash_html, signature
 from .fsutil import file_sha256, replace_with_retry
@@ -1596,6 +1596,12 @@ class SyncEngine(ExtrasMixin, GroupsMixin, UserLevelMixin):
         done = self.store.asset(self.layout.relative_path(course_dir / planned))
         return bool(done and done.get("state") == "complete" and (course_dir / planned).is_file())
 
+    def _unpack_zip(self, rel: str) -> None:
+        """A downloaded zip, unpacked beside it once per version (unzip.py)."""
+        rec, path = self.store.asset(rel), self.layout.root / rel
+        if rec and rec.get("sha256") and path.is_file():
+            unzip.unpack(path, rec["sha256"])
+
     def _document_text(self, index: SearchIndex, rel: str) -> str:
         """The words in a downloaded PDF, Word or PowerPoint file, read once per
         version of the file (cached by its SHA-256)."""
@@ -1892,6 +1898,8 @@ class SyncEngine(ExtrasMixin, GroupsMixin, UserLevelMixin):
                 last_downloaded_at=now if a["state"] == "complete" else None)
         for key, w in r.get("files", []):
             write_record(r.get("file_kind", "file"), key, w)
+            if (w.get("local_path") or "").lower().endswith(".zip"):
+                self._unpack_zip(w["local_path"])
             if index and w.get("title"):
                 body = w["extra"].get("full_path", "")
                 if w.get("local_path"):

@@ -105,6 +105,7 @@ class StaticSiteExporter:
         written.append(self._write(self.layout.root / "deadlines.ics", deadlines))
         written += self._root_pages(stamp)
         written += self._search_site(stamp)
+        written.append(self._write(self.layout.root / "manifest.csv", self._manifest()))
         for c in courses:
             written += self._export_course(c, stamp)
         return written
@@ -359,6 +360,7 @@ class StaticSiteExporter:
         page("quizzes", "Quizzes", self._list(rows, depth, "No quizzes."), "quizzes.html")
 
         page("grades", "Grades", self._grades(cid), "grades.html")
+        page("links", "Outside links", self._outside_links(cid, course_dir), "links.html")
         out.append(self._write(course_dir / "grades.csv", self._grades_csv(cid)))
 
         evs = self.store.records(cid, "event", include_orphans=False)
@@ -398,7 +400,8 @@ class StaticSiteExporter:
                  ("events", "Events", "events.html"),
                  ("people", "People", "people.html"),
                  ("groups", "Groups", "groups.html"),
-                 ("pages", "Pages", "pages.html"), ("files", "Files", "files.html")]
+                 ("pages", "Pages", "pages.html"), ("files", "Files", "files.html"),
+                 ("links", "Outside links", "links.html")]
         current = ' aria-current="page"'
         items = "\n".join(
             f'<li><a href="{esc(f)}"{current if k == active else ""}>{esc(lbl)}</a></li>'
@@ -514,6 +517,61 @@ class StaticSiteExporter:
                        + '<p class="muted small">Group files are in the Files section under '
                          f'Groups / {esc(g["title"])}.</p>')
         return "\n".join(out)
+
+    # ------------------------------------------------------------------ links and manifest
+    _LINK_KINDS = ("syllabus", "page", "assignment", "announcement", "discussion")
+
+    def _outside_links(self, cid: int, course_dir: Path) -> str:
+        """Every link that leaves Canvas: module items to other sites, and links
+        inside the course's pages, each with where it appears."""
+        from urllib.parse import urlsplit
+        from . import html_scan as hs
+        canvas = (urlsplit(self.base_url).hostname or "").lower()
+        found: dict[str, tuple[str, list[str]]] = {}
+
+        def add(url: str, label: str, where: str) -> None:
+            host = (urlsplit(url).hostname or "").lower()
+            if not url.startswith(("http://", "https://")) or not host or host == canvas:
+                return
+            entry = found.setdefault(url, (label, []))
+            if where not in entry[1]:
+                entry[1].append(where)
+
+        for it in self.store.records(cid, "moduleItem", include_orphans=False):
+            e = it["extra"]
+            if e.get("type") in ("ExternalUrl", "ExternalTool") and e.get("external_url"):
+                add(e["external_url"], it["title"], "Modules")
+        for kind in self._LINK_KINDS:
+            for r in self.store.records(cid, kind, include_orphans=False):
+                path = self.layout.root / r["local_path"] if r.get("local_path") else None
+                if not path or not path.is_file():
+                    continue
+                for tag in hs.scan_tags(path.read_text(encoding="utf-8", errors="replace")):
+                    href = tag.attr("href") if tag.name == "a" else None
+                    if href:
+                        add(hs.decode_entities(href), "", r["title"] or kind)
+        if not found:
+            return '<p class="muted">This course links to no outside websites.</p>'
+        lis = "".join(
+            f'<li><a href="{esc(url)}" rel="noopener noreferrer">{esc(label or url)}</a>'
+            f'<span class="row-sub muted">{esc(url if label else "")}{" · " if label else ""}'
+            f'on {esc(", ".join(where[:5]))}</span></li>'
+            for url, (label, where) in sorted(found.items(), key=lambda kv: (kv[1][0] or kv[0]).lower()))
+        return (f'<p class="muted">{len(found)} link(s) to other websites. They need the internet '
+                f'and may have changed since.</p><ul class="rows">{lis}</ul>')
+
+    def _manifest(self) -> str:
+        """Every saved file with its size and SHA-256, to check the archive later
+        (or a copy of it) is complete and unchanged."""
+        import csv
+        import io
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        w.writerow(["Path", "Bytes", "SHA-256", "Saved"])
+        for a in sorted(self.store.assets(state="complete"), key=lambda a: a["relative_path"]):
+            w.writerow([a["relative_path"], a.get("bytes") or 0, a.get("sha256") or "",
+                        a.get("last_downloaded_at") or ""])
+        return "\ufeff" + buf.getvalue()
 
     # ------------------------------------------------------------------ grades
     def _grades_csv(self, cid: int) -> str:

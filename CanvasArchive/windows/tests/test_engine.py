@@ -719,3 +719,24 @@ def test_search_finds_words_inside_downloaded_documents(tmp_path, monkeypatch):
     engine.run(course_ids=[7])                       # unchanged files: not read again
     assert reads.count("Slides.pptx") == 1 and len(reads) == len(set(reads)), reads
     assert index.search("propensity")
+
+
+def test_a_zip_a_teacher_uploads_is_unpacked_beside_it_safely(tmp_path):
+    import io
+    import zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("Week 1/notes.txt", "hello")
+        z.writestr("data.csv", "a,b\n1,2\n")
+        z.writestr("../../escape.txt", "should never be written")
+        z.writestr("/abs.txt", "nor this")
+    fake, engine, layout, store, index = build(tmp_path)
+    fake.files[0].update(display_name="Pack.zip", filename="pack.zip", size=len(buf.getvalue()))
+    fake.file_bytes["70"] = buf.getvalue()
+    engine.run(course_ids=[7])
+    folder = layout.course_dir("ECON101", 7) / "files/Readings/Pack (unzipped)"
+    assert (folder / "Week 1/notes.txt").read_text() == "hello"
+    assert (folder / "data.csv").is_file()
+    assert not any(p.name == "escape.txt" for p in layout.root.parent.rglob("escape.txt"))
+    assert not (folder / "abs.txt").exists()          # absolute paths are skipped too
+    assert (layout.course_dir("ECON101", 7) / "files/Readings/Pack.zip").is_file()
