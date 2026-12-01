@@ -1459,6 +1459,7 @@ class SyncEngine(ExtrasMixin, GroupsMixin, UserLevelMixin):
         # files
         files_written: list[tuple[str, dict]] = []
         superseded: dict[str, str] = {}
+        too_big: set = set()   # files over the size limit: not fetched through page links either
         for f in [dict(x, _key=str(x["id"])) for x in g.files] + group_files:
             if cancel.is_cancelled:
                 break
@@ -1474,7 +1475,15 @@ class SyncEngine(ExtrasMixin, GroupsMixin, UserLevelMixin):
                                 size_bytes=f["size"], prior_size_bytes=(ep or {}).get("size_bytes"),
                                 locked_for_user=f["locked"], unlock_at=parse_iso(f["unlock_at"]),
                                 lock_at=parse_iso(f["lock_at"])))
-            if v.action in (syncdiff.CREATE, syncdiff.UPDATE_REVISION, syncdiff.RETRY_FAILED):
+            limit = self.media.max_file_bytes
+            skipped = None
+            if (limit and (f.get("size") or 0) > limit
+                    and v.action in (syncdiff.CREATE, syncdiff.UPDATE_REVISION, syncdiff.RETRY_FAILED)):
+                skipped = (f"not downloaded: {f['size'] / 1e6:.0f} MB is over your size limit "
+                           f"of {limit / 1e6:.0f} MB")
+                too_big.add(f["id"])
+            if skipped is None and v.action in (syncdiff.CREATE, syncdiff.UPDATE_REVISION,
+                                                syncdiff.RETRY_FAILED):
                 edited = (v.action == syncdiff.UPDATE_REVISION and ep and ep.get("local_path")
                           and self._edited_by_student(ep["local_path"]))
                 if edited:
@@ -1498,14 +1507,22 @@ class SyncEngine(ExtrasMixin, GroupsMixin, UserLevelMixin):
             fullpath = f.get("_full") or (
                 (g.folder_names.get(f.get("folder_id") or -1, "") + "/"
                  if g.folder_names.get(f.get("folder_id") or -1) else "") + f["name"])
+            saved_before = bool(ep and ep.get("local_path") and (self.layout.root / ep["local_path"]).is_file())
             files_written.append((fkey, {
-                "title": f["name"], "canvas_id": f["id"], "local_path": rel_root,
-                "content_hash": f["md5"], "canvas_updated_at": f["updated_at"], "etag": None,
-                "size_bytes": f["size"], "locked": f["locked"], "unlock_at": f["unlock_at"],
+                "title": f["name"], "canvas_id": f["id"],
+                # Skipped and never saved: no path, so nothing links to a missing file
+                # and the next sync (with a higher limit) downloads it.
+                "local_path": None if skipped and not saved_before else rel_root,
+                # A skipped file keeps no date, size or hash, so the next sync sees it
+                # as not yet downloaded (and fetches it once the limit allows).
+                "content_hash": None if skipped else f["md5"],
+                "canvas_updated_at": None if skipped else f["updated_at"], "etag": None,
+                "size_bytes": None if skipped else f["size"], "locked": f["locked"], "unlock_at": f["unlock_at"],
                 "lock_at": f["lock_at"], "parent_key": str(f.get("folder_id") or ""),
                 "extra": {"full_path": fullpath, "content_type": f["content_type"],
-                          "hidden": f["hidden"], "url": strip_secrets(f["url"])},
-                "action": v.action, "reason": v.reason, "planned": planned}))
+                          "hidden": f["hidden"], "url": strip_secrets(f["url"]),
+                          **({"skipped": skipped} if skipped else {})},
+                "action": v.action, "reason": skipped or v.reason, "planned": planned}))
 
         # extras: official grade, staff, sections, events, outcomes
         no_orphan: set[str] = set()
@@ -1525,6 +1542,8 @@ class SyncEngine(ExtrasMixin, GroupsMixin, UserLevelMixin):
             deduped, seen_ref = [], set()
             for r in refs:
                 k = f"id:{r.canvas_file_id}" if r.canvas_file_id is not None else f"url:{r.original_url}"
+                if r.canvas_file_id in too_big:
+                    continue
                 if k not in seen_ref:
                     seen_ref.add(k)
                     deduped.append(r)

@@ -47,6 +47,7 @@ class MediaPreferences:
     images: ImageStrategy = ImageStrategy.LOCALIZE_ALL
     canvas_studio: str = "downloadWhenPermitted"   # | "embedOnly"
     lecture_audio: bool = False    # also keep Studio's audio-only copy (`<video stem>.m4a`)
+    max_file_bytes: int = 0        # course files bigger than this aren't downloaded (0: no limit)
 
 
 @dataclass(frozen=True)

@@ -294,6 +294,11 @@ class App:
             self.settings.download_youtube = bool(data["download_youtube"])
         if "lecture_audio" in data:
             self.settings.lecture_audio = bool(data["lecture_audio"])
+        if "max_file_mb" in data:
+            try:
+                self.settings.max_file_mb = max(0, min(100_000, int(data["max_file_mb"] or 0)))
+            except (TypeError, ValueError):
+                pass
         if data.get("studio") in ("downloadWhenPermitted", "embedOnly"):
             self.settings.studio = data["studio"]
         if data.get("images") in ("localizeAll", "localizeCanvasAndKnownCDNs", "keepRemote"):

@@ -740,3 +740,19 @@ def test_a_zip_a_teacher_uploads_is_unpacked_beside_it_safely(tmp_path):
     assert not any(p.name == "escape.txt" for p in layout.root.parent.rglob("escape.txt"))
     assert not (folder / "abs.txt").exists()          # absolute paths are skipped too
     assert (layout.course_dir("ECON101", 7) / "files/Readings/Pack.zip").is_file()
+
+
+def test_files_over_the_size_limit_are_skipped_and_said_so(tmp_path):
+    from canvasarchive.pipeline import MediaPreferences
+    fake, engine, layout, store, index = build(tmp_path)
+    engine.media = MediaPreferences(max_file_bytes=10)
+    engine.run(course_ids=[7])
+    course = layout.course_dir("ECON101", 7)
+    assert not (course / "files/Readings/Slides.pdf").exists()       # Canvas says 11 bytes: over 10
+    assert (course / "files/Readings/diagram.png").is_file()         # small enough
+    slides = store.record(7, "file", "70")
+    assert slides["local_path"] is None and "size limit" in (slides["extra"].get("skipped") or "")
+    # Raising the limit later downloads it on the next sync.
+    engine.media = MediaPreferences()
+    engine.run(course_ids=[7])
+    assert (course / "files/Readings/Slides.pdf").is_file()
