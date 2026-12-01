@@ -120,6 +120,18 @@ class ExtrasMixin:
                           "address": ev.get("location_address"), "html_url": ev.get("html_url"),
                           "description": plain_text(ev.get("description") or "")}})
 
+        # ---- the course's grading scale (letter-grade bands), when students may see it
+        scales = self._optional(lambda: self._list(f"courses/{course_id}/grading_standards"))
+        if scales is None:
+            skip.add("gradingScale")
+        for sc in _dicts(scales):
+            sid = _int(sc.get("id"))
+            bands = [{"name": b.get("name"), "value": b.get("value")} for b in _dicts(sc.get("grading_scheme"))
+                     if isinstance(b.get("value"), (int, float)) and b.get("name")]
+            if sid is not None and bands:
+                add("gradingScale", str(sid), {"title": sc.get("title") or "Grading scale", "canvas_id": sid,
+                                               "extra": {"bands": bands}})
+
         # ---- learning outcomes (the student's own results)
         uid = self._user_id()
         if uid is not None:

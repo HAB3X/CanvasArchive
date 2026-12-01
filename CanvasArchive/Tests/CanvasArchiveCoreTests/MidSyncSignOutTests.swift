@@ -74,7 +74,7 @@ struct MidSyncSignOutTests {
 
     /// Requests one plan + sync of this course makes; measured, so the test
     /// signs out at every point of a real sync and never after its end.
-    private static let requestsPerSync = 27
+    private static let requestsPerSync = 28
 
     @Test("Nothing saved earlier is marked as removed from Canvas",
           arguments: Array(1..<requestsPerSync))

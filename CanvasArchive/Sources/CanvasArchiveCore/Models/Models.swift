@@ -67,6 +67,12 @@ public final class Course {
     public var bannerImageLocalPath: String?      // downloaded course card image, archive-relative
     /// Name of the Canvas sub-account the course sits in (see `CourseKind`).
     public var accountName: String?
+    /// The course's letter-grade bands, as Canvas sent them (JSON), when students may see them.
+    public var gradingScaleData: Data?
+    public var gradingScale: [GradingBand] {
+        get { gradingScaleData.flatMap { try? JSONDecoder().decode([GradingBand].self, from: $0) } ?? [] }
+        set { gradingScaleData = newValue.isEmpty ? nil : try? JSONEncoder().encode(newValue) }
+    }
     public var defaultView: String?               // "modules" | "syllabus" | "wiki" ...
     public var startAt: Date?
     public var endAt: Date?

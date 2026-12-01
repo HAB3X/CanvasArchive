@@ -19,3 +19,16 @@ struct UpdateCheckTests {
         #expect(UpdateCheck.decide(tag: "v0.4.0", htmlURL: nil, current: "dev").state == .unknown)
     }
 }
+
+@Suite("A course's grading scale")
+struct GradingScaleTests {
+    @Test("Canvas's grading_standards decode into bands, kept as JSON on the course")
+    func decode() throws {
+        let json = #"[{"id":3,"title":"Griffith grades","grading_scheme":[{"name":"HD","value":0.85},{"name":"F","value":0}]}]"#
+        let standards = try CanvasJSON.decoder().decode([CanvasGradingStandardDTO].self, from: Data(json.utf8))
+        #expect(standards.first?.bands == [GradingBand(name: "HD", value: 0.85), GradingBand(name: "F", value: 0)])
+        let course = Course(canvasID: 7, name: "Economics", courseCode: "ECON101")
+        course.gradingScale = standards[0].bands
+        #expect(course.gradingScale.map(\.name) == ["HD", "F"])
+    }
+}

@@ -660,6 +660,8 @@ struct PlaceholderDraft: Sendable {
 struct CourseSyncResult: Sendable {
     var courseCanvasID: Int
     var accountName: String? = nil
+    /// The course's letter-grade bands, when students may see them (nil: unknown).
+    var gradingScale: [GradingBand]? = nil
     var name: String
     var courseCode: String
     var term: String?
@@ -1274,6 +1276,7 @@ struct CourseGraph: Sendable {
     var folderFullNames: [Int: String]
     var quizzes: [QuizRaw] = []
     var calendarEvents: [CanvasCalendarEventDTO] = []
+    var gradingScale: [GradingBand]? = nil
     var groups: [GroupRaw] = []
     /// Linked files Canvas refused or no longer has; not downloaded.
     var unavailableFileIDs: Set<Int> = []
@@ -1702,7 +1705,14 @@ extension IncrementalSyncEngine {
         // --- calendar events and the student's groups (full syncs only) ---
         var calendarEvents: [CanvasCalendarEventDTO] = []
         var groups: [GroupRaw] = []
+        var gradingScale: [GradingBand]?
         if withPageBodies, courseFetched, !cancellation.isCancelled {
+            // Most schools hide these from students: a refusal just means "none shown".
+            if let standards = try? await api.all(canvasReq("courses/\(courseID)/grading_standards",
+                                                              [canvasQ("per_page", "100")]),
+                                                  as: CanvasGradingStandardDTO.self) {
+                gradingScale = standards.first.map { $0.bands } ?? []
+            }
             calendarEvents = await guardedList("calendar", key, ledger, {
                 try await api.all(canvasReq("calendar_events", [
                     canvasQ("context_codes[]", "course_\(courseID)"), canvasQ("type", "event"),
@@ -1729,6 +1739,7 @@ extension IncrementalSyncEngine {
             folderFullNames: folderFullNames,
             quizzes: quizzes,
             calendarEvents: calendarEvents,
+            gradingScale: gradingScale,
             groups: groups,
             unavailableFileIDs: unavailableFileIDs
         )
@@ -2530,7 +2541,8 @@ extension IncrementalSyncEngine {
         if !batchFailures.isEmpty { await ledger.record(contentsOf: batchFailures) }
 
         return CourseSyncResult(
-            courseCanvasID: courseID, accountName: graph.accountName, name: graph.name, courseCode: code, term: graph.term,
+            courseCanvasID: courseID, accountName: graph.accountName, gradingScale: graph.gradingScale,
+            name: graph.name, courseCode: code, term: graph.term,
             defaultView: graph.defaultView, startAt: graph.startAt, endAt: graph.endAt,
             courseUpdatedAt: graph.courseUpdatedAt, courseContentHash: courseContentHash,
             bannerRelativePath: bannerRelativePath,
@@ -2865,6 +2877,7 @@ extension IncrementalSyncEngine {
         }
         course.name = r.name
         course.accountName = r.accountName
+        if let scale = r.gradingScale { course.gradingScale = scale }
         course.courseCode = r.courseCode
         course.term = r.term
         course.defaultView = r.defaultView

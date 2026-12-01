@@ -104,3 +104,13 @@ def test_a_deadlines_only_calendar(tmp_path):
     assert "Assignment 1: Essay" in deadlines
     assert "Midterm review session" in everything and "Midterm review session" not in deadlines
     assert 'href="deadlines.ics"' in layout.index_html.read_text(encoding="utf-8")
+
+
+def test_the_course_grading_scale_when_canvas_shows_it(tmp_path):
+    fake, engine, layout, store, index = build(tmp_path)
+    fake.grading_standards = [{"id": 3, "title": "Griffith grades", "grading_scheme": [
+        {"name": "HD", "value": 0.85}, {"name": "D", "value": 0.75}, {"name": "F", "value": 0}]}]
+    engine.run(course_ids=[7])
+    StaticSiteExporter(store, layout).export()
+    page = (layout.course_dir("ECON101", 7) / "grades.html").read_text(encoding="utf-8")
+    assert "Griffith grades" in page and "<td>HD</td><td>85% and above</td>" in page

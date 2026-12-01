@@ -645,6 +645,11 @@ class StaticSiteExporter:
                            f'{esc(state)}{esc(" · " + stats if stats else "")}</span></li>')
             out.append(f'<h3>{esc(name)}<span class="muted small">{esc(weight + pct)}</span></h3>'
                        f'<ul class="rows">{"".join(lis)}</ul>')
+        for scale in self.store.records(cid, "gradingScale", include_orphans=False):
+            bands = scale["extra"].get("bands") or []
+            rows = "".join(f"<tr><td>{esc(b['name'])}</td><td>{_trim(round(b['value'] * 100, 1))}% and above</td></tr>"
+                           for b in bands)
+            out.append(f'<h3>{esc(scale["title"])}</h3><table class="grading-scale">{rows}</table>')
         if outcomes:
             lis = []
             for o in outcomes:

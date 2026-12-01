@@ -928,7 +928,7 @@ class SyncEngine(ExtrasMixin, GroupsMixin, UserLevelMixin):
         out: dict[str, dict[str, dict]] = {}
         for kind in ("syllabus", "page", "pageRevision", "assignment", "quiz", "announcement",
                      "discussion", "module", "moduleItem", "file", "person", "section", "event",
-                     "outcome", "courseGrade", "group", "groupPage", "groupDiscussion"):
+                     "outcome", "gradingScale", "courseGrade", "group", "groupPage", "groupDiscussion"):
             out[kind] = {r["key"]: r for r in self.store.records(course_id, kind)}
         return out
 
@@ -1936,7 +1936,7 @@ class SyncEngine(ExtrasMixin, GroupsMixin, UserLevelMixin):
         # kinds that exist locally but were not seen at all this run
         for kind in ("syllabus", "page", "pageRevision", "assignment", "quiz", "announcement",
                      "discussion", "module", "moduleItem", "file", "person", "section", "event",
-                     "outcome", "courseGrade", "group", "groupPage", "groupDiscussion"):
+                     "outcome", "gradingScale", "courseGrade", "group", "groupPage", "groupDiscussion"):
             if kind not in r["seen"] and kind not in skip_orphans:
                 store.mark_orphans(cid, kind, set())
         return discovered, updated

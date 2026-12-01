@@ -464,6 +464,24 @@ public struct CanvasRubricSettingsDTO: Decodable, Sendable {
     }
 }
 
+/// One letter-grade band of a grading scale: `name` from `value` (0–1) up.
+public struct GradingBand: Codable, Sendable, Equatable {
+    public var name: String
+    public var value: Double
+    public init(name: String, value: Double) { self.name = name; self.value = value }
+}
+
+/// `GET /courses/:id/grading_standards` entry.
+public struct CanvasGradingStandardDTO: Decodable, Sendable {
+    public var title: String?
+    public var gradingScheme: [GradingBand]?
+    public var bands: [GradingBand] { gradingScheme ?? [] }
+    private enum CodingKeys: String, CodingKey {
+        case title
+        case gradingScheme = "grading_scheme"
+    }
+}
+
 /// `score_statistics` on an assignment: the class's mean, lowest and highest mark.
 public struct CanvasScoreStatisticsDTO: Codable, Sendable, Equatable {
     public var mean: Double?

@@ -37,6 +37,14 @@ struct CourseWhatIfView: View {
                 Form {
                     currentSection(course)
                     targetSection(course)
+                    if !course.gradingScale.isEmpty {
+                        Section("Grading scale") {
+                            ForEach(course.gradingScale, id: \.name) { band in
+                                LabeledContent(band.name,
+                                               value: (band.value * 100).formatted(.number.precision(.fractionLength(0...1))) + "% and above")
+                            }
+                        }
+                    }
                 }
                 .formStyle(.grouped)
             } else {

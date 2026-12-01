@@ -17,6 +17,7 @@ class FakeCanvas:
         self.host = urlsplit(base).hostname
         self.requests: list[httpx.Request] = []
         self.signed_out = False   # Canvas refuses the sign-in (an expired session)
+        self.grading_standards: list = []   # most schools hide these from students
         self.sign_out_after: int | None = None   # ...from this many API requests on
         self.api_requests = 0
         self.pages = {
@@ -159,6 +160,8 @@ class FakeCanvas:
                                 "replies": [{"id": "2", "user_name": "Prof X",
                                              "message": "<p>Welcome Sam</p>",
                                              "created_at": "2026-08-04T02:00:00Z"}]}]})
+        if p == "courses/7/grading_standards":
+            return j(self.grading_standards)
         if p == "courses/7/quizzes":
             return j(self.quizzes)
         if p.startswith("courses/7/quizzes/") and p.endswith("/submissions"):
