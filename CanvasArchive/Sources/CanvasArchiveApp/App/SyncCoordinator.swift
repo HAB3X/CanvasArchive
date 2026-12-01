@@ -173,6 +173,9 @@ final class SyncCoordinator: SyncProgressReporting {
     private(set) var perCourse: [Int: CourseSyncStatus] = [:]
     private(set) var discoveredCourses: [DiscoveredCourse] = []
     private(set) var currentPlan: SyncPlanSummary?
+    /// "2.4 MB/s · about 3 min left" while a sync runs.
+    private(set) var throughputLabel: String?
+    @ObservationIgnored private var meter = ThroughputMeter()
     private(set) var lastRun: SyncRunResult?
     private(set) var lastError: String?
 
@@ -256,6 +259,8 @@ final class SyncCoordinator: SyncProgressReporting {
         phase = .discovering
         progressFraction = 0
         bytesDownloaded = 0
+        meter.reset()
+        throughputLabel = nil
         lastError = nil
         workTask = Task { [self, cancellation] in
             defer { self.workTask = nil; self.drainPending() }
@@ -331,6 +336,8 @@ final class SyncCoordinator: SyncProgressReporting {
         phase = .discovering
         progressFraction = 0
         bytesDownloaded = 0
+        meter.reset()
+        throughputLabel = nil
         lastError = nil
         seedPerCourse(fromIDs: courseCanvasIDs)
         workTask = Task { [self, cancellation] in
@@ -447,6 +454,13 @@ final class SyncCoordinator: SyncProgressReporting {
         let statuses = perCourse.values
         if !statuses.isEmpty {
             progressFraction = statuses.map(\.fraction).reduce(0, +) / Double(statuses.count)
+        }
+        if progress.phase == .done {
+            meter.reset()
+            throughputLabel = nil
+        } else {
+            meter.record(bytes: bytesDownloaded, fraction: progressFraction)
+            throughputLabel = meter.label
         }
     }
 

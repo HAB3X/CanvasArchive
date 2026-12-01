@@ -45,7 +45,7 @@ function render(job) {
   document.querySelectorAll("[data-sync]").forEach(b => b.disabled = busy);
   $("prog").hidden = !busy && !job.message;
   $("prog").max = Math.max(1, job.total); $("prog").value = job.done;
-  $("status").textContent = job.message || "";
+  $("status").textContent = (job.message || "") + (job.left ? " · " + job.left : "");
   $("log").hidden = !job.log.length; $("log").textContent = job.log.join("\n");
 }
 async function start(ids) {

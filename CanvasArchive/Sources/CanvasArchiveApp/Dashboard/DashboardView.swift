@@ -182,6 +182,10 @@ struct DashboardView: View {
                         Text("· \(Format.bytes(coord.bytesDownloaded))")
                             .font(.caption).foregroundStyle(.secondary)
                     }
+                    if let rate = coord.throughputLabel {
+                        Text("· \(rate)")
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }
                     Button("Queue") {
                         NotificationCenter.default.post(name: .requestDownloadQueue, object: nil)
                     }

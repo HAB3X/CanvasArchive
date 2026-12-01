@@ -29,6 +29,7 @@ from . import canvas_url, credentials, schedule
 from .client import CanvasClient, SignedOutError, UnauthorizedError, cookie_secret
 from .config import Services, Settings, build_services, load_settings, open_archive, save_settings
 from .engine import Cancellation
+from .pace import PaceMeter
 from .exporter import StaticSiteExporter
 from .signin import LongSignIn, SignInWatcher, request_long_sign_in, revoke_long_sign_in, verify_with_canvas
 from .textutil import iso, redact
@@ -47,11 +48,13 @@ class JobState:
         self.message = ""
         self.log: list[str] = []
         self.cancel: Optional[Cancellation] = None
+        self.pace = PaceMeter()
 
     def snapshot(self) -> dict:
         with self.lock:
             return {"running": self.running, "done": self.done, "total": self.total,
-                    "message": self.message, "log": self.log[-60:]}
+                    "message": self.message, "log": self.log[-60:],
+                    "left": self.pace.label() if self.running else ""}
 
 
 # report(state, message, secret): state is "waiting", "done" or "failed";
@@ -356,6 +359,7 @@ class App:
                 return {"error": "A sync is already running."}
             self.job.running = True
             self.job.done = self.job.total = 0
+            self.job.pace = PaceMeter()
             self.job.message = "Starting…"
             self.job.log = []
             self.job.cancel = Cancellation()
@@ -373,6 +377,7 @@ class App:
         with self.job.lock:
             if total:
                 self.job.done, self.job.total = done, total
+                self.job.pace.record(done, total)
             self.job.message = f"{phase}: {detail}" if detail else phase
         if detail:
             self._log(f"{phase} {detail}")
