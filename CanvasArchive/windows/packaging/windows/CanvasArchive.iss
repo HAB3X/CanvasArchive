@@ -18,6 +18,7 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 UninstallDisplayIcon={app}\CanvasArchive.exe
+SetupIconFile=..\..\build\icons\app.ico
 
 [Files]
 Source: "..\..\dist\CanvasArchive.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -28,7 +29,7 @@ Name: "{group}\CanvasArchive"; Filename: "{app}\CanvasArchive.exe"
 Name: "{autodesktop}\CanvasArchive"; Filename: "{app}\CanvasArchive.exe"; Tasks: desktopicon
 
 [Tasks]
-Name: "desktopicon"; Description: "Create a &desktop shortcut"; Flags: unchecked
+Name: "desktopicon"; Description: "Create a &desktop shortcut"
 
 [Run]
 Filename: "{app}\CanvasArchive.exe"; Description: "Open CanvasArchive"; Flags: nowait postinstall skipifsilent

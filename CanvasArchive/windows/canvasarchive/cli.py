@@ -245,6 +245,16 @@ def cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_window_check(_: argparse.Namespace) -> int:
+    """Exit 0 if the Linux window toolkit can start here. Qt aborts the whole
+    process when it can't (a missing system library), so desktop.py runs this
+    in a child process before opening the window."""
+    from PyQt6.QtWebEngineWidgets import QWebEngineView  # noqa: F401  loads WebEngine's libraries
+    from PyQt6.QtWidgets import QApplication
+    QApplication([])
+    return 0
+
+
 def cmd_app(_: argparse.Namespace) -> int:
     from .desktop import run
     return run()
@@ -295,6 +305,7 @@ def main(argv: list[str] | None = None) -> int:
     dr.add_argument("--archive")
     dr.set_defaults(fn=cmd_doctor)
     sub.add_parser("app", help="open the CanvasArchive window (what double-clicking does)").set_defaults(fn=cmd_app)
+    sub.add_parser("window-check", help=argparse.SUPPRESS).set_defaults(fn=cmd_window_check)
     sv = sub.add_parser("serve", help="run the local web UI in your web browser")
     sv.add_argument("--port", type=int, default=8765)
     sv.add_argument("--no-browser", action="store_true")

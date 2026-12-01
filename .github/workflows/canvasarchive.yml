@@ -1,0 +1,134 @@
+# CanvasArchive: test on every system, build the downloads, check each one
+# starts, and (for a v* tag) put them on a DRAFT release for a person to publish.
+name: canvasarchive
+on:
+  workflow_dispatch:
+  push:
+    branches: [canvasarchive-scaffold, main]
+    tags: ["v*"]
+  pull_request:
+
+env:
+  VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v0.0.0-dev' }}
+
+jobs:
+  python-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.10", "3.13"]
+    runs-on: ${{ matrix.os }}
+    defaults: { run: { working-directory: CanvasArchive/windows } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "${{ matrix.python }}" }
+      - run: python -m pip install -e ".[dev]"
+      - run: python -m pytest -q
+
+  swift-tests:
+    runs-on: macos-26
+    defaults: { run: { working-directory: CanvasArchive } }
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift --version
+      - run: swift test
+
+  windows:
+    needs: python-tests
+    runs-on: windows-latest
+    defaults: { run: { working-directory: CanvasArchive/windows } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: python -m pip install -e ".[app]" pyinstaller pillow
+      - run: python packaging/build.py
+      - name: The app opens its own window
+        run: python packaging/smoke_test.py dist/CanvasArchive.exe
+      - run: choco install innosetup -y --no-progress
+      - name: Installer and portable copy
+        run: |
+          $v = "${{ env.VERSION }}".TrimStart("v")
+          iscc packaging\windows\CanvasArchive.iss /DAppVersion=$v
+          Copy-Item dist\CanvasArchive.exe "dist\CanvasArchive-$v-windows-portable.exe"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            CanvasArchive/windows/dist/CanvasArchive-Setup-*.exe
+            CanvasArchive/windows/dist/CanvasArchive-*-windows-portable.exe
+
+  linux:
+    needs: python-tests
+    runs-on: ubuntu-22.04   # older system libraries, so the build runs on more Linux versions
+    defaults: { run: { working-directory: CanvasArchive/windows } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Libraries Qt needs, and a virtual screen
+        run: >
+          sudo apt-get update && sudo apt-get install -y xvfb libegl1 libgl1 libnss3 libxkbcommon-x11-0
+          libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0
+          libxcb-shape0 libxcb-xinerama0 libxcomposite1 libxdamage1 libxrandr2 libxtst6 libasound2
+          gnome-keyring dbus-x11 file
+      - run: python -m pip install -e ".[app]" pyinstaller pillow
+      - run: python packaging/build.py
+      - name: The app opens its own window
+        run: xvfb-run -a dbus-run-session -- python packaging/smoke_test.py dist/CanvasArchive/CanvasArchive
+      - name: Make the AppImage
+        run: |
+          curl -fsSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool
+          APPIMAGE_EXTRACT_AND_RUN=1 APPIMAGETOOL=$PWD/appimagetool packaging/linux/make-appimage.sh "${VERSION#v}"
+      - name: The AppImage opens its own window
+        run: |
+          chmod +x dist/*.AppImage
+          APPIMAGE_EXTRACT_AND_RUN=1 xvfb-run -a dbus-run-session -- python packaging/smoke_test.py dist/*.AppImage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            CanvasArchive/windows/dist/*.AppImage
+            CanvasArchive/windows/dist/*.tar.gz
+
+  mac:
+    needs: swift-tests
+    runs-on: macos-26
+    defaults: { run: { working-directory: CanvasArchive } }
+    steps:
+      - uses: actions/checkout@v4
+      - run: softwareupdate --install-rosetta --agree-to-license
+      - run: ./make-dmg.sh "${VERSION#v}"
+      - uses: actions/upload-artifact@v4
+        with: { name: mac, path: CanvasArchive/dist/*.dmg }
+
+  mac-intel:
+    needs: mac
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: mac }
+      - name: The app starts on an Intel Mac
+        run: |
+          hdiutil attach -nobrowse -mountpoint /tmp/ca CanvasArchive-*-mac.dmg
+          /tmp/ca/CanvasArchive.app/Contents/MacOS/CanvasArchiveApp --self-check
+          hdiutil detach /tmp/ca
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, linux, mac, mac-intel]
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: artifacts }
+      - name: Draft the release (a person publishes it)
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: >
+          gh release create "$GITHUB_REF_NAME" artifacts/*/*
+          --draft --title "CanvasArchive $GITHUB_REF_NAME"
+          --notes-file "CanvasArchive/release-notes/$GITHUB_REF_NAME.md"

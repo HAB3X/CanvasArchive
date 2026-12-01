@@ -1,4 +1,7 @@
-# CanvasArchive — Windows / Linux / macOS (Python)
+# CanvasArchive — Windows and Linux app (Python)
+
+People installing the app: see the [main README](../../README.md). This page
+is for developers.
 
 A cross-platform port of the Swift `CanvasArchive` app: it turns a student's
 Canvas LMS enrolment into an offline archive — a single portable folder that
@@ -11,9 +14,22 @@ writes the same on-disk layout as the Swift engine.
 
 > **Status.** Feature-complete against the Swift engine and covered by an
 > end-to-end test against an in-memory fake Canvas (`tests/fakecanvas.py`).
-> **Never run against a real Canvas, and never run on Windows or Linux** — the
-> test suite passed on macOS only. The GitHub Actions workflow runs it on all
-> three; treat the first green run there as the real signal.
+> Not yet run against a real Canvas. The GitHub Actions workflow tests it on
+> Windows, Linux and macOS and starts each built app to check its window opens;
+> see HANDOFF.md for what has actually passed there.
+
+## The app window and guided setup
+
+Double-clicking the built app runs `canvasarchive app` (`desktop.py`): the web
+UI in a window of its own (pywebview: Edge WebView2 on Windows, Qt WebEngine
+on Linux). A first launch shows four steps (`static/index.html`, `app.js`):
+Canvas address, sign in, folder, courses. Signing in opens the school's Canvas
+login in a second window; `signin.py` watches it, checks the session cookies
+with `GET /api/v1/users/self`, and keeps them in the OS credential store. If
+the toolkit can't start (no WebView2, missing Linux libraries — Linux checks
+first with `window-check`, because Qt aborts rather than raising), the page
+opens in the browser with a Quit button and the manual sign-in ways. Logs go to
+`canvasarchive.log` in the config folder.
 
 ## Use it
 
@@ -30,15 +46,15 @@ canvasarchive login --cookies  # or a browser's canvas_session + _csrf_token, wh
 canvasarchive sync --dry-run   # show what would change
 canvasarchive sync             # download / update; rebuilds the static site
 canvasarchive search essay     # full-text search
-canvasarchive serve            # local web UI at http://127.0.0.1:8765
+canvasarchive app              # the app window (needs pip install -e ".[app]")
+canvasarchive serve            # the same UI in your browser at http://127.0.0.1:8765
 canvasarchive doctor           # checks your token, Canvas address, folders; says how to fix problems
 canvasarchive report           # what changed / failed in the last sync
 canvasarchive verify --deep --repair   # find damaged or missing files, re-fetch on next sync
 canvasarchive schedule install --at 07:30   # daily automatic sync
 ```
 
-With no arguments, `python -m canvasarchive` (and the packaged executable) opens
-the web UI. Open `<archive>/index.html` directly to browse offline — it needs no
+With no arguments the packaged executable opens the app window. Open `<archive>/index.html` directly to browse offline — it needs no
 server. Create a token in Canvas under Account → Settings → New Access Token.
 
 Credentials live in Windows Credential Manager, the macOS Keychain, or the Linux
@@ -74,13 +90,16 @@ instead.
 ## Build an executable
 
 ```bash
-pip install pyinstaller
-python packaging/build.py        # -> dist/CanvasArchive(.exe)
+pip install -e ".[app]" pyinstaller pillow
+python packaging/build.py                    # Windows: dist/CanvasArchive.exe   Linux: dist/CanvasArchive/
+packaging/linux/make-appimage.sh 0.2.0       # Linux: wrap it as an AppImage + .tar.gz
+python packaging/smoke_test.py <built app>   # starts it and checks the window opened
 ```
 
-CI builds one per OS on a tag or manual dispatch (see
-`../../.github/workflows/python-port.yml`). The maths payload (KaTeX/MathJax) is
-copied from the Swift project's `Resources/vendor` at build time.
+CI (`../../.github/workflows/canvasarchive.yml`) builds and smoke-tests every
+download, then makes a draft release for a `v*` tag. The maths payload
+(KaTeX/MathJax) is copied from the Swift project's `Resources/vendor` at build
+time; the build fails without it.
 
 ## Differences from the Swift app (deliberate)
 

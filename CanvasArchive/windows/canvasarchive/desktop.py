@@ -12,6 +12,7 @@ opens in the web browser instead, with a Quit button; the reason is logged.
 from __future__ import annotations
 
 import logging
+import subprocess
 import sys
 import threading
 import webbrowser
@@ -86,6 +87,20 @@ def _setup_logging() -> None:
                         format="%(asctime)s %(levelname)s %(message)s")
 
 
+def _linux_window_problem() -> Optional[str]:
+    """Why Qt can't open a window here, or None. Qt aborts the process when a
+    system library is missing, so ask a child process first."""
+    me = [sys.executable] if getattr(sys, "frozen", False) else [
+        sys.executable, "-c", "from canvasarchive.cli import main; raise SystemExit(main())"]
+    try:
+        done = subprocess.run(me + ["window-check"], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return str(e)
+    if done.returncode == 0:
+        return None
+    return (done.stderr.strip().splitlines() or [f"exit status {done.returncode}"])[-1]
+
+
 def run() -> int:
     _setup_logging()
     try:
@@ -93,12 +108,18 @@ def run() -> int:
     except ImportError as e:
         log.warning("no window toolkit (%s); opening in the web browser", e)
         return _run_in_browser()
+    if sys.platform.startswith("linux"):
+        problem = _linux_window_problem()
+        if problem:
+            log.warning("the Qt window can't start (%s); opening in the web browser", problem)
+            return _run_in_browser()
 
     bridge = WindowBridge(webview)
     app = App(windows=bridge)
     server = make_server(app, 0)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_address[1]}/"
+    log.info("serving %s in the app window", url)
     bridge.main_window = webview.create_window("CanvasArchive", url, width=1120, height=820,
                                                min_size=(760, 560))
     try:
@@ -119,7 +140,9 @@ def _run_in_browser() -> int:
     app = App(on_quit=stopped.set)
     server = make_server(app, 0)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    webbrowser.open(f"http://127.0.0.1:{server.server_address[1]}/")
+    url = f"http://127.0.0.1:{server.server_address[1]}/"
+    log.info("serving %s in the web browser", url)
+    webbrowser.open(url)
     try:
         stopped.wait()
     except KeyboardInterrupt:
