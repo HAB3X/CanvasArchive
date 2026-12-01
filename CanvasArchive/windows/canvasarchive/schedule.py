@@ -30,20 +30,23 @@ class Plan:
     description: str = ""
 
 
-def sync_command(archive: Optional[str] = None) -> list[str]:
-    """The command line a scheduler should run."""
-    base = ([sys.executable] if not getattr(sys, "frozen", False)
-            else [sys.executable])
-    if not getattr(sys, "frozen", False):
-        base += ["-m", "canvasarchive"]
+def sync_command(archive: Optional[str] = None, notify: bool = False) -> list[str]:
+    """The command line a scheduler should run. An AppImage runs from a new
+    temporary folder each time, so the job names the AppImage file itself."""
+    if getattr(sys, "frozen", False):
+        base = [os.environ.get("APPIMAGE") or sys.executable]
+    else:
+        base = [sys.executable, "-m", "canvasarchive"]
     cmd = base + ["sync"]
     if archive:
         cmd += ["--archive", archive]
+    if notify:
+        cmd.append("--notify")
     return cmd
 
 
 def _hhmm(value: str) -> tuple[int, int]:
-    h, m = value.split(":")
+    h, m = (value.split(":") + [""])[:2]   # a browser's time field may add ":SS"
     hh, mm = int(h), int(m)
     if not (0 <= hh < 24 and 0 <= mm < 60):
         raise ValueError(f"not a time of day: {value!r}")

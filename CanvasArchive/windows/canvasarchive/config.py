@@ -48,6 +48,7 @@ class Settings:
     course_groups: dict = field(default_factory=dict)   # {course id: group name} the student chose
     ytdlp_path: str = ""
     excluded_courses: list = field(default_factory=list)   # Canvas course ids left out of "sync all"
+    daily_sync_at: str = ""    # "HH:MM" when the system syncs every day (schedule.py); "" for never
     setup_done: bool = False   # the guided setup was finished (address, sign-in, folder)
     # The 120-day access token the app made for itself (signin.request_long_sign_in):
     # its Canvas id, to remove it on Sign out, and when it runs out. Not secret.

@@ -62,3 +62,30 @@ def test_cli_dry_run(capsys):
     out = capsys.readouterr().out
     assert "08:15" in out or "8" in out and "Scheduled" in out
     assert cli.main(["schedule", "install", "--at", "99:99", "--dry-run"]) == 2
+
+
+def test_the_appimage_job_names_the_appimage_file(monkeypatch):
+    monkeypatch.setattr(schedule.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(schedule.sys, "executable", "/tmp/.mount_CanvasXYZ/usr/bin/CanvasArchive")
+    monkeypatch.setenv("APPIMAGE", "/home/me/Apps/CanvasArchive.AppImage")
+    assert schedule.sync_command("/data/A", notify=True) == [
+        "/home/me/Apps/CanvasArchive.AppImage", "sync", "--archive", "/data/A", "--notify"]
+    monkeypatch.delenv("APPIMAGE")
+    assert schedule.sync_command()[0] == "/tmp/.mount_CanvasXYZ/usr/bin/CanvasArchive"
+
+
+def test_the_settings_switch_installs_and_removes_the_daily_sync(tmp_path, monkeypatch):
+    from canvasarchive import web
+    applied = []
+    monkeypatch.setattr(web.schedule, "apply", lambda plan, dry_run=False: applied.append(plan) or [])
+    monkeypatch.setattr(web, "save_settings", lambda s: None)
+    app = web.App.__new__(web.App)
+    app.settings = web.Settings(archive_dir=str(tmp_path))
+    assert app.update_settings({"daily_sync_at": "06:15"}) == {"ok": True}
+    assert app.settings.daily_sync_at == "06:15"
+    assert applied[-1].description == "daily at 06:15"
+    assert app.update_settings({"daily_sync_at": "06:15"}) == {"ok": True} and len(applied) == 1  # unchanged
+    assert "couldn't be set up" in app.update_settings({"daily_sync_at": "25:00"})["error"]
+    assert app.settings.daily_sync_at == "06:15"
+    assert app.update_settings({"daily_sync_at": ""}) == {"ok": True}
+    assert app.settings.daily_sync_at == "" and applied[-1].description == "remove the schedule"

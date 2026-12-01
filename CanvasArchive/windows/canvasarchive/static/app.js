@@ -22,6 +22,8 @@ async function refresh() {
   $("sStudio").checked = s.settings.studio === "downloadWhenPermitted";
   $("sAudio").checked = s.settings.lecture_audio;
   $("sMarkdown").checked = s.settings.markdown_copies;
+  $("sDaily").checked = !!s.settings.daily_sync_at;
+  if (s.settings.daily_sync_at) $("sDailyAt").value = s.settings.daily_sync_at;
   if (document.activeElement !== $("sMaxMB")) $("sMaxMB").value = s.settings.max_file_mb;
   if (document.activeElement !== $("sHeight")) $("sHeight").value = s.settings.max_video_height;
   $("courses").innerHTML = s.courses.map(c => `<div class="card">
@@ -159,9 +161,11 @@ $("finish").onclick = async () => {
   wizard = null; await refresh(); start(null); };
 $("signInAgain").onclick = () => showStep(2, true);
 $("saveSettings").onclick = async () => {
-  await api("/api/settings", {download_youtube: $("sYoutube").checked, lecture_audio: $("sAudio").checked, markdown_copies: $("sMarkdown").checked, max_file_mb: parseInt($("sMaxMB").value) || 0,
+  const r = await api("/api/settings", {download_youtube: $("sYoutube").checked, lecture_audio: $("sAudio").checked, markdown_copies: $("sMarkdown").checked, max_file_mb: parseInt($("sMaxMB").value) || 0,
     studio: $("sStudio").checked ? "downloadWhenPermitted" : "embedOnly",
-    max_video_height: parseInt($("sHeight").value) || 720}); refresh(); };
+    max_video_height: parseInt($("sHeight").value) || 720,
+    daily_sync_at: $("sDaily").checked ? ($("sDailyAt").value || "07:30") : ""});
+  $("updateMsg").textContent = r.error || "Settings saved."; refresh(); };
 let t;
 $("q").oninput = () => { clearTimeout(t); t = setTimeout(async () => {
   const q = $("q").value.trim(); if (!q) { $("hits").innerHTML = ""; return; }

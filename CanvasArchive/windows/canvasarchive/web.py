@@ -15,6 +15,7 @@ import json
 import mimetypes
 import os
 import secrets
+import sys
 import tempfile
 import threading
 import traceback
@@ -24,7 +25,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional, Protocol
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import canvas_url, credentials
+from . import canvas_url, credentials, schedule
 from .client import CanvasClient, SignedOutError, UnauthorizedError, cookie_secret
 from .config import Services, Settings, build_services, load_settings, open_archive, save_settings
 from .engine import Cancellation
@@ -316,8 +317,26 @@ class App:
                 self.settings.max_video_height = max(144, min(4320, int(data["max_video_height"])))
             except (TypeError, ValueError):
                 pass
+        changed = "daily_sync_at" in data and str(data["daily_sync_at"] or "").strip() != self.settings.daily_sync_at
+        problem = self._update_daily_sync(data) if changed else None
         save_settings(self.settings)
-        return {"ok": True}
+        return {"error": problem} if problem else {"ok": True}
+
+    def _update_daily_sync(self, data: dict) -> Optional[str]:
+        """Install, move or remove the system's daily sync. Returns why it failed."""
+        at = str(data.get("daily_sync_at") or "").strip()
+        try:
+            if at:
+                plan = schedule.plan_install(sys.platform, at,
+                                             schedule.sync_command(self.settings.archive_dir or None, notify=True),
+                                             has_systemd=schedule.has_systemd())
+            else:
+                plan = schedule.plan_remove(sys.platform, has_systemd=schedule.has_systemd())
+            schedule.apply(plan)
+        except (ValueError, OSError) as e:
+            return f"The daily sync couldn't be set up: {e}"
+        self.settings.daily_sync_at = at
+        return None
 
     def start_sync(self, course_ids: Optional[list[int]], wait: bool = False) -> dict:
         with self.job.lock:

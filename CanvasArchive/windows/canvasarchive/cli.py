@@ -5,8 +5,9 @@ from __future__ import annotations
 import argparse
 import getpass
 import sys
+from typing import Optional
 
-from . import canvas_url, credentials
+from . import canvas_url, credentials, notify
 from .client import CanvasClient, CanvasError, SignedOutError, cookie_secret
 from .config import build_services, load_settings, open_archive
 from .engine import InsufficientSpace
@@ -97,6 +98,20 @@ def _settings(args: argparse.Namespace):
 
 
 def cmd_sync(args: argparse.Namespace) -> int:
+    """`sync`; with --notify (the daily schedule) the result is also a system notification."""
+    def report(status: int, error: Optional[str], news: Optional[str] = None) -> int:
+        if error:
+            print(f"error: {error}", file=sys.stderr)
+        if getattr(args, "notify", False):
+            if error:
+                notify.send("CanvasArchive sync stopped", error)
+            elif news:
+                notify.send("Canvas archive updated", news)
+        return status
+    return _sync(args, report)
+
+
+def _sync(args: argparse.Namespace, report) -> int:
     def progress(phase, course_id, done, total, detail):
         where = f" [{course_id}]" if course_id else ""
         counts = f" {done}/{total}" if total else ""
@@ -105,8 +120,7 @@ def cmd_sync(args: argparse.Namespace) -> int:
     try:
         svc = build_services(_settings(args), progress=progress)
     except credentials.CredentialsUnavailable as e:
-        print(f"error: {redact(str(e))}", file=sys.stderr)
-        return 2
+        return report(2, redact(str(e)))
     with svc.client:
         try:
             skip = {int(x) for x in svc.settings.excluded_courses}
@@ -123,19 +137,14 @@ def cmd_sync(args: argparse.Namespace) -> int:
                                markdown_copies=svc.settings.markdown_copies,
                                course_groups=svc.settings.course_groups).export()
         except SyncInProgress as e:
-            print(f"error: {redact(str(e))}", file=sys.stderr)
-            return 3
+            return report(3, redact(str(e)))
         except InsufficientSpace as e:
-            print(f"error: {e}", file=sys.stderr)
-            return 4
+            return report(4, str(e))
         except SignedOutError:
-            print("error: Canvas has signed you out, so the sync stopped before saving anything "
-                  "it fetched afterwards. Sign in again (canvasarchive login) and sync again.",
-                  file=sys.stderr)
-            return 5
+            return report(5, "Canvas has signed you out, so the sync stopped before saving anything "
+                             "it fetched afterwards. Sign in again and sync again.")
         except CanvasError as e:
-            print(f"error: {redact(str(e))}", file=sys.stderr)
-            return 1
+            return report(1, redact(str(e)))
         finally:
             svc.index.close()
             svc.store.close()
@@ -150,6 +159,8 @@ def cmd_sync(args: argparse.Namespace) -> int:
     for f in summary.failures[:25]:
         print(f"  failed {f['kind']} {f['key']}: {f['message']}")
     print(f"archive: {svc.layout.index_html}")
+    new = sum(1 for ch in summary.changes if ch.get("new"))
+    report(0, None, notify.summary(new, len(summary.changes) - new, len(summary.failures)))
     return 1 if summary.failures else 0
 
 
@@ -285,6 +296,7 @@ def main(argv: list[str] | None = None) -> int:
     sy.add_argument("--archive", help="archive folder (default from settings)")
     sy.add_argument("--course", type=int, action="append", help="course id (repeatable)")
     sy.add_argument("--dry-run", action="store_true", help="show the plan and stop")
+    sy.add_argument("--notify", action="store_true", help="show the result as a system notification")
     sy.set_defaults(fn=cmd_sync)
     ex = sub.add_parser("export", help="rebuild the static site from the local store")
     ex.add_argument("--archive")
