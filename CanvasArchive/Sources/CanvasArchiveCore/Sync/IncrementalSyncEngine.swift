@@ -1529,8 +1529,13 @@ extension IncrementalSyncEngine {
                     ?? (a.allDates?.first { $0.base == true }?.lockAt)
                     ?? (a.allDates?.compactMap(\.lockAt).min())
 
+                var description = a.description
+                if a.isQuizLTIAssignment == true {
+                    let instructions = await NewQuizzes.instructions(api: api, courseID: courseID, assignmentID: a.id.int)
+                    description = NewQuizzes.noteHTML(instructions: instructions) + (description ?? "")
+                }
                 assignments.append(AssignmentRaw(
-                    canvasID: a.id.int, name: a.name ?? "", description: a.description,
+                    canvasID: a.id.int, name: a.name ?? "", description: description,
                     updatedAt: a.updatedAt, dueAt: effectiveDue, lockAt: effectiveLock, unlockAt: a.unlockAt,
                     pointsPossible: a.pointsPossible,
                     submissionTypes: a.submissionTypes ?? [],

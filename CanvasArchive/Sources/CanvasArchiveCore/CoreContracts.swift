@@ -123,9 +123,17 @@ public protocol CanvasAPIProviding: Sendable {
     /// bearer token makes S3 answer `400 SignatureDoesNotMatch`). Redirects
     /// are followed normally. Has a default implementation.
     func fetchRemoteAsset(_ url: URL) async throws -> (Data, HTTPURLResponse)
+
+    /// `data(for:)` for an optional extra service (New Quizzes), whose refusal
+    /// must not count as Canvas signing the student out. Has a default.
+    func optionalData(for request: CanvasRequest) async throws -> (Data, HTTPURLResponse)
 }
 
 public extension CanvasAPIProviding {
+    func optionalData(for request: CanvasRequest) async throws -> (Data, HTTPURLResponse) {
+        try await data(for: request)
+    }
+
     func fetchRemoteAsset(_ url: URL) async throws -> (Data, HTTPURLResponse) {
         try await RemoteAssetFetch.fetch(url)
     }

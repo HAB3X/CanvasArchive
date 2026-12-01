@@ -439,6 +439,19 @@ def _date_utc(value: Optional[str]) -> str:
     return d.strftime("%Y-%m-%d %H:%M UTC") if d else ""
 
 
+def new_quiz_html(quiz: Optional[dict]) -> str:
+    """The note on a Canvas New Quiz's page, and its instructions when the
+    New Quizzes service shares them with students."""
+    if quiz is None:
+        return ""
+    out = ['<p class="canvas-archive-note"><strong>Canvas New Quiz.</strong> The questions and your answers stay '
+           'in Canvas; this copy keeps the quiz details, your score and any feedback.</p>']
+    instructions = (quiz.get("instructions") or "").strip()
+    if instructions:
+        out.append(f'<section class="quiz-instructions"><h2>Quiz instructions</h2>\n{instructions}</section>')
+    return "\n".join(out) + "\n"
+
+
 def submission_html(a: dict) -> str:
     """'Your submission' block appended to an assignment page: status, attempts,
     feedback (text, files, audio/video) and the rubric as marked."""
@@ -624,6 +637,19 @@ class SyncEngine(ExtrasMixin, GroupsMixin, UserLevelMixin):
         except Exception:   # noqa: BLE001
             return None
 
+    def _new_quiz(self, course_id: int, assignment_id: Optional[int]) -> dict:
+        """A New Quiz's own details from the New Quizzes service (documented at
+        /api/quiz/v1). Many schools don't let students read it; then the page
+        only says it's a New Quiz. A refusal here is never taken as a sign-out:
+        the next ordinary request would show one."""
+        try:
+            quiz = self.client.get_json(f"api/quiz/v1/courses/{course_id}/quizzes/{assignment_id}")
+        except (CanvasError, ValueError):
+            return {}
+        if not isinstance(quiz, dict):
+            return {}
+        return {"instructions": quiz.get("instructions") if isinstance(quiz.get("instructions"), str) else ""}
+
     def _list(self, path: str, params: Optional[dict] = None) -> list:
         return list(self.client.paginate(path, params))
 
@@ -745,6 +771,7 @@ class SyncEngine(ExtrasMixin, GroupsMixin, UserLevelMixin):
                     if isinstance(fetched, dict):
                         sub = fetched
                 rubric = _rubric(a, sub)
+                new_quiz = self._new_quiz(course_id, aid) if a.get("is_quiz_lti_assignment") else None
                 all_dates = _dicts(a.get("all_dates"))
                 base = next((d for d in all_dates if d.get("base")), {})
                 dues = [d.get("due_at") for d in all_dates if d.get("due_at")]
@@ -761,6 +788,7 @@ class SyncEngine(ExtrasMixin, GroupsMixin, UserLevelMixin):
                     "group_id": _int(a.get("assignment_group_id")),
                     "omit": bool(a.get("omit_from_final_grade")),
                     "stats": _score_statistics(a.get("score_statistics")),
+                    "new_quiz": new_quiz,
                 })
 
         with self._section(ledger, "assignmentGroup", key):
@@ -1292,7 +1320,7 @@ class SyncEngine(ExtrasMixin, GroupsMixin, UserLevelMixin):
                     planned = media_comment_path(a["id"], m)
                     if not self._have_asset(course_dir, planned):
                         refs.append(DiscoveredAssetRef(Kind.MEDIA, m["url"], None, planned))
-            body_html = (a["description"] or "") + submission_html(a)
+            body_html = new_quiz_html(a.get("new_quiz")) + (a["description"] or "") + submission_html(a)
             section("assignment", str(a["id"]), a["name"], body_html or None, "assignments",
                     str(a["id"]), a["updated_at"], a["locked"], a["unlock_at"], a["lock_at"],
                     extra={"due_at": a["due_at"], "points": a["points"],

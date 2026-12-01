@@ -523,6 +523,8 @@ public struct CanvasAssignmentDTO: Decodable, Sendable {
     public var published: Bool?
     public var omitFromFinalGrade: Bool?
     public var isQuizAssignment: Bool?
+    /// A Canvas New Quiz (the quiz lives in the New Quizzes service).
+    public var isQuizLTIAssignment: Bool?
     public var quizID: CanvasID?
     public var lockedForUser: Bool?
     public var lockInfo: CanvasLockInfoDTO?
@@ -552,6 +554,7 @@ public struct CanvasAssignmentDTO: Decodable, Sendable {
         case htmlURL = "html_url"
         case omitFromFinalGrade = "omit_from_final_grade"
         case isQuizAssignment = "is_quiz_assignment"
+        case isQuizLTIAssignment = "is_quiz_lti_assignment"
         case quizID = "quiz_id"
         case lockedForUser = "locked_for_user"
         case lockInfo = "lock_info"

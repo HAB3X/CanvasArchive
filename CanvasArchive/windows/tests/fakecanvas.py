@@ -29,6 +29,7 @@ class FakeCanvas:
             "week-1": {"url": "week-1", "page_id": 2, "title": "Week 1", "updated_at": "2026-08-02T00:00:00Z",
                        "body": "<p>Reading list for week one.</p>"},
         }
+        self.new_quizzes: dict = {}   # assignment id -> what /api/quiz/v1 answers
         self.assignments = [{
             "id": "50", "name": "Assignment 1: Essay", "description": "<p>Write an essay on markets.</p>",
             "updated_at": "2026-08-03T00:00:00Z", "due_at": "2026-09-01T00:00:00Z",
@@ -122,6 +123,10 @@ class FakeCanvas:
         if path.startswith("/files/") and path.endswith("/download"):
             fid = path.split("/")[2]
             return httpx.Response(200, content=self.file_bytes.get(fid, b""))
+        if path.startswith("/api/quiz/v1/courses/7/quizzes/"):
+            # The New Quizzes service: shares a quiz with students, or refuses.
+            quiz = self.new_quizzes.get(path.rsplit("/", 1)[1])
+            return httpx.Response(200, json=quiz) if quiz else httpx.Response(401, json={"message": "unauthorized"})
         if not path.startswith("/api/v1/"):
             return httpx.Response(404)
         p = path[len("/api/v1/"):]

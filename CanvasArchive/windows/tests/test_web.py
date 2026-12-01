@@ -462,3 +462,21 @@ def test_your_module_order_comes_first_then_new_modules_by_position():
             {"key": "30", "position": 3}, {"key": "40", "position": 0}]
     assert [m["key"] for m in arrange_modules(mods, ["30", "10", "99"])] == ["30", "10", "40", "20"]
     assert [m["key"] for m in arrange_modules(mods, [])] == ["40", "10", "20", "30"]
+
+
+def test_new_quizzes_are_labelled_and_keep_their_instructions(running):
+    app, url, fake = running
+    base = dict(fake.assignments[0], submission=None, submission_types=["external_tool"],
+                is_quiz_lti_assignment=True, description="<p>Covers weeks 1-3.</p>")
+    fake.assignments += [dict(base, id="61", name="Quiz 1", html_url=fake.base + "/courses/7/assignments/61"),
+                         dict(base, id="62", name="Quiz 2", html_url=fake.base + "/courses/7/assignments/62")]
+    fake.new_quizzes["61"] = {"id": "61", "title": "Quiz 1", "instructions": "<p>Open book, 30 minutes.</p>"}
+    app.start_sync(None, wait=True)
+    assert app.job.snapshot()["message"].startswith("Finished")      # a refused quiz isn't a sign-out
+    from pathlib import Path
+    pages = {p.name: p.read_text(encoding="utf-8")
+             for p in Path(app.settings.archive_dir).expanduser().glob("courses/*/assignments/*.html")}
+    quiz1, quiz2, essay = pages["61.html"], pages["62.html"], pages["50.html"]
+    assert "Canvas New Quiz." in quiz1 and "Open book, 30 minutes." in quiz1 and "Covers weeks 1-3." in quiz1
+    assert "Canvas New Quiz." in quiz2 and "Quiz instructions" not in quiz2
+    assert "Canvas New Quiz." not in essay

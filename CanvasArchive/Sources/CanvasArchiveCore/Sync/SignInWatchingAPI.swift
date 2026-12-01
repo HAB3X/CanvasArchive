@@ -49,6 +49,10 @@ final class SignInWatchingAPI: CanvasAPIProviding, @unchecked Sendable {
         }
     }
 
+    func optionalData(for request: CanvasRequest) async throws -> (Data, HTTPURLResponse) {
+        try await base.data(for: request)   // a refusal here says nothing about the sign-in
+    }
+
     func fetchRemoteAsset(_ url: URL) async throws -> (Data, HTTPURLResponse) {
         try await base.fetchRemoteAsset(url)   // sends no Canvas sign-in, so says nothing about it
     }
