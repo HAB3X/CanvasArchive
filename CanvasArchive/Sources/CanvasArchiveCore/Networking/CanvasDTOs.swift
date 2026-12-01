@@ -464,6 +464,13 @@ public struct CanvasRubricSettingsDTO: Decodable, Sendable {
     }
 }
 
+/// `score_statistics` on an assignment: the class's mean, lowest and highest mark.
+public struct CanvasScoreStatisticsDTO: Codable, Sendable, Equatable {
+    public var mean: Double?
+    public var min: Double?
+    public var max: Double?
+}
+
 /// An entry of `all_dates[]` — per-section/override due & availability windows.
 public struct CanvasAssignmentDateDTO: Decodable, Sendable {
     public var id: CanvasID?
@@ -508,9 +515,12 @@ public struct CanvasAssignmentDTO: Decodable, Sendable {
     public var submission: CanvasSubmissionDTO?     // when include[]=submission
     public var assignmentGroupID: CanvasID?
     public var updatedAt: Date?
+    /// The class's marks, when the teacher shows them (`include[]=score_statistics`).
+    public var scoreStatistics: CanvasScoreStatisticsDTO?
 
     private enum CodingKeys: String, CodingKey {
         case id, name, description, rubric, published, submission
+        case scoreStatistics = "score_statistics"
         case updatedAt = "updated_at"
         case courseID = "course_id"
         case dueAt = "due_at"

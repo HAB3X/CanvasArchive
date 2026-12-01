@@ -343,6 +343,10 @@ public final class Assignment {
     /// User-set: the instructor granted a deadline extension, so a late
     /// submission shouldn't read as an overdue/late penalty in the timeline.
     public var hasApprovedExtension: Bool = false
+    /// The class's mean, lowest and highest mark, when the teacher shows them.
+    public var classMean: Double?
+    public var classLow: Double?
+    public var classHigh: Double?
 
     @Relationship(deleteRule: .nullify) public var course: Course?
     @Relationship(deleteRule: .cascade, inverse: \Submission.assignment) public var submission: Submission?

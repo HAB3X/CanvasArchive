@@ -11,6 +11,7 @@ struct AssignmentListView: View {
     let courseCanvasID: Int
 
     @Query(sort: \Assignment.dueAt) private var all: [Assignment]
+    @State private var exporting = false
 
     private var assignments: [Assignment] {
         all.filter { $0.course?.canvasID == courseCanvasID }
@@ -33,6 +34,18 @@ struct AssignmentListView: View {
             }
         }
         .navigationTitle("Assignments")
+        .toolbar {
+            if !assignments.isEmpty {
+                Button { exporting = true } label: {
+                    Label("Export Grades", systemImage: "tablecells")
+                }
+                .help("Save every assignment's mark, with the class's statistics where shown, as a spreadsheet.")
+            }
+        }
+        .fileExporter(isPresented: $exporting,
+                      document: CSVTextDocument(text: GradesSpreadsheet.csv(GradesSpreadsheet.rows(for: assignments))),
+                      contentType: .commaSeparatedText,
+                      defaultFilename: "Grades") { _ in }
     }
 
     private func row(_ a: Assignment) -> some View {
@@ -46,6 +59,11 @@ struct AssignmentListView: View {
                 }
                 if let points = a.pointsPossible {
                     Text("· \(points.formatted()) pts")
+                }
+                if let mean = a.classMean {
+                    Text("· class mean \(mean.formatted(.number.precision(.fractionLength(0...1))))"
+                         + (a.classLow.map { ", low \($0.formatted())" } ?? "")
+                         + (a.classHigh.map { ", high \($0.formatted())" } ?? ""))
                 }
             }
             .font(.caption)

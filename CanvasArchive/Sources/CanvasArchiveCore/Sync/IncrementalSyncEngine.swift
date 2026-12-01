@@ -480,6 +480,7 @@ struct AssignmentDraft: Sendable {
     var submission: SubmissionDraft?
     var rubric: [RubricCriterionDraft]
     var assignmentGroupCanvasID: Int?
+    var classStatistics: CanvasScoreStatisticsDTO?
 }
 
 struct AnnouncementDraft: Sendable {
@@ -1137,6 +1138,7 @@ struct AssignmentRaw: Sendable {
     var submission: SubmissionDraft?
     var rubric: [RubricCriterionDraft]
     var assignmentGroupCanvasID: Int?
+    var classStatistics: CanvasScoreStatisticsDTO?
 }
 
 struct AssignmentGroupRaw: Sendable {
@@ -1407,6 +1409,7 @@ extension IncrementalSyncEngine {
                 canvasQ("include[]", "all_dates"),
                 canvasQ("include[]", "rubric_assessment"),
                 canvasQ("include[]", "submission_comments"),
+                canvasQ("include[]", "score_statistics"),
                 canvasQ("per_page", "100")
             ]), as: CanvasDTO.Assignment.self)
         }) {
@@ -1473,7 +1476,8 @@ extension IncrementalSyncEngine {
                     lockedForUser: a.lockedForUser ?? false,
                     lockExplanation: a.lockExplanation,
                     submission: subDraft, rubric: rubric,
-                    assignmentGroupCanvasID: a.assignmentGroupID?.int
+                    assignmentGroupCanvasID: a.assignmentGroupID?.int,
+                    classStatistics: a.scoreStatistics
                 ))
             }
         }
@@ -2131,7 +2135,7 @@ extension IncrementalSyncEngine {
                 canvasID: a.canvasID, name: a.name, dueAt: a.dueAt, lockAt: a.lockAt, unlockAt: a.unlockAt,
                 pointsPossible: a.pointsPossible, submissionTypes: a.submissionTypes, htmlURL: a.htmlURL,
                 section: sec, submission: submission, rubric: a.rubric,
-                assignmentGroupCanvasID: a.assignmentGroupCanvasID))
+                assignmentGroupCanvasID: a.assignmentGroupCanvasID, classStatistics: a.classStatistics))
         }
 
         // --- quizzes ---
@@ -2878,6 +2882,9 @@ extension IncrementalSyncEngine {
             asg.lockAt = ad.lockAt
             asg.unlockAt = ad.unlockAt
             asg.pointsPossible = ad.pointsPossible
+            asg.classMean = ad.classStatistics?.mean
+            asg.classLow = ad.classStatistics?.min
+            asg.classHigh = ad.classStatistics?.max
             asg.submissionTypes = ad.submissionTypes
             asg.htmlURL = ad.htmlURL
             asg.assignmentGroup = ad.assignmentGroupCanvasID.flatMap { groupsByCanvasID[$0] }
