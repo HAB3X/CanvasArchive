@@ -351,8 +351,12 @@ class App:
                 ids = [int(c["id"]) for c in svc.engine.discover_courses() if int(c["id"]) not in skip]
             self._log(f"planning {len(ids)} course(s)")
             plan = svc.engine.plan(ids)
+            size = plan.download_estimate
+            self._log(f"about {_megabytes(size)} to download" if size else "nothing new to download")
             with self.job.lock:
                 self.job.total = max(1, plan.total_items)
+                if size:
+                    self.job.message = f"Downloading about {_megabytes(size)}…"
             summary = svc.engine.run(plan=plan, cancel=self.job.cancel)
             self._log(f"done: {summary.items_updated} updated, {summary.bytes_downloaded} bytes, "
                       f"{len(summary.failures)} failure(s)")
@@ -416,6 +420,10 @@ class App:
         finally:
             index.close()
             store.close()
+
+
+def _megabytes(n: int) -> str:
+    return f"{n / 1e9:.1f} GB" if n >= 1e9 else f"{max(1, round(n / 1e6))} MB"
 
 
 def archive_folder_for(chosen: Path) -> Path:

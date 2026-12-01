@@ -364,3 +364,10 @@ def test_a_course_downloads_as_one_zip(running):
     # Only course folders: nothing else in the archive, and no escaping it.
     assert get(url + "/api/course-zip?dir=../..")[0] == 404
     assert get(url + "/api/course-zip?dir=archive.sqlite")[0] == 404
+
+
+
+def test_the_sync_says_how_much_it_will_download(running):
+    app, url, fake = running
+    app.start_sync(None, wait=True)
+    assert any("to download" in line for line in app.job.snapshot()["log"])
