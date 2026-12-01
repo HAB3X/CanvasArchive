@@ -18,7 +18,7 @@ before the next starts. Numbers refer to the 56-item feature list.
 - Lecture videos resume after a dropped connection (#16).
 - The student's edited files are kept beside a new version (#21).
 
-## Phase 1: top picks
+## Phase 1: top picks (done 2026-12-01, for v0.3.0)
 
 1. **Stay signed in for months** (#1, #5): after the window sign-in, ask Canvas
    for a 120-day access token (`POST /api/v1/users/self/tokens`, X-CSRF-Token =
