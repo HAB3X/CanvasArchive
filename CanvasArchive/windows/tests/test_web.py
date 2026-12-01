@@ -405,3 +405,20 @@ def test_cancelling_the_review_saves_nothing(running):
     assert app.job.snapshot()["message"] == "Cancelled before anything was saved."
     assert app.job.snapshot()["review"] is None
     assert app.state()["courses"] == [] or all(not c.get("last_synced_at") for c in app.state()["courses"])
+
+
+def test_pause_remembers_the_courses_and_resume_finishes_them(running, monkeypatch):
+    app, url, fake = running
+    monkeypatch.setattr("canvasarchive.web.save_settings", lambda s: None)
+    assert app.pause() == {"error": "Nothing is syncing."}
+    app.start_sync(None, review=True)              # held at the review: a sync we can pause
+    assert _wait_for(lambda: app.job.snapshot()["review"] is not None)
+    assert app.pause() == {"ok": True}
+    assert _wait_for(lambda: not app.job.snapshot()["running"])
+    paused = list(app.settings.paused_courses)
+    assert paused
+    assert app.resume() == {"ok": True}
+    assert app.settings.paused_courses == []
+    assert _wait_for(lambda: not app.job.snapshot()["running"])
+    assert app.job.snapshot()["message"].startswith("Finished")
+    assert app.resume() == {"error": "Nothing is paused."}

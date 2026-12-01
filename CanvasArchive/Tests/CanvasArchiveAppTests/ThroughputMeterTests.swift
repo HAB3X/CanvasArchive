@@ -29,3 +29,12 @@ struct ThroughputMeterTests {
         #expect(ThroughputMeter.timeLeft(5400) == "about 1.5 h left")
     }
 }
+
+@Suite("Pause and resume")
+struct PauseResumeTests {
+    @Test("Paused courses keep their order and appear once")
+    func merge() {
+        #expect(SyncCoordinator.merge([3, 1], [1, 7], into: [5]) == [5, 3, 1, 7])
+        #expect(SyncCoordinator.merge([], into: []) == [])
+    }
+}

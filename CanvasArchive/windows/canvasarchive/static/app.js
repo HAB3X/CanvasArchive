@@ -41,7 +41,10 @@ async function refresh() {
 }
 function render(job) {
   busy = job.running;
-  $("syncAll").disabled = busy; $("cancel").disabled = !busy;
+  $("syncAll").disabled = busy; $("cancel").disabled = !busy; $("pause").disabled = !busy || !!job.review;
+  const paused = (state && state.settings.paused_courses) || [];
+  $("resume").hidden = busy || !paused.length;
+  $("resume").textContent = `Resume ${paused.length} course${paused.length === 1 ? "" : "s"}`;
   document.querySelectorAll("[data-sync]").forEach(b => b.disabled = busy);
   $("prog").hidden = !busy && !job.message;
   $("prog").max = Math.max(1, job.total); $("prog").value = job.done;
@@ -90,6 +93,10 @@ $("saveCourses").onclick = async () => {
   await api("/api/settings", {excluded_courses: off, course_groups: groups});
   $("courseMsg").textContent = "Saved. Your groups show on the archive's home page after the next sync or Rebuild site."; };
 $("cancel").onclick = () => api("/api/cancel", {});
+$("pause").onclick = () => api("/api/pause", {});
+$("resume").onclick = async () => {
+  const r = await api("/api/resume", {});
+  if (r.error) $("status").textContent = r.error; else poll(); };
 $("export").onclick = async () => { $("status").textContent = "Rebuilding site…";
   const r = await api("/api/export", {}); $("status").textContent = r.message || r.error; };
 $("forget").onclick = async () => { await api("/api/logout", {}); refresh(); };

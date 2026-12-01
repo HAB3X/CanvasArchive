@@ -391,6 +391,38 @@ final class SyncCoordinator: SyncProgressReporting {
         workTask?.cancel()
     }
 
+    // MARK: Pause / resume
+
+    /// Courses a pause stopped, kept across launches so Resume works after a quit.
+    private(set) var pausedCourseIDs: [Int] = UserDefaults.standard.array(forKey: SyncCoordinator.pausedKey) as? [Int] ?? []
+    static let pausedKey = "sync.pausedCourseIDs"
+
+    /// Stop after the current request and remember every unfinished course.
+    /// Nothing saved is lost: a sync only redoes what's new, and a half-saved
+    /// lecture video carries on from where it stopped.
+    func pause() {
+        guard isBusy else { return }
+        let unfinished = perCourse.values.filter { $0.stage == .active || $0.stage == .waiting }
+            .map(\.courseCanvasID).sorted()
+        pausedCourseIDs = Self.merge(unfinished, pendingCourseIDs, into: pausedCourseIDs)
+        UserDefaults.standard.set(pausedCourseIDs, forKey: Self.pausedKey)
+        cancel()
+    }
+
+    func resume() {
+        let ids = pausedCourseIDs
+        pausedCourseIDs = []
+        UserDefaults.standard.removeObject(forKey: Self.pausedKey)
+        syncAll(courseCanvasIDs: ids)
+    }
+
+    /// `existing` then `new` lists in order, each id once.
+    nonisolated static func merge(_ lists: [Int]..., into existing: [Int]) -> [Int] {
+        var out = existing
+        for id in lists.joined() where !out.contains(id) { out.append(id) }
+        return out
+    }
+
     /// Reconcile every downloaded asset against what's actually on disk —
     /// doesn't touch Canvas at all, just checks local file integrity. Anything
     /// missing/corrupted is reset to `.planned` so the *next* sync re-fetches

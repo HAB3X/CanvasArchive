@@ -63,6 +63,7 @@ class JobState:
         self.pace = PaceMeter()
         # The plan waiting for the student's go-ahead (a review), and the go-ahead.
         self.review: Optional[dict] = None
+        self.course_ids: list[int] = []   # what the running sync covers, for Pause
         self.go = threading.Event()
 
     def snapshot(self) -> dict:
@@ -422,6 +423,8 @@ class App:
             if not ids:
                 skip = {int(x) for x in self.settings.excluded_courses}
                 ids = [int(c["id"]) for c in svc.engine.discover_courses() if int(c["id"]) not in skip]
+            with self.job.lock:
+                self.job.course_ids = list(ids)
             self._log(f"planning {len(ids)} course(s)")
             plan = svc.engine.plan(ids)
             size = plan.download_estimate
@@ -489,6 +492,30 @@ class App:
         if self.job.cancel:
             self.job.cancel.cancel()
         return {"ok": True}
+
+    def pause(self) -> dict:
+        """Stop after the current request and remember the courses, for Resume.
+        Nothing saved is lost: a sync only redoes what's new, and a half-saved
+        lecture video carries on from where it stopped."""
+        with self.job.lock:
+            if not self.job.running:
+                return {"error": "Nothing is syncing."}
+            ids = list(self.job.course_ids)
+        kept = [int(i) for i in self.settings.paused_courses]
+        self.settings.paused_courses = kept + [i for i in ids if i not in kept]
+        save_settings(self.settings)
+        self.cancel()
+        return {"ok": True}
+
+    def resume(self) -> dict:
+        ids = [int(i) for i in self.settings.paused_courses]
+        if not ids:
+            return {"error": "Nothing is paused."}
+        started = self.start_sync(ids)
+        if "error" not in started:
+            self.settings.paused_courses = []
+            save_settings(self.settings)
+        return started
 
     def export(self) -> dict:
         if not self._archive_exists():
@@ -703,6 +730,10 @@ class Handler(BaseHTTPRequestHandler):
             ids = data.get("course_ids")
             return self._send_json(a.start_sync([int(i) for i in ids] if ids else None,
                                                 review=bool(data.get("review"))))
+        if path == "/api/pause":
+            return self._send_json(a.pause())
+        if path == "/api/resume":
+            return self._send_json(a.resume())
         if path == "/api/confirm":
             return self._send_json(a.confirm())
         if path == "/api/cancel":

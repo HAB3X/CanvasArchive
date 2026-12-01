@@ -45,8 +45,19 @@ struct DownloadQueueView: View {
                     .disabled(courses.isEmpty || coord == nil || !env.isAuthenticated)
                 }
                 if coord?.isRunning == true || (coord?.queuedCourseCount ?? 0) > 0 {
+                    ToolbarItem(placement: .automatic) {
+                        Button { coord?.pause() } label: { Label("Pause", systemImage: "pause.fill") }
+                            .help("Stop after the current file; Resume carries on from there.")
+                    }
                     ToolbarItem(placement: .destructiveAction) {
                         Button("Cancel All", role: .destructive) { coord?.cancel() }
+                    }
+                } else if let paused = coord?.pausedCourseIDs, !paused.isEmpty {
+                    ToolbarItem(placement: .automatic) {
+                        Button { coord?.resume() } label: {
+                            Label("Resume \(paused.count) Course\(paused.count == 1 ? "" : "s")", systemImage: "play.fill")
+                        }
+                        .disabled(!env.isAuthenticated)
                     }
                 }
             }
