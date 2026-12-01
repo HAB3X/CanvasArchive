@@ -70,8 +70,50 @@ def test_verify_with_canvas_distinguishes_refused_from_accepted(monkeypatch):
         return httpx.Response(401, json={"status": "unauthenticated",
                                          "errors": [{"message": "user authorization required"}]})
 
-    real_client = signin.CanvasClient
-    monkeypatch.setattr(signin, "CanvasClient",
-                        lambda *a, **k: real_client(*a, transport=httpx.MockTransport(handler), **k))
-    assert signin.verify_with_canvas(BASE, "cookies canvas_session=good") is True
-    assert signin.verify_with_canvas(BASE, "cookies canvas_session=old") is False
+    transport = httpx.MockTransport(handler)
+    assert signin.verify_with_canvas(BASE, "cookies canvas_session=good", transport) is True
+    assert signin.verify_with_canvas(BASE, "cookies canvas_session=old", transport) is False
+
+
+# ------------------------------------------------- a 120-day key from the session
+COOKIES = "cookies canvas_session=S; _csrf_token=ab%2Bc%3D%3D"
+
+
+def canvas_tokens(answer):
+    """A Canvas that issues tokens per `answer(request)`; records requests."""
+    seen = []
+
+    def handler(req):
+        seen.append(req)
+        if req.url.path == "/api/v1/users/self/tokens":
+            return answer(req)
+        if req.url.path == "/api/v1/users/self":
+            ok = req.headers.get("authorization") == "Bearer 1~LONG"
+            return httpx.Response(200 if ok else 401, json={"id": 1})
+        return httpx.Response(404)
+    return handler, seen
+
+
+def test_a_signed_in_session_gets_a_120_day_key(monkeypatch):
+    handler, seen = canvas_tokens(lambda req: httpx.Response(
+        200, json={"id": 77, "visible_token": "1~LONG", "expires_at": "2027-03-31T00:00:00Z"}))
+    key = signin.request_long_sign_in(BASE, COOKIES, transport=httpx.MockTransport(handler))
+    assert key == signin.LongSignIn(token="1~LONG", token_id=77, expires_at="2027-03-31T00:00:00Z")
+    post = seen[0]
+    assert post.method == "POST"
+    assert post.headers["x-csrf-token"] == "ab+c=="              # decoded, as Canvas's own page sends it
+    assert "canvas_session=S" in post.headers["cookie"]
+    form = dict(x.split("=", 1) for x in post.content.decode().split("&"))
+    assert form["token%5Bpurpose%5D"].startswith("CanvasArchive")
+    assert "token%5Bexpires_at%5D" in form
+
+
+def test_no_key_means_keep_the_session(monkeypatch):
+    for answer in (lambda r: httpx.Response(401, json={"status": "unauthorized"}),           # students may not
+                   lambda r: httpx.Response(302, headers={"location": BASE + "/login"}),     # remember-me session
+                   lambda r: httpx.Response(200, json={"id": 1}),                           # no token in the reply
+                   lambda r: httpx.Response(200, json={"id": 1, "visible_token": "1~BAD"})):  # one Canvas won't accept
+        handler, _ = canvas_tokens(answer)
+        assert signin.request_long_sign_in(BASE, COOKIES, transport=httpx.MockTransport(handler)) is None
+    # Not a cookie sign-in at all (a token typed by hand): nothing to swap.
+    assert signin.request_long_sign_in(BASE, "1~TYPED", transport=httpx.MockTransport(lambda r: httpx.Response(500))) is None

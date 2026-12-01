@@ -29,7 +29,7 @@ from .client import CanvasClient, SignedOutError, UnauthorizedError, cookie_secr
 from .config import Services, Settings, build_services, load_settings, open_archive, save_settings
 from .engine import Cancellation
 from .exporter import StaticSiteExporter
-from .signin import SignInWatcher, verify_with_canvas
+from .signin import LongSignIn, SignInWatcher, request_long_sign_in, revoke_long_sign_in, verify_with_canvas
 from .textutil import redact
 
 _STATIC = Path(__file__).resolve().parent / "static"
@@ -78,6 +78,8 @@ class App:
                  client_factory: Optional[Callable[[str, str], Any]] = None,
                  windows: Optional[Windows] = None,
                  verify: Callable[[str, str], bool] = verify_with_canvas,
+                 long_sign_in: Optional[Callable[[str, str], Optional[LongSignIn]]] = None,
+                 revoke: Optional[Callable[[str, str, int], bool]] = None,
                  on_quit: Optional[Callable[[], None]] = None) -> None:
         self.settings = settings or load_settings()
         self.csrf = secrets.token_urlsafe(24)
@@ -86,6 +88,8 @@ class App:
         self._factory = services_factory or build_services
         self._client_factory = client_factory or (lambda b, t: CanvasClient(b, lambda: t))
         self._verify = verify
+        self._long_sign_in = long_sign_in or request_long_sign_in
+        self._revoke = revoke or revoke_long_sign_in
         self._on_quit = on_quit
         self._signin_lock = threading.Lock()
         self._signin = {"state": "idle", "message": ""}
@@ -162,13 +166,19 @@ class App:
         return self._keep_sign_in(base, secret)
 
     def _keep_sign_in(self, base: str, secret: str) -> dict:
+        """Keep a sign-in Canvas accepted. A browser session lasts about a day,
+        so it is swapped for a 120-day token when Canvas allows it."""
+        upgrade = self._long_sign_in(base, secret)
         try:
-            credentials.save(base, secret)
+            credentials.save(base, upgrade.token if upgrade else secret)
         except credentials.CredentialsUnavailable as e:
             return {"error": str(e)}
+        self.settings.long_sign_in_id = upgrade.token_id if upgrade else None
+        self.settings.long_sign_in_expires = (upgrade.expires_at or "") if upgrade else ""
+        save_settings(self.settings)
         with self._signin_lock:
             self._signed_out = False
-        return {"ok": True}
+        return {"ok": True, "until": self.settings.long_sign_in_expires}
 
     def start_sign_in(self, url: str) -> dict:
         """Open the sign-in window; its progress shows in `state()["signin"]`."""
@@ -191,7 +201,13 @@ class App:
     def _sign_in_report(self, base: str, state: str, message: str, secret: Optional[str]) -> None:
         if secret:
             kept = self._keep_sign_in(base, secret)
-            state, message = ("done", "You're signed in.") if kept.get("ok") else ("failed", kept["error"])
+            if not kept.get("ok"):
+                state, message = "failed", kept["error"]
+            elif kept["until"]:
+                state, message = "done", (f"You're signed in until {kept['until'][:10]}. CanvasArchive is listed "
+                                          "in Canvas under Account > Settings > Approved Integrations.")
+            else:
+                state, message = "done", "You're signed in."
         with self._signin_lock:
             self._signin = {"state": state, "message": message}
 
@@ -226,7 +242,15 @@ class App:
         return {"ok": True}
 
     def logout(self) -> dict:
+        if self.settings.long_sign_in_id is not None:
+            try:
+                base, token = credentials.load()
+                self._revoke(base, token, self.settings.long_sign_in_id)
+            except credentials.CredentialsUnavailable:
+                pass   # nothing stored any more: nothing to remove from Canvas
         credentials.delete()
+        self.settings.long_sign_in_id, self.settings.long_sign_in_expires = None, ""
+        save_settings(self.settings)
         return {"ok": True}
 
     def list_courses(self) -> dict:

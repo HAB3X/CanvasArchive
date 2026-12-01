@@ -45,6 +45,10 @@ class Settings:
     ytdlp_path: str = ""
     excluded_courses: list = field(default_factory=list)   # Canvas course ids left out of "sync all"
     setup_done: bool = False   # the guided setup was finished (address, sign-in, folder)
+    # The 120-day access token the app made for itself (signin.request_long_sign_in):
+    # its Canvas id, to remove it on Sign out, and when it runs out. Not secret.
+    long_sign_in_id: Optional[int] = None
+    long_sign_in_expires: str = ""
 
     def media(self) -> MediaPreferences:
         return MediaPreferences(

@@ -19,6 +19,14 @@ from canvasarchive.web import App, make_server
 from tests.fakecanvas import BASE, FakeCanvas
 
 
+@pytest.fixture(autouse=True)
+def no_long_sign_in(monkeypatch):
+    """No test here may ask a real Canvas for a 120-day token; the ones about
+    that pass their own stand-ins (test_signin covers the requests)."""
+    monkeypatch.setattr("canvasarchive.web.request_long_sign_in", lambda base, secret: None)
+    monkeypatch.setattr("canvasarchive.web.revoke_long_sign_in", lambda base, token, token_id: True)
+
+
 @pytest.fixture
 def running(tmp_path, monkeypatch):
     monkeypatch.setenv("CANVAS_BASE_URL", BASE)
@@ -282,7 +290,7 @@ def test_copied_cookies_are_checked_with_canvas_before_they_are_kept(kept, tmp_p
     assert "didn't accept" in app.login("lms.school.edu", canvas_session="S", csrf_token="C")["error"]
     assert kept == {}
     accept["ok"] = True
-    assert app.login("lms.school.edu", canvas_session="S", csrf_token="C") == {"ok": True}
+    assert app.login("lms.school.edu", canvas_session="S", csrf_token="C") == {"ok": True, "until": ""}
     assert kept["secret"] == "cookies canvas_session=S; _csrf_token=C"
 
 
@@ -318,5 +326,25 @@ def test_an_expired_sign_in_stops_the_sync_and_asks_to_sign_in_again(running, ke
     assert state["job"]["message"] == "Canvas has signed you out, so the sync stopped. Sign in again to carry on."
     assert state["courses"] == []
     app._verify = lambda b, s: True
-    assert app.login("lms.school.edu", token="new") == {"ok": True}
+    assert app.login("lms.school.edu", token="new") == {"ok": True, "until": ""}
     assert app.state()["signed_out"] is False
+
+
+
+def test_a_browser_sign_in_is_swapped_for_a_120_day_key_and_sign_out_removes_it(kept, tmp_path, monkeypatch):
+    from canvasarchive.signin import LongSignIn
+    revoked = []
+    windows = FakeWindows(cookies=[("canvas_session", "S", "lms.school.edu"), ("_csrf_token", "C", "lms.school.edu")])
+    app = App(Settings(archive_dir=str(tmp_path)), windows=windows, verify=lambda b, s: True,
+              long_sign_in=lambda base, secret: LongSignIn("1~LONG", 77, "2027-03-31T00:00:00Z"),
+              revoke=lambda base, token, token_id: revoked.append((token, token_id)) or True)
+    app.start_sign_in("lms.school.edu")
+    assert kept["secret"] == "1~LONG"
+    signin = app.state()["signin"]
+    assert signin["state"] == "done" and "2027-03-31" in signin["message"] and "Approved Integrations" in signin["message"]
+
+    monkeypatch.setattr(credentials, "load", lambda: ("https://lms.school.edu", "1~LONG"))
+    monkeypatch.setattr(credentials, "delete", lambda: None)
+    assert app.logout() == {"ok": True}
+    assert revoked == [("1~LONG", 77)]
+    assert app.settings.long_sign_in_id is None

@@ -11,7 +11,8 @@ let wizard = null;          // null, or {step, reauth}: the setup steps are show
 let state = null;
 async function refresh() {
   const s = state = await api("/api/state");
-  $("where").textContent = s.archive_dir + (s.base_url ? "  ·  " + s.base_url : "");
+  const until = s.settings.long_sign_in_expires ? "  ·  signed in until " + s.settings.long_sign_in_expires.slice(0, 10) : "";
+  $("where").textContent = s.archive_dir + (s.base_url ? "  ·  " + s.base_url : "") + until;
   if (!wizard && (!s.setup_done || !s.connected))
     showStep(s.setup_done ? 2 : 1, s.setup_done);
   $("setup").hidden = !wizard; $("main").hidden = !!wizard; $("where").hidden = !!wizard;
