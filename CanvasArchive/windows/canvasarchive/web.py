@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional, Protocol
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import canvas_url, credentials, schedule
+from . import canvas_url, credentials, office_pdf, schedule
 from .client import CanvasClient, SignedOutError, UnauthorizedError, cookie_secret, cookie_secret_from
 from .cookies_txt import cookies_for
 from .config import Services, Settings, build_services, load_settings, open_archive, save_settings
@@ -330,6 +330,8 @@ class App:
             self.settings.course_groups = {str(int(k)): str(v).strip()[:60]
                                            for k, v in data["course_groups"].items()
                                            if str(k).isdigit() and str(v).strip()}
+        if "office_pdf_copies" in data:
+            self.settings.office_pdf_copies = bool(data["office_pdf_copies"])
         if "markdown_copies" in data:
             self.settings.markdown_copies = bool(data["markdown_copies"])
         if "max_file_mb" in data:
@@ -442,6 +444,8 @@ class App:
                       f"{len(summary.failures)} failure(s)")
             for f in summary.failures[:25]:
                 self._log(f"failed {f['kind']} {f['key']}: {f['message']}")
+            if svc.settings.office_pdf_copies and not summary.cancelled:
+                self._make_office_pdfs(svc.layout)
             StaticSiteExporter(svc.store, svc.layout, "Canvas Archive", svc.client.base_url,
                                markdown_copies=svc.settings.markdown_copies,
                                course_groups=svc.settings.course_groups).export()
@@ -465,6 +469,17 @@ class App:
                 svc.close()
             with self.job.lock:
                 self.job.running = False
+
+    def _make_office_pdfs(self, layout) -> None:
+        soffice = office_pdf.find_soffice()
+        if soffice is None:
+            self._log("PDF copies of slides and Word files need LibreOffice (libreoffice.org), which isn't installed")
+            return
+        with self.job.lock:
+            self.job.message = "Making PDF copies of slides and Word files…"
+        made = office_pdf.make_copies(layout.courses_root, soffice, log=self._log)
+        if made:
+            self._log(f"made {made} PDF cop{'y' if made == 1 else 'ies'} of slides and Word files")
 
     def _approved(self, plan) -> bool:
         """Show the plan and wait for Start, unless no review was asked for."""

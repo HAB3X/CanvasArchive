@@ -44,6 +44,7 @@ class Settings:
     max_video_height: int = 720
     lecture_audio: bool = False   # also save each Studio lecture's audio-only copy
     max_file_mb: int = 0          # skip course files bigger than this (0: no limit)
+    office_pdf_copies: bool = False  # PDF copies of slides and Word files (office_pdf.py; needs LibreOffice)
     markdown_copies: bool = False # also save pages as Markdown (markdown/ in each course)
     course_groups: dict = field(default_factory=dict)   # {course id: group name} the student chose
     ytdlp_path: str = ""

@@ -495,7 +495,13 @@ final class AppEnvironment {
         }
         sync?.onSyncFinished = { [weak self] in
             // Read at finish time: the download dialog may have changed it.
-            guard let self, self.currentArchiveRecord()?.mediaPreferences.compressVideos ?? true else { return }
+            guard let self else { return }
+            let prefs = self.currentArchiveRecord()?.mediaPreferences ?? .default
+            if prefs.officePDFCopies, let soffice = OfficePDFCopies.findSOffice() {
+                let root = layout.coursesRoot
+                Task.detached(priority: .utility) { OfficePDFCopies.makeCopies(coursesRoot: root, soffice: soffice) }
+            }
+            guard prefs.compressVideos else { return }
             self.compression.start(layout: layout)
         }
     }

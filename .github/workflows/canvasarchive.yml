@@ -28,6 +28,18 @@ jobs:
       - run: python -m pip install -e ".[dev]"
       - run: python -m pytest -q
 
+  office-pdf:
+    # PDF copies of slides and Word files, made by a real LibreOffice.
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: CanvasArchive/windows } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libreoffice-writer
+      - run: python -m pip install -e ".[dev]"
+      - run: python -m pytest -q tests/test_office_pdf.py -rs
+
   swift-tests:
     runs-on: macos-26
     defaults: { run: { working-directory: CanvasArchive } }

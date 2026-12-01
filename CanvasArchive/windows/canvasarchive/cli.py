@@ -7,7 +7,7 @@ import getpass
 import sys
 from typing import Optional
 
-from . import canvas_url, credentials, notify
+from . import canvas_url, credentials, notify, office_pdf
 from .client import CanvasClient, CanvasError, SignedOutError, cookie_secret
 from .config import build_services, load_settings, open_archive
 from .engine import InsufficientSpace
@@ -133,6 +133,13 @@ def _sync(args: argparse.Namespace, report) -> int:
             if args.dry_run:
                 return 0
             summary = svc.engine.run(plan=plan)
+            if svc.settings.office_pdf_copies and not summary.cancelled:
+                soffice = office_pdf.find_soffice()
+                if soffice:
+                    office_pdf.make_copies(svc.layout.courses_root, soffice,
+                                           log=lambda line: print(line, file=sys.stderr))
+                else:
+                    print("warning: PDF copies need LibreOffice, which isn't installed", file=sys.stderr)
             StaticSiteExporter(svc.store, svc.layout, "Canvas Archive", svc.client.base_url,
                                markdown_copies=svc.settings.markdown_copies,
                                course_groups=svc.settings.course_groups).export()

@@ -22,6 +22,7 @@ async function refresh() {
   $("sStudio").checked = s.settings.studio === "downloadWhenPermitted";
   $("sAudio").checked = s.settings.lecture_audio;
   $("sMarkdown").checked = s.settings.markdown_copies;
+  $("sOfficePdf").checked = s.settings.office_pdf_copies;
   const names = Object.keys(s.settings.sync_setups || {}).sort((a, b) => a.localeCompare(b));
   $("setupList").innerHTML = names.map(n => `<option>${esc(n)}</option>`).join("") || "<option value=''>None saved yet</option>";
   $("useSetup").disabled = $("deleteSetup").disabled = !names.length;
@@ -193,7 +194,7 @@ $("finish").onclick = async () => {
   wizard = null; await refresh(); start(null); };
 $("signInAgain").onclick = () => showStep(2, true);
 $("saveSettings").onclick = async () => {
-  const r = await api("/api/settings", {download_youtube: $("sYoutube").checked, lecture_audio: $("sAudio").checked, markdown_copies: $("sMarkdown").checked, max_file_mb: parseInt($("sMaxMB").value) || 0,
+  const r = await api("/api/settings", {download_youtube: $("sYoutube").checked, lecture_audio: $("sAudio").checked, markdown_copies: $("sMarkdown").checked, office_pdf_copies: $("sOfficePdf").checked, max_file_mb: parseInt($("sMaxMB").value) || 0,
     studio: $("sStudio").checked ? "downloadWhenPermitted" : "embedOnly",
     max_video_height: parseInt($("sHeight").value) || 720,
     daily_sync_at: $("sDaily").checked ? ($("sDailyAt").value || "07:30") : ""});

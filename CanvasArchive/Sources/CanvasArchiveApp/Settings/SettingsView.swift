@@ -429,6 +429,10 @@ struct MediaPreferencesControls: View {
             }
         }
         .help("Course files bigger than this aren't downloaded; the sync's not-saved.csv lists them.")
+        Toggle("Also make PDF copies of slides and Word files", isOn: $prefs.officePDFCopies)
+            .help(OfficePDFCopies.findSOffice() == nil
+                  ? "Needs LibreOffice (free, libreoffice.org), which isn't installed."
+                  : "Made by LibreOffice after each sync, beside the original as name.pptx.pdf.")
         Toggle("Also save pages as Markdown text", isOn: $prefs.saveMarkdownCopies)
             .help("A markdown folder in each course with every page, assignment, announcement and discussion as plain text.")
         Toggle("Also save an audio-only copy of each lecture", isOn: $prefs.saveLectureAudio)
