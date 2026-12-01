@@ -48,7 +48,9 @@ private struct SettingsForm: View {
     @Environment(AppEnvironment.self) private var env
 
     @AppStorage("auth.requireBiometrics") private var requireBiometrics = false
-    @AppStorage("sync.autoSync") private var autoSync = false
+    @AppStorage(DailySyncSchedule.enabledKey) private var autoSync = false
+    @AppStorage(DailySyncSchedule.hourKey) private var dailySyncHour = 7
+    @State private var dailySyncProblem: String?
     @AppStorage("sync.maxConcurrentDownloads") private var maxConcurrentDownloads = 4
 
     @State private var showAuthSheet = false
@@ -272,7 +274,21 @@ private struct SettingsForm: View {
     @ViewBuilder private var syncSection: some View {
         Section {
             Toggle("Automatic daily sync", isOn: $autoSync)
-                .help("Checks once an hour while the app is open and syncs if it's been 24+ hours since the last run. Won't sync while the app is quit — there's no background launch agent set up for that.")
+                .help("Syncs the courses ticked for sync once a day, also while the app is closed, and tells you what's new.")
+            #if os(macOS)
+            if autoSync {
+                Picker("Sync at", selection: $dailySyncHour) {
+                    ForEach(0..<24, id: \.self) { hour in
+                        Text(Calendar.current.date(bySettingHour: hour, minute: 0, second: 0, of: .now)
+                                .map { $0.formatted(date: .omitted, time: .shortened) } ?? "\(hour):00")
+                            .tag(hour)
+                    }
+                }
+            }
+            if let dailySyncProblem {
+                Text(dailySyncProblem).foregroundStyle(.red).font(.callout)
+            }
+            #endif
             Toggle("Keep superseded file revisions",
                    isOn: $archive.mediaPreferences.keepSupersededRevisions)
             Stepper("Max concurrent downloads: \(maxConcurrentDownloads)",
@@ -282,7 +298,29 @@ private struct SettingsForm: View {
         } footer: {
             Text("Superseded revisions are kept alongside the current file so older links in your notes keep resolving.")
         }
+        #if os(macOS)
+        .onChange(of: autoSync) { _, _ in scheduleDailySync() }
+        .onChange(of: dailySyncHour) { _, _ in scheduleDailySync() }
+        #endif
     }
+
+    #if os(macOS)
+    /// Install or remove the job that syncs while the app is closed.
+    private func scheduleDailySync() {
+        guard autoSync else {
+            DailySyncJob.remove()
+            dailySyncProblem = nil
+            return
+        }
+        do {
+            try DailySyncJob.install(hour: dailySyncHour, minute: 0)
+            dailySyncProblem = nil
+            Task { await SyncNotifier.requestPermission() }
+        } catch {
+            dailySyncProblem = "Syncs only while the app is open: \(error.localizedDescription)"
+        }
+    }
+    #endif
 
     // MARK: Media
 

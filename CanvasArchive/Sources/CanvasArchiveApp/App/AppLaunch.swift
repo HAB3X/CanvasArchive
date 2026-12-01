@@ -2,7 +2,8 @@
 //  AppLaunch.swift
 //  CanvasArchiveApp
 //
-//  Entry point. Normally starts the app. With `--self-check` it checks that a
+//  Entry point. Normally starts the app. With `--daily-sync` (the daily
+//  launchd job) it syncs without a window and quits. With `--self-check` it checks that a
 //  packaged app can find what it ships with, prints one line per check and
 //  exits, without opening a window: the release build and CI run it, under
 //  Rosetta too, to prove the download works on a Mac without the build folder.
@@ -16,6 +17,10 @@ enum AppLaunch {
     static func main() {
         if CommandLine.arguments.contains("--self-check") {
             exit(PackagedSelfCheck.run() ? 0 : 1)
+        }
+        if CommandLine.arguments.contains(DailySyncJob.launchArgument) {
+            Task { @MainActor in exit(await HeadlessDailySync.run()) }
+            dispatchMain()
         }
         CanvasArchiveApp.main()
     }

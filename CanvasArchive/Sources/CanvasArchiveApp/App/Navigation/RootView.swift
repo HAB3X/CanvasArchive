@@ -214,13 +214,13 @@ struct LoadedRootView: View {
 
     // MARK: Auto-sync
 
-    /// "Automatic daily sync" was a Settings toggle wired to nothing. This is
-    /// honest about what it can actually be: a check on a timer *while the
-    /// app is running* — there's no signing/entitlement setup here for a real
-    /// background launch agent, so it can't sync while the app is quit. Runs
-    /// once an hour; the 24h gate is what makes it "daily" rather than
-    /// hourly.
+    /// While the app is open, "Automatic daily sync" is this hourly check; the
+    /// daily launchd job (DailySync.swift) covers the time it's closed. Both
+    /// share the last-run date, so a day gets one sync.
     private func autoSyncLoop() async {
+        #if os(macOS)
+        DailySyncJob.refresh(enabled: autoSyncEnabled)
+        #endif
         while !Task.isCancelled {
             checkAutoSyncIfDue()
             try? await Task.sleep(for: .seconds(3600))
@@ -233,17 +233,18 @@ struct LoadedRootView: View {
         // sync is visibly running so we don't get counted as a second one.
         guard autoSyncEnabled, env.isAuthenticated, let sync = env.sync, !sync.isRunning else { return }
 
-        let key = "sync.lastAutoSyncAt"
-        if let last = UserDefaults.standard.object(forKey: key) as? Date,
-           Date.now.timeIntervalSince(last) < 86400 {
-            return
-        }
+        let key = DailySyncSchedule.lastRunKey
+        guard DailySyncSchedule.isDue(lastRun: UserDefaults.standard.object(forKey: key) as? Date) else { return }
 
         let courseIDs = allCourses.filter(\.selectedForSync).map(\.canvasID)
         guard !courseIDs.isEmpty else { return }
 
         UserDefaults.standard.set(Date.now, forKey: key)
         sync.quickSync(courseCanvasIDs: courseIDs)
+        Task {
+            while sync.isBusy { try? await Task.sleep(for: .seconds(5)) }
+            await SyncNotifier.notifyFinished(sync)
+        }
     }
 
     // MARK: Toolbar

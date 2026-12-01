@@ -182,6 +182,9 @@ final class SyncCoordinator: SyncProgressReporting {
 
     var isRunning: Bool { runState == .running }
 
+    /// Something is running or waiting on the download list.
+    var isBusy: Bool { workTask != nil || !pendingCourseIDs.isEmpty }
+
     var orderedPerCourse: [CourseSyncStatus] {
         perCourse.values.sorted { $0.courseName.localizedCaseInsensitiveCompare($1.courseName) == .orderedAscending }
     }
