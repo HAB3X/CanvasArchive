@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import time
 from pathlib import Path
@@ -50,3 +51,11 @@ def atomic_write_bytes(dest: Path, data: bytes) -> None:
     tmp = dest.with_name(dest.name + ".part")
     tmp.write_bytes(data)
     replace_with_retry(tmp, dest)
+
+
+def file_sha256(path: str | os.PathLike[str]) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()

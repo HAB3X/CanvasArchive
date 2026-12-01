@@ -163,7 +163,7 @@ class StaticSiteExporter:
     def _report_page(self, stamp: str) -> str:
         runs = self.store.runs(10)
         names = {c["canvas_id"]: c["name"] for c in self.store.courses()}
-        kinds = {"syllabus": "Syllabus", "page": "Page", "assignment": "Assignment", "quiz": "Quiz",
+        kinds = {"keptEdits": "Your edits kept", "syllabus": "Syllabus", "page": "Page", "assignment": "Assignment", "quiz": "Quiz",
                  "announcement": "Announcement", "discussion": "Discussion", "file": "File",
                  "groupPage": "Group page", "groupDiscussion": "Group discussion",
                  "conversation": "Message", "event": "Event", "courseGrade": "Grade",

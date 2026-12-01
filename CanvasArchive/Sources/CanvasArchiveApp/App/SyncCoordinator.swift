@@ -108,6 +108,8 @@ struct SyncRunResult: Sendable {
     var failureCount: Int
     /// Linked items Canvas refused or no longer has.
     var unavailableCount: Int = 0
+    /// "X has a new version; your edited copy is kept as X (my edits).pdf".
+    var keptEdits: [String] = []
     var wasCancelled: Bool
 }
 

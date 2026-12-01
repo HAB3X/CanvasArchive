@@ -28,7 +28,7 @@ from . import html_scan as hs
 from . import resume, syncdiff
 from .client import CanvasClient, CanvasError, NotFoundError, SignedOutError, UnauthorizedError
 from .content_hasher import hash_html, signature
-from .fsutil import replace_with_retry
+from .fsutil import file_sha256, replace_with_retry
 from .extras import ExtrasMixin, GroupsMixin, UserLevelMixin, conversation_html
 from .layout import ArchiveLayout
 from .lock import ArchiveLock, SyncInProgress  # noqa: F401  (re-exported)
@@ -205,6 +205,18 @@ def superseded_relative_path(live: str, revision: int) -> str:
     p = Path(live)
     name = f"{p.stem}.r{revision}{p.suffix}"
     return str(p.with_name(name)).replace("\\", "/")
+
+
+def edited_copy_path(live: Path) -> Path:
+    """Where the student's own edited copy goes: `Slides (my edits).pdf`, then
+    `Slides (my edits 2).pdf` and on, never over an earlier one."""
+    n = 1
+    while True:
+        label = "my edits" if n == 1 else f"my edits {n}"
+        candidate = live.with_name(f"{live.stem} ({label}){live.suffix}")
+        if not candidate.exists():
+            return candidate
+        n += 1
 
 
 def _dicts(value: Any) -> list[dict]:
@@ -1452,7 +1464,17 @@ class SyncEngine(ExtrasMixin, GroupsMixin, UserLevelMixin):
                                 locked_for_user=f["locked"], unlock_at=parse_iso(f["unlock_at"]),
                                 lock_at=parse_iso(f["lock_at"])))
             if v.action in (syncdiff.CREATE, syncdiff.UPDATE_REVISION, syncdiff.RETRY_FAILED):
-                if (v.action == syncdiff.UPDATE_REVISION and self.media_keep_superseded
+                edited = (v.action == syncdiff.UPDATE_REVISION and ep and ep.get("local_path")
+                          and self._edited_by_student(ep["local_path"]))
+                if edited:
+                    src = self.layout.root / ep["local_path"]
+                    kept = edited_copy_path(src)
+                    shutil.copy2(src, kept)
+                    self._changes.append({"course_id": course_id, "kind": "keptEdits", "key": fkey,
+                                          "title": f"{f['name']} has a new version; your edited copy "
+                                                   f"is kept as {kept.name}",
+                                          "path": self.layout.relative_path(kept), "new": False})
+                elif (v.action == syncdiff.UPDATE_REVISION and self.media_keep_superseded
                         and ep and ep.get("local_path")):
                     src = self.layout.root / ep["local_path"]
                     sp = superseded_relative_path(ep["local_path"], ep.get("revision") or 0)
@@ -1562,6 +1584,14 @@ class SyncEngine(ExtrasMixin, GroupsMixin, UserLevelMixin):
     def _have_asset(self, course_dir: Path, planned: str) -> bool:
         done = self.store.asset(self.layout.relative_path(course_dir / planned))
         return bool(done and done.get("state") == "complete" and (course_dir / planned).is_file())
+
+    def _edited_by_student(self, rel: str) -> bool:
+        """The saved file no longer has the bytes this app downloaded: the
+        student annotated or changed it, so a new version must not replace it."""
+        path, rec = self.layout.root / rel, self.store.asset(rel)
+        if not (rec and rec.get("sha256") and path.is_file()):
+            return False
+        return file_sha256(path) != rec["sha256"]
 
     @property
     def media_keep_superseded(self) -> bool:

@@ -689,6 +689,7 @@ actor CoreSyncEngineAdapter: SyncEngineProviding {
                              requestCount: summary.requestCount,
                              failureCount: summary.failures.count,
                              unavailableCount: summary.unavailable.count,
+                             keptEdits: summary.keptEdits.map(\.message),
                              wasCancelled: summary.wasCancelled)
     }
 

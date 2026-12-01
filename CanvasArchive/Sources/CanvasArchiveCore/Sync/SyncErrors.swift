@@ -92,6 +92,9 @@ public actor FailureLedger {
     /// Items Canvas says the student can't have (refused or deleted). Kept
     /// apart from failures: nothing went wrong, and a re-sync won't change them.
     private var unavailableEntries: [FailureEntry] = []
+    /// Files the student had edited when Canvas sent a new version: their copy
+    /// was kept beside the new one. `message` names the kept copy.
+    private var keptEditEntries: [FailureEntry] = []
 
     public init() {}
 
@@ -143,6 +146,13 @@ public actor FailureLedger {
     public var count: Int { entries.count }
     public func all() -> [FailureEntry] { entries }
     public func unavailable() -> [FailureEntry] { unavailableEntries }
+
+    public func recordKeptEdit(canvasKey: String, message: String) {
+        keptEditEntries.append(FailureEntry(kind: "keptEdits", canvasKey: canvasKey,
+                                            phase: SyncProgress.Phase.downloadingAssets.rawValue, message: message))
+    }
+
+    public func keptEdits() -> [FailureEntry] { keptEditEntries }
 
     public func byKind() -> [String: Int] {
         entries.reduce(into: [:]) { $0[$1.kind, default: 0] += 1 }

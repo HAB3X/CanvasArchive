@@ -173,3 +173,37 @@ public struct RetentionPolicy: Sendable {
         return dir.isEmpty || dir == "." ? name : "\(dir)/\(name)"
     }
 }
+
+// MARK: - The student's own edits
+
+extension RetentionPolicy {
+
+    /// Where the student's edited copy goes: `Slides (my edits).pdf`, then
+    /// `Slides (my edits 2).pdf` and on, never over an earlier one. Same names
+    /// as the Windows/Linux port's `edited_copy_path`.
+    public static func editedCopyURL(forLive live: URL) -> URL {
+        let stem = live.deletingPathExtension().lastPathComponent
+        let ext = live.pathExtension.isEmpty ? "" : "." + live.pathExtension
+        var n = 1
+        while true {
+            let label = n == 1 ? "my edits" : "my edits \(n)"
+            let candidate = live.deletingLastPathComponent().appendingPathComponent("\(stem) (\(label))\(ext)")
+            if !FileManager.default.fileExists(atPath: candidate.path) { return candidate }
+            n += 1
+        }
+    }
+
+    /// If the saved file no longer has the bytes the app downloaded (the
+    /// student annotated or changed it), copies it to `editedCopyURL` and
+    /// returns that file's name; otherwise nil. A new version then replaces
+    /// the live file without losing the student's work.
+    /// Throws when the copy can't be made; the caller must then leave the
+    /// live file alone.
+    public static func keepStudentEdits(live: URL, recordedSHA256: String?) throws -> String? {
+        guard let recordedSHA256, FileManager.default.fileExists(atPath: live.path) else { return nil }
+        guard try StreamingSHA256.hexDigest(ofFileAt: live) != recordedSHA256 else { return nil }
+        let kept = editedCopyURL(forLive: live)
+        try FileManager.default.copyItem(at: live, to: kept)
+        return kept.lastPathComponent
+    }
+}

@@ -555,6 +555,11 @@ struct SyncSheet: View {
                                value: run.finishedAt.timeIntervalSince(run.startedAt)
                                 .formatted(.number.precision(.fractionLength(1))) + " s")
             }
+            if !run.keptEdits.isEmpty {
+                Section("Your edited files were kept") {
+                    ForEach(run.keptEdits, id: \.self) { Text($0) }
+                }
+            }
 
             // Feature 5 — per-course "what changed". New/updated counts come
             // from the plan lines when present; otherwise fall back to the

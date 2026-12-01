@@ -123,6 +123,8 @@ public struct SyncRunSummary: Sendable {
     public var failures: [FailureEntry]
     /// Linked items Canvas refused or no longer has; not failures.
     public var unavailable: [FailureEntry] = []
+    /// Files the student had edited when a new version came: kept beside it.
+    public var keptEdits: [FailureEntry] = []
 }
 
 // MARK: - IncrementalSyncEngine
@@ -378,7 +380,8 @@ public actor IncrementalSyncEngine {
             wasCancelled: cancelled,
             failureSummaryJSON: summaryJSON,
             failures: failures,
-            unavailable: await ledger.unavailable()
+            unavailable: await ledger.unavailable(),
+            keptEdits: await ledger.keptEdits()
         )
 
         if let threshold = options.failFastThreshold, failures.count > threshold, !cancelled {
@@ -2237,9 +2240,28 @@ extension IncrementalSyncEngine {
                 remote: SyncDiff.Remote(updatedAt: f.updatedAt, etag: ep?.etag, contentHash: f.md5,
                                         sizeBytes: f.size, priorSizeBytes: ep?.sizeBytes,
                                         lockedForUser: f.lockedForUser, unlockAt: f.unlockAt, lockAt: f.lockAt))
+            // The student's own edits: kept beside the file before a new version
+            // takes its place (pages link to the live path), whatever the
+            // keep-old-versions setting says, and not kept twice.
+            var keptEdits: String?
+            if v.action == .updateRevision, let lp = ep?.localPath {
+                do {
+                    keptEdits = try RetentionPolicy.keepStudentEdits(live: layout.root.appendingPathComponent(lp),
+                                                                    recordedSHA256: prior.assetsByPath[lp]?.sha256)
+                } catch {
+                    // Couldn't keep their copy: leave the file as it is this time.
+                    await ledger.record(kind: "file", canvasKey: String(f.canvasID), phase: .downloadingAssets,
+                                        message: "\(f.name) has a new version, but your edited copy couldn't be kept "
+                                            + "(\(error.localizedDescription)), so it wasn't replaced")
+                    continue
+                }
+            }
             switch v.action {
             case .create, .updateRevision, .retryFailed:
-                if v.action == .updateRevision, media.keepSupersededRevisions, let lp = ep?.localPath {
+                if let kept = keptEdits {
+                    await ledger.recordKeptEdit(canvasKey: String(f.canvasID),
+                                                message: "\(f.name) has a new version; your edited copy is kept as \(kept)")
+                } else if v.action == .updateRevision, media.keepSupersededRevisions, let lp = ep?.localPath {
                     let sp = RetentionPolicy.supersededRelativePath(forLive: lp, revision: ep?.revision ?? 0)
                     let src = layout.root.appendingPathComponent(lp)
                     let dst = layout.root.appendingPathComponent(sp)

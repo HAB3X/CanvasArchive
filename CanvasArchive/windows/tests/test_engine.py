@@ -666,3 +666,33 @@ def test_a_sign_in_that_expires_mid_sync_stops_it_and_marks_nothing_removed(tmp_
         assert fake.signed_out, f"the fake never signed out at {cut}"
         after = {k: [r["state"] for r in store.records(7, k)] for k in kinds}
         assert after == before, f"records changed when Canvas signed out after {cut} requests"
+
+
+def test_a_file_you_edited_is_kept_when_canvas_has_a_new_version(tmp_path):
+    """Annotating the slides in a PDF app, then the teacher uploading a new
+    version: the new one takes the file's place (the archive links to it), and
+    your copy is kept beside it under a name that says so."""
+    fake, engine, layout, store, index = build(tmp_path)
+    engine.run(course_ids=[7])
+    course = layout.course_dir("ECON101", 7)
+    slides = course / "files/Readings/Slides.pdf"
+    slides.write_bytes(b"%PDF-slides + my notes")
+
+    fake.files[0].update(size=20, md5="m70b", updated_at="2026-09-02T00:00:00Z")
+    fake.file_bytes["70"] = b"%PDF-slides-v2-longer"
+    summary = engine.run(course_ids=[7])
+
+    assert slides.read_bytes() == b"%PDF-slides-v2-longer"
+    mine = course / "files/Readings/Slides (my edits).pdf"
+    assert mine.read_bytes() == b"%PDF-slides + my notes"
+    assert not (course / "files/Readings/Slides.r1.pdf").exists()   # not kept twice
+    kept = [c for c in summary.changes if c["kind"] == "keptEdits"]
+    assert kept and "Slides (my edits).pdf" in kept[0]["title"]
+
+    # A second edit, then another new version: the first kept copy isn't overwritten.
+    slides.write_bytes(b"%PDF-v2 + more notes")
+    fake.files[0].update(size=21, md5="m70c", updated_at="2026-09-03T00:00:00Z")
+    fake.file_bytes["70"] = b"%PDF-slides-v3-longer!"
+    engine.run(course_ids=[7])
+    assert mine.read_bytes() == b"%PDF-slides + my notes"
+    assert (course / "files/Readings/Slides (my edits 2).pdf").read_bytes() == b"%PDF-v2 + more notes"
