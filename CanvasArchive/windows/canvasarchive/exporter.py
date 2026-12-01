@@ -83,8 +83,10 @@ def _document(title: str, depth: int, body: str, stamp: str) -> str:
 
 class StaticSiteExporter:
     def __init__(self, store: Store, layout: ArchiveLayout, title: str = "Canvas Archive",
-                 canvas_base_url: str = "", markdown_copies: bool = False) -> None:
+                 canvas_base_url: str = "", markdown_copies: bool = False,
+                 now: Optional[datetime] = None) -> None:
         self.store, self.layout = store, layout
+        self.now = now   # fixed in tests; otherwise the time of the export
         self.title, self.base_url = title, canvas_base_url
         self.markdown_copies = markdown_copies
 
@@ -106,6 +108,8 @@ class StaticSiteExporter:
         written.append(self._write(self.layout.root / "deadlines.ics", deadlines))
         written += self._root_pages(stamp)
         written += self._search_site(stamp)
+        written.append(self._write(self.layout.root / "timeline.html",
+                                   _document("Timeline", 0, self._timeline(), stamp)))
         written.append(self._write(self.layout.root / "manifest.csv", self._manifest()))
         if self.markdown_copies:
             written += self._markdown_copies()
@@ -290,6 +294,7 @@ class StaticSiteExporter:
         if self.store.records(0, "myFile", include_orphans=False):
             extras.append('<a href="my-files.html">My files</a>')
         extras.append('<a href="search.html">Search</a>')
+        extras.append('<a href="timeline.html">Timeline</a>')
         extras.append('<a href="whats-new.html">Sync report</a>')
         extras.append('<a href="calendar.ics">Calendar (.ics)</a>')
         extras.append('<a href="deadlines.ics">Deadlines only (.ics)</a>')
@@ -521,6 +526,48 @@ class StaticSiteExporter:
                        + '<p class="muted small">Group files are in the Files section under '
                          f'Groups / {esc(g["title"])}.</p>')
         return "\n".join(out)
+
+    # ------------------------------------------------------------------ timeline
+    def _timeline(self) -> str:
+        """Every deadline across every course in date order: overdue, this
+        week, later, and past ones done or closed."""
+        from datetime import timedelta
+        now = self.now or datetime.now(timezone.utc)
+        groups: dict[str, list[str]] = {"Overdue": [], "This week": [], "Later": [], "Past": []}
+        rows = []
+        for c in self.store.courses():
+            for a in self.store.records(c["canvas_id"], "assignment", include_orphans=False):
+                due = parse_iso(a["extra"].get("due_at"))
+                if due:
+                    rows.append((due, c, a))
+        for due, c, a in sorted(rows, key=lambda t: t[0]):
+            sub = a["extra"].get("submission") or {}
+            score, pts = sub.get("score"), a["extra"].get("points")
+            if score is not None and pts is not None:
+                status = f"graded {_trim(score)} / {_trim(pts)}"
+            elif sub.get("excused"):
+                status = "excused"
+            elif sub.get("submitted_at") or sub.get("workflow_state") in ("submitted", "pending_review"):
+                status = "submitted"
+            elif sub.get("missing"):
+                status = "missing"
+            else:
+                status = ""
+            done = bool(status) and status != "missing"
+            if due < now:
+                key = "Past" if done else "Overdue"
+            else:
+                key = "This week" if due < now + timedelta(days=7) else "Later"
+            link = a.get("local_path")
+            title = (f'<a href="{_u(link)}">{esc(a["title"])}</a>' if link else esc(a["title"]))
+            groups[key].append(f'<li>{title} <span class="chip">{esc(c["code"])}</span>'
+                               f'<span class="row-sub muted">{esc(_date(due.isoformat()))}'
+                               f'{esc(" · " + status if status else "")}</span></li>')
+        if not rows:
+            return '<main class="content"><h1>Timeline</h1><p class="muted">No deadlines saved yet.</p></main>'
+        parts = [f'<h2>{esc(k)}</h2><ul class="rows">{"".join(v)}</ul>' for k, v in groups.items() if v]
+        return ('<main class="content"><p><a href="index.html">← All courses</a></p><h1>Timeline</h1>'
+                + "".join(parts) + "</main>")
 
     # ------------------------------------------------------------------ links and manifest
     _LINK_KINDS = ("syllabus", "page", "assignment", "announcement", "discussion")

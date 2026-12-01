@@ -185,3 +185,15 @@ def test_what_the_last_sync_could_not_save_as_a_spreadsheet(tmp_path):
     StaticSiteExporter(store, layout).export()
     rows = list(csv.DictReader((layout.root / "not-saved.csv").open(encoding="utf-8-sig", newline="")))
     assert rows == [{"Outcome": "Failed", "Kind": "file", "Canvas id": "70", "Reason": "HTTP 500, try later"}]
+
+
+def test_a_timeline_of_every_deadline_across_courses(tmp_path):
+    from datetime import datetime, timezone
+    fake, engine, layout, store, index = build(tmp_path)
+    engine.run(course_ids=[7])
+    StaticSiteExporter(store, layout, now=datetime(2026, 8, 28, tzinfo=timezone.utc)).export()
+    page = (layout.root / "timeline.html").read_text(encoding="utf-8")
+    assert "This week" in page and "Assignment 1: Essay" in page and "ECON101" in page
+    assert "graded 33 / 40" in page                                   # its status
+    assert 'href="courses/ECON101-7/' in page                         # opens the assignment
+    assert 'href="timeline.html"' in layout.index_html.read_text(encoding="utf-8")
