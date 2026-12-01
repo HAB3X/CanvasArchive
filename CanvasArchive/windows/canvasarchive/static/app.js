@@ -27,13 +27,16 @@ async function refresh() {
   if (document.activeElement !== $("sMaxMB")) $("sMaxMB").value = s.settings.max_file_mb;
   if (document.activeElement !== $("sHeight")) $("sHeight").value = s.settings.max_video_height;
   $("courses").innerHTML = s.courses.map(c => `<div class="card">
-    <h2><a href="/archive/${encodeURI(c.directory)}/course.html" target="_blank">${esc(c.name)}</a></h2>
+    <h2><a href="/archive/${encodeURI(c.directory)}/course.html" target="_blank" data-viewed="${c.canvas_id}">${esc(c.name)}</a>
+      ${c.new_count ? `<span class="chip progress" title="New or changed since you last opened this course">${c.new_count} new</span>` : ""}</h2>
     <p class="code">${esc(c.code)}</p>
     <p class="muted small">${c.last_synced_at ? "synced " + esc(c.last_synced_at) : "not synced"}</p>
     <button data-sync="${c.canvas_id}">Sync this course</button>
     <a class="btn" href="/api/course-zip?dir=${encodeURIComponent(c.directory)}" download>Save as zip</a></div>`).join("")
     || '<p class="muted">No courses yet — press “Sync all courses”.</p>';
   document.querySelectorAll("[data-sync]").forEach(b => b.onclick = () => start([+b.dataset.sync]));
+  document.querySelectorAll("[data-viewed]").forEach(a => a.addEventListener("click", async () => {
+    await api("/api/viewed", {course_id: +a.dataset.viewed}); refresh(); }));
   render(s.job);
 }
 function render(job) {

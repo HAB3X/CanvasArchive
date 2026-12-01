@@ -19,7 +19,7 @@ import sys
 import tempfile
 import threading
 import traceback
-from datetime import datetime
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Optional, Protocol
@@ -31,7 +31,7 @@ from .config import Services, Settings, build_services, load_settings, open_arch
 from .engine import Cancellation
 from .exporter import StaticSiteExporter
 from .signin import LongSignIn, SignInWatcher, request_long_sign_in, revoke_long_sign_in, verify_with_canvas
-from .textutil import redact
+from .textutil import iso, redact
 
 _STATIC = Path(__file__).resolve().parent / "static"
 # The app page and its own assets; everything else under static/ belongs to the exported site.
@@ -112,8 +112,10 @@ class App:
             layout, store, index = open_archive(self.settings)
             try:
                 courses = store.courses()
+                news = store.new_counts(self.settings.course_viewed)
                 for c in courses:
                     c.pop("content_hash", None)
+                    c["new_count"] = news.get(int(c["canvas_id"]), 0)
             finally:
                 index.close()
                 store.close()
@@ -337,6 +339,16 @@ class App:
             return f"The daily sync couldn't be set up: {e}"
         self.settings.daily_sync_at = at
         return None
+
+    def mark_viewed(self, course_id) -> dict:
+        """The student opened this course: its "new" badge starts again from now."""
+        try:
+            cid = int(course_id)
+        except (TypeError, ValueError):
+            return {"error": "No such course."}
+        self.settings.course_viewed[str(cid)] = iso(datetime.now(timezone.utc))
+        save_settings(self.settings)
+        return {"ok": True}
 
     def start_sync(self, course_ids: Optional[list[int]], wait: bool = False) -> dict:
         with self.job.lock:
@@ -621,6 +633,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(a.quit())
         if path == "/api/logout":
             return self._send_json(a.logout())
+        if path == "/api/viewed":
+            return self._send_json(a.mark_viewed(data.get("course_id")))
         if path == "/api/settings":
             return self._send_json(a.update_settings(data))
         if path == "/api/sync":

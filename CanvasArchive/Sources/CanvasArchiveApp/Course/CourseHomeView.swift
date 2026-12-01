@@ -98,6 +98,10 @@ struct CourseHomeView: View {
             if let course {
                 layout(for: course)
                     .navigationTitle(course.name)
+                    .onAppear {
+                        CourseNews.markViewed(course.canvasID)
+                        NotificationCenter.default.post(name: .courseViewed, object: nil)
+                    }
                     #if os(macOS)
                     .toolbar {
                         Button {

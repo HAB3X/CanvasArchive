@@ -36,9 +36,24 @@ struct CourseCardView: View {
     @Environment(AppEnvironment.self) private var env
     @Environment(\.modelContext) private var modelContext
     @State private var showMediaOverride = false
+    /// Records a sync added or changed since the course was last opened.
+    @State private var newCount = 0
     @State private var showDeleteConfirm = false
     @State private var showRedownloadConfirm = false
     @State private var showTimelineSheet = false
+
+    @ViewBuilder private var newBadge: some View {
+        if newCount > 0 {
+            Text("\(newCount) new")
+                .font(.caption2.weight(.semibold))
+                .padding(.horizontal, 6).padding(.vertical, 2)
+                .background(Capsule().fill(Color.accentColor))
+                .foregroundStyle(.white)
+                .accessibilityLabel("\(newCount) new or changed since you last opened this course")
+        }
+    }
+
+    private func refreshNewCount() { newCount = CourseNews.count(in: course) }
 
     var body: some View {
         Group {
@@ -47,6 +62,9 @@ struct CourseCardView: View {
             case .row: rowBody
             }
         }
+        .onAppear(perform: refreshNewCount)
+        .onChange(of: course.syncMeta.lastFetchedAt) { _, _ in refreshNewCount() }
+        .onReceive(NotificationCenter.default.publisher(for: .courseViewed)) { _ in refreshNewCount() }
         .sheet(isPresented: $showMediaOverride) {
             CourseMediaOverrideView(courseID: course.persistentModelID)
         }
@@ -145,6 +163,7 @@ struct CourseCardView: View {
                     HStack(spacing: Spacing.xs) {
                         SyncStatusPill(state: course.syncMeta.state,
                                        lastSyncedAt: course.syncMeta.lastFetchedAt)
+                        newBadge
                         Spacer(minLength: Spacing.xs)
                         if course.isFavorite {
                             Image(systemName: "star.fill").foregroundStyle(.yellow).font(.caption)
@@ -235,6 +254,7 @@ struct CourseCardView: View {
                     .lineLimit(1)
                     .fixedSize()
             }
+            newBadge
             SyncStatusPill(state: course.syncMeta.state,
                            lastSyncedAt: course.syncMeta.lastFetchedAt,
                            showRelativeDate: false)

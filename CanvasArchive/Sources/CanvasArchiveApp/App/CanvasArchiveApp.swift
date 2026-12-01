@@ -122,6 +122,8 @@ extension Notification.Name {
     /// Posted by the macOS menu command; observed by `RootView` to present the
     /// sync sheet.
     static let requestSync = Notification.Name("app.canvasarchive.requestSync")
+    /// Posted when a course is opened, so its "new" badge clears.
+    static let courseViewed = Notification.Name("app.canvasarchive.courseViewed")
     /// Posted by the Dashboard's "no credentials yet" empty state; observed by
     /// `RootView` to present Settings with the sign-in sheet front and center.
     static let requestSignIn = Notification.Name("app.canvasarchive.requestSignIn")

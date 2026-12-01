@@ -126,6 +126,21 @@ class Store:
     def courses(self) -> list[dict]:
         return [dict(r) for r in self.execute("SELECT * FROM courses ORDER BY name COLLATE NOCASE")]
 
+    # Kinds a course card counts as news: what a student reads.
+    NEWS_KINDS = ("page", "assignment", "announcement", "discussion", "module", "quiz")
+
+    def new_counts(self, viewed: dict) -> dict[int, int]:
+        """Per course in `viewed` ({course id: ISO time it was last opened}),
+        how many records a sync added or changed after that."""
+        marks = ",".join("?" * len(self.NEWS_KINDS))
+        out: dict[int, int] = {}
+        for cid, since in viewed.items():
+            rows = self.execute(f"SELECT COUNT(*) FROM records WHERE course_id=? AND state='updated' "
+                                f"AND last_fetched_at > ? AND kind IN ({marks})",
+                                (int(cid), str(since), *self.NEWS_KINDS))
+            out[int(cid)] = int(rows[0][0])
+        return out
+
     def course(self, canvas_id: int) -> Optional[dict]:
         rows = self.execute("SELECT * FROM courses WHERE canvas_id=?", (canvas_id,))
         return dict(rows[0]) if rows else None
